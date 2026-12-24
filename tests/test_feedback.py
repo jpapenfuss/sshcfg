@@ -51,8 +51,9 @@ class ListPopupTests(EditCase):
         self.type(t, "1080 h:1")
         t.wait_for("> Add...")
         t.send("u", "Undid: Local forwards on a")
-        t.wait_for("> Add...")
-        self.assertNotIn("1080 h:1", t.redraw())
+        t.wait_for("now without 1080 h:1")
+        self.assertIn("─┐", t.redraw())
+        self.assertNotIn("│ 1080 h:1", t.screen())
 
     def test_undo_stops_where_the_form_opened(self):
         t = self.start("Host a\n")

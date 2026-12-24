@@ -548,6 +548,77 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None,
     return found, " and ".join(dict.fromkeys(places))
 
 
+def origins(doc: Document, block: Block, key: str, alias: str | None) -> list[Line]:
+    """The lines inherited() gets its values from, one per block."""
+    found = []
+    for other in relevant(doc.blocks(), block, alias):
+        first = next((l for l in other.options if l.key in (key, RIVAL.get(key))), None)
+        if first and first.key != key:
+            break  # the rival wins from here on
+        if first and other.index != block.index:
+            found.append(first)
+            if not adds_up(key):
+                break
+    return found
+
+
+def line_diff(before: list[Line], after: list[Line]) -> tuple[list[Line], list[Line]]:
+    """Lines that went and lines that came."""
+    a = 0
+    while a < min(len(before), len(after)) and before[a].raw == after[a].raw:
+        a += 1
+    b = 0
+    while b < min(len(before), len(after)) - a and before[-1 - b].raw == after[-1 - b].raw:
+        b += 1
+    # what's left is tiny, difflib on the whole file isn't
+    old, new = before[a:len(before) - b], after[a:len(after) - b]
+    went, came = [], []
+    for op, i, j, k, l in difflib.SequenceMatcher(None, [x.raw for x in old], [x.raw for x in new]).get_opcodes():
+        if op != "equal":
+            went += old[i:j]
+            came += new[k:l]
+    return went, came
+
+
+DONE = {"adding": "Added", "copying": "Copied", "deleting": "Deleted", "removing": "Removed", "renaming": "Renamed"}
+
+
+def in_words(what: str, went: list[Line], came: list[Line]) -> str:
+    """what is apply()'s short name for an edit, this adds the values."""
+    verb, _, name = what.partition(" ")
+    names = [split_args(l.value) for l in came if l.kind == "header"]
+    if verb in DONE and name:
+        text = f"{DONE[verb]} {name}"
+        if verb == "copying" and names:
+            text += f" to {' '.join(names[0])}"
+        elif verb == "removing" and names:
+            text += f", its settings stay for {' '.join(names[0])}"
+        elif verb == "renaming" and names:
+            text += f" to {' '.join(names[0])}"
+            jumps = sum(l.key == "proxyjump" for l in came)
+            if jumps:
+                text += f" and updated {jumps} jump{'s' * (jumps > 1)}"
+        return text
+
+    def values(lines, key):
+        return list(dict.fromkeys(_decode(l, _rules(key)[0]) for l in lines if l.key == key))
+
+    keys = list(dict.fromkeys(l.key for l in went + came if l.kind == "option"))
+    parts = []
+    for key in keys:
+        old, new = values(went, key), values(came, key)
+        if old and new:
+            text = f"{', '.join(old)} to {', '.join(new)}"
+        elif new:
+            text = f"{'added' if adds_up(key) else 'set to'} {', '.join(new)}"
+        else:
+            text = f"{'removed' if adds_up(key) else 'unset, was'} {', '.join(old)}"
+        label = FIELD[key].label if key in FIELD else next(l.keyword for l in went + came if l.key == key)
+        parts.append(f"{label} {text}" if len(keys) > 1 else text)
+    what = what.replace(" on top of file", " at the top of the file")
+    return what[:1].upper() + what[1:] + (f": {', '.join(parts)}" if parts else "")
+
+
 def _insert_header(doc: Document, at: int, raw: str) -> None:
     if at < len(doc.lines) and doc.lines[at].kind != "blank":
         doc.lines.insert(at, parse_line(doc.eol))
@@ -2708,6 +2779,7 @@ PREVIEW = 7  # rows
 NOTE_ROWS = 3  # of those, at most
 NOTE_HELP = "Anything you want to remember about this host. ssh ignores it."
 UNDO = ("u", "U", "\x1a")
+REDO = "\x12"  # ctrl-r
 ARROWS = {"A": curses.KEY_UP, "B": curses.KEY_DOWN, "C": curses.KEY_RIGHT, "D": curses.KEY_LEFT}
 PASTE_WAIT = 30  # seconds of silence before we stop waiting for the rest of a paste
 
@@ -2882,10 +2954,18 @@ class Layer:
         self.top = 0  # how far the list is scrolled
 
 
+class Undone(NamedTuple):
+    change: tuple  # its entry in undos
+    after: list[Line]
+    problems: list[Problem]
+
+
 class App:
     agreed: bool | None = None  # see validate()
     history: History | None = None
     found: Finder | None = None
+    redos: list[Undone] = []  # what undo took back, a new list whenever an edit clears it
+    saved = 0  # how many undos there were at the last save
 
     def __init__(self, stdscr, store: Store, config_arg: str | None, agreed: bool | None = None, filter: str = ""):
         self.scr = stdscr
@@ -2906,6 +2986,8 @@ class App:
         self.undos: list[tuple[list[Line], list[Problem], str, Row | None, Row | None]] = []
         self.changed: tuple[str, Text] | None = None  # section and label of the last setting changed, until a save
         self.floor = 0  # how many undos there were when the form opened
+        self.redos = []
+        self.ceiling = self.redos, 0  # the ones that were undone before the form opened
         self.rows: list[Row] = []
         self.focus: Row | None = None  # selected in the list, refresh_rows keeps it current
         self.painting = None
@@ -3603,7 +3685,9 @@ class App:
                 self.refresh_rows()
                 return False
         if [l.raw for l in self.doc.lines] != [l.raw for l in before]:
+            self.saved = min(self.saved, len(self.undos))
             self.undos.append((before, known, what, gone, came_from))
+            self.redos = []
         self.problems = problems
         self.refresh_rows()
         return True
@@ -3613,13 +3697,177 @@ class App:
         if len(self.undos) <= floor:
             self.message("Nothing to undo here, go back first." if self.undos else "Nothing to undo.")
             return
-        before, self.problems, what, gone, came_from = self.undos.pop()
+        self.step_back()
+
+    def redo(self, ceiling: tuple[list[Undone], int] | None = None) -> None:
+        """Forms only get back what was undone in them, anything else could be another host's."""
+        if not self.can_redo(ceiling):
+            self.message("Nothing to redo here, go back first." if self.redos else "Nothing to redo.")
+            return
+        self.step_forward()
+
+    def can_redo(self, ceiling: tuple[list[Undone], int] | None = None) -> bool:
+        undone, n = ceiling or (None, 0)
+        return len(self.redos) > (n if undone is self.redos else 0)
+
+    def step_back(self, steps: int = 1) -> None:
+        for _ in range(steps):
+            was, change = list(self.doc.lines), self.undos.pop()
+            self.redos.append(Undone(change, was, self.problems))
+            before, self.problems, what, gone, came_from = change
+            self.doc.lines[:] = before
         self.revert(before)
-        self.message(f"Undid: {what}", good=True)
-        self.focus = gone or self.focus
+        self.settle(was, gone)
+        if came_from and not self.focus:
+            self.focus = self.follow(came_from, self.rows)  # took back an added host, so return to where they were
+        self.message(f"Undid: {what}{self.now(was)}. Ctrl-R redoes it.", good=True)
+
+    def step_forward(self, steps: int = 1) -> None:
+        for _ in range(steps):
+            was, (change, after, self.problems) = list(self.doc.lines), self.redos.pop()
+            self.undos.append(change)
+            self.doc.lines[:] = after
+        self.revert(after)
+        what, gone = change[2:4]
+        rows = self.visible() if gone else []  # still the old ones
+        place = next((i for i, r in enumerate(rows) if r.label == gone.label
+                      and r.block.header is gone.block.header), None)
+        self.settle(was)
+        if place is not None and len(self.layers) == 1 and not self.touched(was):
+            rows = self.visible()  # it's deleted again, so whatever took its place
+            self.focus = rows[min(place, len(rows) - 1)] if rows else None
+        self.message(f"Redid: {what}{self.now(was)}. U undoes it.", good=True)
+
+    def settle(self, was: list[Line], gone: Row | None = None) -> None:
+        """Bring the list up to date and select the host that changed."""
+        old = [r.label for r in self.rows]
         self.refresh_rows()
-        if came_from and not self.focus:  # took back an added host, so return to where they were
-            self.focus = self.follow(came_from, self.rows)
+        rows = self.touched(was)
+        if not rows or len(self.layers) != 1:  # a form's own host stays selected behind it
+            return
+        labels = [gone.label if gone else None, next((r.label for r in rows if r.label not in old), None),
+                  self.focus.label if self.focus else None]
+        self.focus = next((r for label in labels for r in rows if r.label == label), rows[0])
+
+    def changed_block(self, was: list[Line]) -> tuple[Block | None, Line | None]:
+        """Where the document differs from was, and the line. That line can be one that went."""
+        went, came = line_diff(was, self.doc.lines)
+        blocks = self.doc.blocks()
+        for kind in "header", "option":  # a rename also touches the hosts that jump through it
+            for line in came:
+                if line.kind == kind:
+                    return next(b for b in blocks if line is b.header or line in b.options), line
+        for line in went:
+            if line.kind == "option":
+                header = next(b.header for b in Document(was).blocks() if line in b.options)
+                return next((b for b in blocks if b.header is header), None), line
+        return None, None
+
+    def touched(self, was: list[Line]) -> list[Row]:
+        block, _ = self.changed_block(was)
+        if not block:
+            return []
+        if block.kind == "preamble":  # Defaults shows those lines
+            return [r for r in self.rows if not r.source and r.block.patterns == ["*"]][-1:]
+        return [r for r in self.rows if not r.source and r.block.header is block.header]
+
+    def now(self, was: list[Line]) -> str:
+        """What the setting is after an undo or redo, if it was just one."""
+        went, came = line_diff(was, self.doc.lines)
+        block, line = self.changed_block(was)
+        if not block or line.kind != "option" or len({l.key for l in went + came if l.kind == "option"}) > 1:
+            return ""
+
+        def value(lines):
+            text = next((_decode(l, _rules(line.key)[0]) for l in lines if l.key == line.key), "")
+            return text if cells(text) <= 60 else fit(text, 60) + "..."
+        if adds_up(line.key):
+            if sum(l.kind == "option" for l in went + came) > 1:
+                return ""  # more than fits in a message
+            return f", now with {value(came)}" if came else f", now without {value(went)}"
+        return f", now {value(block.options) or 'unset'}"
+
+    def history(self) -> None:
+        """Every change since the last save, and a way back to before any of them."""
+        at = None
+        while True:
+            entries = [(u.change, u.after) for u in self.redos]
+            undone = len(entries)
+            after = self.doc.lines
+            for change in reversed(self.undos[self.saved:]):
+                entries.append((change, after))
+                after = change[0]
+            if not entries:
+                older = " U still undoes older changes." if self.undos else ""
+                self.message(f"Nothing changed since the last save.{older}")
+                return
+            items = []
+            for n, (change, after) in enumerate(entries):
+                went, came = line_diff(change[0], after)
+                diff = [[(f"-{l.raw.rstrip()}", self.bad)] for l in went] + \
+                    [[(f"+{l.raw.rstrip()}", self.good)] for l in came]
+                items.append(Item(in_words(change[2], went, came),
+                                  "Undone, Ctrl-R redoes them" if n < undone else "Not saved yet",
+                                  "What it changed", diff))
+            # they went back past a save and then changed something else, so that save isn't on the way anymore
+            saved = self.undos[self.saved][0] if self.saved < len(self.undos) else self.doc.lines
+            astray = self.saved <= len(self.undos) and Document(saved).to_bytes() != self.store.original
+            sub = "You also undid saved changes. S shows all a save will change." if astray else \
+                "Newest first."
+
+            def short(help, room):
+                return help if len(help) <= room else help[:room - 1] + [
+                    [(f"... {len(help) - room + 1} more lines, press Enter to see them", self.dim)]]
+
+            def paint(item):
+                back = item.head == "Not saved yet"
+                footer = f"Enter show it all  B {'go back to before it' if back else 'bring it back'}  " \
+                    "U undo  Ctrl-R redo  Esc back"
+                h, w = self.scr.getmaxyx()
+                # what frame() leaves for it, so the ... line doesn't get lost
+                room = h - 8 - len(self.hints(footer, w - 3)) - len(wrap(self.note, w - 3) if self.note else [])
+                room = max(1, min(PREVIEW, room))
+                y, height = self.frame(f"{tilde(self.store.target)} > Changes", footer, sub, item.caption,
+                                       short(item.help, room), min(room, max(len(i.help) for i in items)))
+                return y, 1, height, w - 2
+
+            at = min(undone, len(items) - 1) if at is None else at
+            with self.layer():
+                at, key = self.menu(items, paint, at)
+                back = at >= undone
+                if key in ENTER:
+                    does = "go back to before it" if back else "bring it back"
+                    if self.confirm(items[at].text, items[at].help or ["Only line endings change."],
+                                    {"b": does, "c": "close"}) == "b":
+                        key = "b"
+                steps = at - undone + 1 if back else undone - at
+                if key in ("b", "B"):
+                    count = f"{steps} change{'s' * (steps > 1)}"
+                    affected = items[undone:at + 1] if back else items[at:undone][::-1]
+                    then = "Ctrl-R brings them back one by one, until you change something else." if back else \
+                        "U undoes them again one by one."
+                    if self.confirm(f"{'Undo' if back else 'Redo'} {count}?", [i.text for i in affected] + ["", then],
+                                    {"y": "undo" if back else "redo", "n": "cancel"}) == "n":
+                        continue
+            # with the list on top again, so it can select the host
+            if key == ESC:
+                return
+            if key in ("b", "B"):
+                what = items[at].text
+                what = what if cells(what) <= 100 else fit(what, 100) + "..."
+                if back:
+                    self.step_back(steps)
+                    self.message(f"Undid {count}, back to before: {what}. Ctrl-R redoes.", good=True)
+                else:
+                    self.step_forward(steps)
+                    self.message(f"Redid {count}, up to: {what}. U undoes.", good=True)
+                return
+            if key in UNDO:
+                self.undo()
+                at = None
+            elif key == REDO:
+                self.redo()
+                at = None
 
     def revert(self, before: list[Line], why: str = "") -> bool:
         self.doc.lines[:] = before
@@ -3683,6 +3931,7 @@ class App:
             if not gone and self.store.live() == self.doc.to_bytes():
                 self.store.original = self.doc.to_bytes()
                 self.carry_history()
+                self.saved = len(self.undos)
                 self.message("The file already has these changes, nothing to save.")
                 return True
             if gone:
@@ -3710,7 +3959,7 @@ class App:
             return False
         except OSError as e:
             return self.cant_save(e)
-        self.changed = None
+        self.changed, self.saved = None, len(self.undos)
         self.carry_history()
         self.message(f"Saved. Backup: {tilde(backup)}" if backup else "Saved.", good=True)
         return True
@@ -4323,7 +4572,49 @@ class App:
     def shadow_text(self, line: Line, key: str) -> str:
         first = "uses the first one it finds" if line.key == key.lower() else \
             "takes only the first of ProxyJump and ProxyCommand"
-        return f"line {self.doc.lineno(line)} already sets {line.keyword} {line.value}, and ssh {first}."
+        return f"{self.place(line)} already sets {line.keyword} {line.value}, and ssh {first}."
+
+    def place(self, line: Line) -> str:
+        """Host prod-* on line 470"""
+        block = next(b for b in self.doc.blocks() if line in b.options)
+        if block.kind == "preamble":
+            return f"At the top of the file, line {self.doc.lineno(line)}"
+        name = "Defaults" if block.patterns == ["*"] else f"{block.header.keyword} {block.header.value}"
+        return f"{name if cells(name) <= 60 else fit(name, 60) + '...'} on line {self.doc.lineno(line)}"
+
+    def cause(self, block: Block, key: str, line: Line | None, alias: str | None) -> Line | None:
+        """The line that beats a row, or the one it gets its value from. line is the row's own, if it has one."""
+        own = next((b for b in self.doc.blocks() if line in b.options), block)
+        alias = None if own.kind == "preamble" else alias
+        found = origins(self.doc, own, key, alias)
+        if line and not adds_up(key):
+            first = next(l for l in own.options if l.key == key)
+            winner = find_shadow(self.doc, own, key, alias) or (first if first is not line else None)
+            found = [winner] if winner else []
+        if not found:
+            self.message("Nowhere to go from here. L works on settings that are ignored or come from somewhere else.")
+            return None
+        if len(found) == 1:
+            return found[0]
+        name = FIELD[key].label if key in FIELD else found[0].keyword
+        picked = self.choose(f"{name}: go to", [f"{self.place(l)}: {l.value}" for l in found], 0)
+        return None if picked is None else found[picked]
+
+    def show_line(self, doc: Document, line: Line, alias: str | None, back: str) -> None:
+        """Open the form a line is in, on its row. Read-only if we can't edit it there."""
+        block = next(b for b in doc.blocks() if line is b.header or line in b.options)
+        index, source = block.index, next((s.path for s in self.sources if s.doc is doc), "")
+        if doc is self.doc and (block.kind == "preamble" or block.header is self.block(doc, None).header):
+            index = None  # Defaults shows the top of the file too
+        if index is None or alias not in block.patterns:
+            alias = None if index is None else next((p for p in block.patterns if is_concrete(p)), None)
+        kept = self.floor, self.ceiling
+        self.message(f"This is line {doc.lineno(line)}. Esc goes back to {back}.")
+        try:
+            self.edit_block(doc, index, alias, doc is not self.doc or block.kind == "match", source=tilde(source),
+                            goto=line)
+        finally:
+            self.floor, self.ceiling = kept
 
     def warn_shadow(self, index: int | None, key: str, alias: str | None) -> None:
         line = find_shadow(self.doc, self.block(self.doc, index), key, alias)
@@ -4345,7 +4636,10 @@ class App:
             mark = "[-] " if field.type == "bool" else ""
             help = field.help
             if mark and ours:
-                help = f"Not set here, so ssh uses {f'{others[0]} from {where}' if others else 'its default'}. {help}"
+                help = f"Not set here, so ssh uses {f'{others[0]} from {where}' if others else 'its default'}. " \
+                    f"{'L goes there. ' if others else ''}{help}"
+            elif others:
+                help = f"L goes to where it's set. {help}"
             return [(f"{mark}{show(others)}, from {where}" if others else mark, self.dim)], "", help
         text = show(values)
         if field.type == "bool":
@@ -4354,22 +4648,25 @@ class App:
         missing = [v for v in values if key_missing(v)] if field.type == "keys" else []
         if adds_up(field.key):
             tail = [("  not found" + (f": {show(missing)}" if len(values) > 1 else ""), self.bad)] if missing else []
-            return text, tail + ([(f"  +{len(others)} from {where}", self.dim)] if others else []), field.help
+            return text, tail + ([(f"  +{len(others)} from {where}", self.dim)] if others else []), \
+                ("L goes to the others. " if others else "") + field.help
         winner = find_shadow(self.doc, block, field.key, alias, blocks) if ours else None
-        return text, self.ignored(winner), (f"{self.shadow_text(winner, field.key)} " if winner else "") + field.help
+        why = f"{self.shadow_text(winner, field.key)} L goes there. " if winner else ""
+        return text, self.ignored(winner), why + field.help
 
     def edit_block(self, doc: Document, index: int | None, alias: str | None, readonly: bool = False,
-                   at: int = 0, source: str = "") -> None:
+                   at: int = 0, source: str = "", goto: Line | None = None) -> None:
         """The form. Everything a block can hold, on one screen."""
         ours = doc is self.doc
         self.floor, find, typing = len(self.undos), "", False
-        again = None if at or readonly else self.changed  # doing the same to several hosts is common
+        self.ceiling = self.redos, len(self.redos)
+        again = None if at or readonly or goto else self.changed  # doing the same to several hosts is common
         with self.layer():
             while True:
                 block = self.block(doc, index)
                 # rebuilt after every action, any edit can add, drop or move rows
                 blocks = relevant(doc.blocks(), block, alias)
-                items, actions = [], []
+                items, actions, held = [], [], []  # held: the lines each row is about
                 head = ""
 
                 rejected = {p.line for p in self.problems} if ours else set()
@@ -4381,6 +4678,7 @@ class App:
                         value = [(value, curses.A_BOLD)]
                     items.append(Item([(pad(label, LABEL - 1) + " ", 0)] + value, head, caption, help, tail))
                     actions.append((edit, unset))
+                    held.append(lines)
 
                 def raw_row(line, i, alias):
                     """A single line as is, for options without a widget and those above the first host."""
@@ -4396,14 +4694,16 @@ class App:
                         winner = find_shadow(doc, own, line.key, alias, blocks)
                         winner = winner or (same[0] if line is not same[0] else None)
                     row(field.label if field else line.keyword, line.value, field.name if field else line.keyword,
-                        (f"{self.shadow_text(winner, line.key)} " if winner else "") + (field.help if field else NO_HELP),
+                        (f"{self.shadow_text(winner, line.key)} L goes there. " if winner else "")
+                        + (field.help if field else NO_HELP),
                         edit,
                         lambda: self.removed(
                             self.remove(i, line.key, next(n for n, l in enumerate(same) if l is line), alias),
                             f"{line.keyword} {line.value}"),
                         self.ignored(winner), [line])
 
-                title, sub = " ".join(block.patterns) or f"{block.header.keyword} {block.header.value}".strip(), ""
+                title, sub = " ".join(block.patterns) or (
+                    f"{block.header.keyword} {block.header.value}".strip() if block.header else "Top of file"), ""
                 if block.patterns == ["*"]:
                     title = "Defaults (Host *)"
                     sub = "These apply to every host that doesn't set its own."
@@ -4445,6 +4745,15 @@ class App:
                         "Any ssh_config option by name. The full list is in: man ssh_config",
                         lambda: self.add_other(index, alias), lambda: self.message("Nothing to unset here."))
 
+                if goto:
+                    # its own row, or the one it was in before it went
+                    name = goto.keyword.replace('"', "").lower()
+                    found = [i for i, lines in enumerate(held) if goto in lines] or [
+                        i for i, x in enumerate(items) if not again and x.caption.lower() == name
+                        and x.head != "Top of file, beats every host"]
+                    if found or goto is block.header:
+                        at, again = found[0] if found else 0, None
+                    goto = None
                 if again:
                     at, again = next((i for i, x in enumerate(items) if (x.head, x.text[0][0]) == again), at), None
 
@@ -4472,6 +4781,7 @@ class App:
 
                 at, key = self.menu(items, paint, at, typing)
                 edit, unset = actions[at]
+                was = list(self.doc.lines)
                 row_key, done = (items[at].head, items[at].text[0][0]), len(self.undos)
                 if typing:
                     if key == ESC or key in ENTER:
@@ -4494,13 +4804,31 @@ class App:
                         at = found[(found.index(at) + 1) % len(found)] if at in found else found[0]
                 elif key in ("v", "V"):
                     self.view(alias, block)
+                elif key in ("l", "L"):
+                    line = next(iter(held[at]), None)
+                    target = None
+                    if ours:
+                        target = self.cause(block, line.key if line else items[at].caption.lower(), line, alias)
+                    else:
+                        self.message("Settings from other files aren't compared, so there's nowhere to go.")
+                    if target and any(target in lines for lines in held):
+                        goto = target
+                        self.message(f"This is line {doc.lineno(target)}.")
+                    elif target:
+                        self.show_line(doc, target, alias, title)
+                        goto, again = line, row_key  # an edit in there can move the rows here
+                        done = len(self.undos)
                 elif readonly:
-                    if key in ENTER + UNDO + (" ", "x", "X", "s", "S"):
+                    if key in ENTER + UNDO + (REDO, " ", "x", "X", "s", "S"):
                         self.message("This one is read-only.")
                 elif key in ("s", "S"):
                     self.save()
                 elif key in UNDO:
                     self.undo(self.floor)
+                    goto = self.moved(index, was)
+                elif key == REDO:
+                    self.redo(self.ceiling)
+                    goto, done = self.moved(index, was), len(self.undos)
                 elif key in ("x", "X") and unset:
                     before = len(self.undos)
                     if unset() and len(self.undos) > before and not self.note:
@@ -4518,6 +4846,15 @@ class App:
                     names = doc.blocks()[index].patterns
                     if alias not in names:
                         alias = next((n for n in names if is_concrete(n)), None)
+
+    def moved(self, index: int | None, was: list[Line]) -> Line | None:
+        """The line of this form an undo or redo changed. Or removed, then it's one of was."""
+        block, line = self.changed_block(was)
+        here = self.block(self.doc, index)
+        if index is None and (not block or line is here.header):  # Host * came or went along with it
+            return next((l for lines in line_diff(was, self.doc.lines) for l in lines if l.kind == "option"), None)
+        ours = block and (block.header is here.header or (index is None and block.kind == "preamble"))
+        return line if ours else None
 
     def edit_patterns(self, index: int) -> None:
         text = self.block(self.doc, index).header.value
@@ -4740,6 +5077,7 @@ class App:
 
     def edit_list(self, index: int | None, field: Field, alias: str | None) -> None:
         at, floor = 0, len(self.undos)  # only what's done in here, or U would change rows nobody can see
+        ceiling = self.redos, len(self.redos)
         with self.layer(field.name, field.help):
             while True:
                 values = get_values(self.block(self.doc, index), field.key)
@@ -4747,8 +5085,11 @@ class App:
                                      "Enter edit  D remove  U undo  Esc done", at)
                 if key == ESC:
                     return
-                if key in UNDO:
-                    self.undo(floor)
+                if key in UNDO or key == REDO:
+                    if key == REDO:
+                        self.redo(ceiling)
+                    else:
+                        self.undo(floor)
                     now = get_values(self.block(self.doc, index), field.key)
                     if now != values:  # go to the entry that came back or changed
                         at = next((i for i, (a, b) in enumerate(zip(now, values)) if a != b),
@@ -5347,6 +5688,10 @@ class App:
             self.save()
         elif key in UNDO:
             self.undo()
+        elif key == REDO:
+            self.redo()
+        elif key == "h":
+            self.history()
         elif key == "c" and row:
             self.copy(row)
         elif key == "a":

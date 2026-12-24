@@ -110,6 +110,10 @@ Edit form. One scrolling form, not nested menus. Pickers and text fields pop up 
 - **[call]** `U` or `Ctrl-Z` undoes the last edit, `X` unsets. A form can't undo past the point where it was opened, its block may not have existed yet.
 - **[call]** `?` lists every key of the current screen by purpose, plus what the marks mean. One table, `KEYS`, feeds it and the footers, and a test presses every key to compare the two.
 - **[call]** The footer is for what you can't get by without: act on the selected thing, find, undo, save, leave. Second ways to do something, moving around and occasional tools are only in `?`. `? help` sits in the title bar, where a full footer can't push it out.
+- **[call]** `Ctrl-R` redoes. A form only redoes what was undone in it, for the same reason. Every redo entry holds the whole document after the edit, so undoing and redoing gives back the same bytes. An edit that changes something clears them.
+- **[call]** On the list, undo and redo select the host they changed, and drop the filter if it hides that host. Redoing a delete selects the host that took its place. In a form they select the changed row instead, and the list behind keeps its host.
+- **[call]** `H` lists the changes since the last save, plus undone ones. The words come from comparing the lines before and after, so an edit only has to name itself. Going back asks first and says how many changes it undoes.
+- **[call]** `L` in a form goes to the line that beats the selected one, or the one the value comes from. It opens that block's form on top, `Esc` returns. The inner form can't undo past where it was opened, the outer one can undo what was done in the inner. That's safe: forms never remove blocks, and only ever add `Host *` at the end, so the outer form's index stays right.
 - **[call]** `C` copies a host under a new alias, right below the original unless an earlier block would beat it there.
 - **[call]** Pasting puts the first line in the current field. Outside a field it does nothing, so pasted text never runs as commands. Unknown escape sequences are ignored too.
 

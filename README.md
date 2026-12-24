@@ -110,6 +110,8 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `O` | Order: as in the file, by name or recently used first |
 | `B` | Look through the backups |
 | `U`, `Ctrl-Z` | Undo |
+| `Ctrl-R` | Redo |
+| `H` | Changes since the last save |
 | `S` | Save |
 | `?` | Help |
 | `Q` | Quit |
@@ -123,6 +125,8 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `Tab` | Next section |
 | `V` | See what ssh will really do for this host |
 | `U`, `Ctrl-Z` | Undo, back to when you opened the form |
+| `Ctrl-R` | Redo what you undid in this form |
+| `L` | Go to the line that wins, or where the value comes from |
 | `S` | Save |
 | `?` | Help |
 | `Esc` | Back to the list |
@@ -157,11 +161,16 @@ Restoring is an edit like any other: `U` undoes it, and the real file stays as i
 
 Dates come from the file names. If your clock was wrong when you saved, so is the order.
 
+On the list, undo and redo select the host they changed. A new change clears what you could redo.
+
+`H` lists every change since the last save with its diff, newest first. `B` goes back to before the selected one, after asking, and that undoes the newer ones too. Undone changes stay in the list until you change something else.
+
 ## Reading the form
 
 - `[*]` is yes, `[ ]` is no and `[-]` isn't set here. Not set isn't the same as no: ssh falls back to your defaults, then to its own.
 - `yes, from Defaults` means this host inherits the value.
 - `ignored, see line 2` means an earlier line already sets this. ssh uses the first value it finds, so yours does nothing. `ProxyJump` and `ProxyCommand` count as one setting here. The preview under the host list marks these too.
+- `L` on an ignored or inherited setting opens the block it's about, at that line. `Esc` brings you back to the same row. If several blocks add values, it asks which one.
 - `ssh rejects this` has to be fixed before you can save.
 
 ## Command line

@@ -1,0 +1,350 @@
+import os
+import unittest
+
+from helpers import doc, load, write
+from test_focus import ABC, ListCase
+
+m = load()
+
+REDO, ESC = "\x12", "\x1b"
+WILD = "Host web*\n  User top\n  LocalForward 1 a:1\n\nHost web1\n  User deploy\n\n" \
+       "Host *\n  Compression yes\n  LocalForward 2 b:2\n"
+
+
+def words(what, before, after):
+    return m.in_words(what, *m.line_diff(doc(before).lines, doc(after).lines))
+
+
+class WordsTests(unittest.TestCase):
+    def test_settings(self):
+        a = "Host a\n  User x\n"
+        for what, before, after, text in (
+                ("User on a", a, "Host a\n  User y\n", "User on a: x to y"),
+                ("User on a", "Host a\n", a, "User on a: set to x"),
+                ("User on a", a, "Host a\n", "User on a: unset, was x"),
+                ("Local forwards on a", a, a + "  LocalForward 1 b:2\n", "Local forwards on a: added 1 b:2"),
+                ("Local forwards on a", a + "  LocalForward 1 b:2\n", a, "Local forwards on a: removed 1 b:2"),
+                ("User and Port on a", a, "Host a\n  User y\n  Port 22\n",
+                 "User and Port on a: User x to y, Port set to 22"),
+                ("User on top of file", "User x\n", "", "User at the top of the file: unset, was x"),
+                ("Compress traffic on Defaults", "", "Host *\n  Compression yes\n",
+                 "Compress traffic on Defaults: set to yes")):
+            self.assertEqual(words(what, before, after), text)
+
+    def test_hosts(self):
+        for what, before, after, text in (
+                ("adding z", "Host a\n", "Host a\n\nHost z\n", "Added z"),
+                ("deleting a", "Host a\n  Port 1\n", "", "Deleted a"),
+                ("copying a", "Host a\n  Port 1\n", "Host a\n  Port 1\n\nHost b\n  Port 1\n", "Copied a to b"),
+                ("removing b", "Host a b\n", "Host a\n", "Removed b, its settings stay for a"),
+                ("renaming a", "Host a\nHost b\n  ProxyJump a\n", "Host z\nHost b\n  ProxyJump z\n",
+                 "Renamed a to z and updated 1 jump")):
+            self.assertEqual(words(what, before, after), text)
+
+    def test_other_wording_is_left_alone(self):
+        self.assertEqual(words("5 hosts from hosts.txt", "", "Host a\n"), "5 hosts from hosts.txt")
+
+    def test_origins_agree_with_inherited(self):
+        d = doc("ProxyCommand x\n" + WILD + "  ProxyJump j\n  User u\n")
+        block = d.blocks()[2]
+        for key in ("user", "localforward", "compression", "proxyjump", "proxycommand", "port"):
+            values = [v for l in m.origins(d, block, key, "web1") for v in [m._decode(l, m._rules(key)[0])]]
+            self.assertEqual(values, m.inherited(d, block, key, "web1")[0], key)
+
+
+class HistoryCase(ListCase):
+    def port(self, t, host, value):
+        self.pick(t, host, "e")
+        self.pick(t, "Port")
+        self.type(t, value)
+        t.wait_for(f"> Port {value}")
+        self.back(t)
+
+
+class RedoTests(HistoryCase):
+    def test_undo_and_redo_select_the_host(self):
+        t = self.start(ABC)
+        self.port(t, "a", "11")
+        self.pick(t, "c", "")
+        t.send("u", "Undid: Port on a, now 1. Ctrl-R redoes it.")
+        self.at(t, "a", 1)
+        self.pick(t, "c", "")
+        t.send(REDO, "Redid: Port on a, now 11. U undoes it.")
+        self.at(t, "a", 1)
+        t.send("\r", "Save first?")
+        t.send("n")
+        t.until(lambda: t.connects() == [f"-F {self.config} -- a"], "wrong host")
+
+    def test_a_filter_doesnt_hide_the_host(self):
+        t = self.start(ABC)
+        self.port(t, "a", "11")
+        t.send("/c\t", "Filter: c")
+        t.send("u", "Undid: Port on a")
+        self.at(t, "a", 1)
+        self.assertNotIn("Filter:", t.screen())
+
+    def test_new_edit_clears_it(self):
+        t = self.start(ABC)
+        self.port(t, "a", "11")
+        t.send("u", "Undid")
+        self.port(t, "b", "22")
+        t.send(REDO, "Nothing to redo.")
+
+    def test_edit_that_changes_nothing_keeps_it(self):
+        t = self.start(ABC)
+        self.port(t, "a", "11")
+        t.send("u", "Undid")
+        self.port(t, "b", "2")
+        t.send(REDO, "Redid: Port on a")
+
+    def test_redoing_a_delete_selects_the_next_one(self):
+        t = self.start(ABC)
+        self.drop(t, "b")
+        t.send("u", "Undid: deleting b")
+        self.at(t, "b", 4)
+        t.send(REDO, "Redid: deleting b")
+        self.at(t, "c", 4)
+
+    def test_redoing_an_add_selects_it(self):
+        t = self.start(ABC)
+        t.send("a", "New host")
+        self.type(t, "z")
+        t.wait_for("> Address")
+        self.back(t)
+        t.send("u", "Undid: adding z")
+        t.send(REDO, "Redid: adding z")
+        self.at(t, "z", 10)
+
+    def test_forms_only_redo_their_own(self):
+        t = self.start(ABC)
+        self.port(t, "a", "11")
+        t.send("u", "Undid")
+        self.pick(t, "b", "e")
+        t.wait_for("Esc back")
+        t.send(REDO, "Nothing to redo here, go back first.")
+        self.pick(t, "Compress traffic", " ")
+        self.pick(t, "Alias", "")
+        t.send("u", "Undid: Compress traffic on b, now unset")
+        self.assertIn("> Compress traffic [-]", t.redraw())
+        self.pick(t, "Alias", "")
+        t.send(REDO, "Redid: Compress traffic on b, now yes")
+        self.assertIn("> Compress traffic [*]", t.redraw())
+        t.send(REDO, "Nothing to redo.")
+
+    def test_defaults_that_werent_there(self):
+        t = self.start("Host a\n")
+        t.send("g", "Defaults (Host *)")
+        self.pick(t, "Compress traffic", " ")
+        for key, value in (("u", "[-]"), (REDO, "[*]")):
+            self.pick(t, "Address", key)
+            t.wait_for(f"> Compress traffic {value}")
+
+    def test_in_a_list_popup(self):
+        t = self.start("Host a\n  LocalForward 1 a:1\n  LocalForward 2 b:2\n")
+        t.send("e", "> Alias a")
+        self.pick(t, "Local forwards")
+        t.wait_for("> 1 a:1")
+        t.send("jd", "Removed 2 b:2")
+        t.send("u", "Undid: Local forwards on a, now with 2 b:2.")
+        self.assertIn("> 2 b:2", t.redraw())
+        t.send(REDO, "Redid: Local forwards on a, now without 2 b:2.")
+        self.assertIn("1 a:1 │", t.redraw())
+        self.assertNotIn("2 b:2 │", t.screen())
+        t.send(REDO, "Nothing to redo.")
+
+    def test_saving_keeps_it(self):
+        t = self.start(ABC)
+        self.port(t, "a", "11")
+        self.port(t, "b", "22")
+        t.send("u", "Undid")
+        self.save(t)
+        t.send(REDO, "Redid: Port on b")
+        self.save(t)
+        self.assertEqual(self.text(), ABC.replace("1\n", "11\n").replace("2\n", "22\n"))
+
+
+class HistoryTests(HistoryCase):
+    def rows(self, t):
+        return [l.strip(" >") for l in t.lines()[2:12]]
+
+    def three(self):
+        t = self.start(ABC)
+        self.port(t, "a", "11")
+        self.port(t, "b", "22")
+        self.drop(t, "c")
+        t.send("h", "Not saved yet")
+        return t
+
+    def test_nothing_yet(self):
+        t = self.start(ABC)
+        t.send("h", "Nothing changed since the last save.")
+
+    def test_lists_them_with_their_diff(self):
+        t = self.three()
+        self.assertEqual(self.rows(t)[:4], ["Not saved yet", "Deleted c", "Port on b: 2 to 22", "Port on a: 1 to 11"])
+        self.assertIn("-Host c", t.screen())
+        t.send("j")
+        self.assertIn("- Port 2 + Port 22", t.redraw())
+        t.send("\r", "B go back to before it C close")
+        t.send(ESC, "Esc back")
+        t.pump(0.1)
+        t.send(ESC, "Enter connect")
+
+    def test_go_back(self):
+        t = self.three()
+        t.send("jb", "Undo 2 changes?")
+        self.assertIn("Deleted c", t.screen())
+        t.send("n", "Esc back")
+        t.send("b", "Undo 2 changes?")
+        t.send("y", "Undid 2 changes, back to before: Port on b: 2 to 22.")
+        self.at(t, "b", 4)
+        t.send("h", "Undone, Ctrl-R redoes them")
+        self.assertEqual(self.rows(t)[:6], ["Undone, Ctrl-R redoes them", "Deleted c", "Port on b: 2 to 22", "",
+                                            "Not saved yet", "Port on a: 1 to 11"])
+        t.send("kkb", "Redo 2 changes?")
+        t.send("y", "Redid 2 changes, up to: Deleted c.")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a\n  Port 11\n\nHost b\n  Port 22\n\n")
+
+    def test_undo_and_redo_in_there(self):
+        t = self.three()
+        t.send("u", "Undid: deleting c")
+        self.assertIn("> Port on b: 2 to 22", t.redraw())
+        t.send(REDO, "Redid: deleting c")
+        self.assertIn("> Deleted c", t.redraw())
+
+    def test_starts_at_the_save(self):
+        t = self.start(ABC)
+        self.port(t, "a", "11")
+        self.save(t)
+        t.send("h", "Nothing changed since the last save. U still undoes older changes.")
+        self.port(t, "b", "22")
+        t.send("h", "Not saved yet")
+        self.assertEqual(self.rows(t)[:3], ["Not saved yet", "Port on b: 2 to 22", ""])
+
+    def test_undone_past_the_save(self):
+        t = self.start(ABC)
+        self.port(t, "a", "11")
+        self.port(t, "b", "22")
+        self.save(t)
+        t.send("u", "Undid")
+        self.port(t, "c", "33")
+        t.send("h", "You also undid saved changes.")
+        self.assertEqual(self.rows(t)[:3], ["Not saved yet", "Port on c: 3 to 33", ""])
+
+    def test_long_change_on_a_small_screen(self):
+        body = "".join(f"  LocalForward {n} a:1\n" for n in range(10, 40))
+        t = self.start(f"Host a\n{body}\nHost b\n")
+        self.drop(t, "a")
+        t.send("h", "more lines, press Enter to see them")
+        for size in (14, 60), (10, 60), (50, 200):
+            t.resize(*size)
+            t.pump(0.3)
+            self.assertIn("> Deleted a", t.redraw())
+        t.resize(10, 60)
+        t.pump(0.3)
+        t.send("\r", "-Host a")
+
+
+class JumpTests(ListCase):
+    def form(self, host="web1", text=WILD):
+        t = self.start(text)
+        self.pick(t, host, "e")
+        t.wait_for("Esc back")
+        return t
+
+    def test_to_the_line_that_wins_and_back(self):
+        t = self.form()
+        self.pick(t, "User", "")
+        self.assertIn("Host web* on line 2 already sets User top", t.redraw())
+        t.send("l", "This is line 2. Esc goes back to web1.")
+        self.assertIn("> User top", t.redraw())
+        self.assertIn("> web*", t.lines()[0])
+        t.send(ESC, "> User deploy ignored, see line 2")
+        self.assertIn("> web1", t.lines()[0])
+
+    def test_to_where_a_value_comes_from(self):
+        t = self.form()
+        self.pick(t, "Compress traffic", "")
+        self.assertIn("ssh uses yes from Defaults. L goes there.", t.redraw())
+        t.send("L", "This is line 9.")
+        self.assertIn("> Compress traffic [*] yes", t.redraw())
+        self.assertIn("Defaults (Host *)", t.lines()[0])
+
+    def test_several_places(self):
+        t = self.form()
+        self.pick(t, "Local forwards", "l")
+        t.wait_for("Host web* on line 3: 1 a:1")
+        t.send(ESC, "Esc back")
+        self.assertNotIn("Nowhere", t.redraw())
+        t.send("l", "Defaults on line 10: 2 b:2")
+        t.send("j\r", "This is line 10.")
+        self.assertIn("> Local forwards 2 b:2", t.redraw())
+
+    def test_top_of_file(self):
+        t = self.form("a", "User top\n\nHost a\n  User x\n")
+        self.pick(t, "User", "")
+        self.assertIn("At the top of the file, line 1 already sets User top", t.redraw())
+        t.send("l", "This is line 1.")
+        self.assertIn("Top of file, beats every host > User top", t.redraw())
+
+    def test_within_the_form(self):
+        t = self.form("a", "Host a\n  Ciphers aes128-ctr\n  Ciphers aes256-ctr\n")
+        self.pick(t, "Ciphers aes256-ctr ignored", "l")
+        t.wait_for("> Ciphers aes128-ctr")
+        t.send(ESC, "Enter connect")
+
+    def test_nowhere_to_go(self):
+        t = self.form("a", "Host a\n  User x\n")
+        for row in "Alias", "User", "Port", "Add an option":
+            self.pick(t, row, "l")
+            t.wait_for("Nowhere to go from here.")
+            t.send("k")
+            t.redraw()
+
+    def test_edit_over_there(self):
+        """Undo there stops at its own changes, back here it can take those back too."""
+        t = self.form()
+        self.pick(t, "Compress traffic", " ")
+        t.wait_for("[ ] no")
+        self.pick(t, "User", "l")
+        t.wait_for("This is line 2.")
+        t.send("u", "Nothing to undo here, go back first.")
+        t.send("x", "User unset.")
+        t.send(ESC, "> User deploy Port")
+        t.send("u", "Undid: User on web*, now top")
+        t.wait_for("> User deploy ignored, see line 2")
+        t.send("u", "Undid: Compress traffic on web1")
+        t.send("u", "Nothing to undo.")
+        t.send(ESC, "Enter connect")
+        self.at(t, "web1", 5)
+
+    def test_from_a_read_only_form(self):
+        t = self.form("Match", "User top\n\nMatch user git\n  User x\n")
+        self.pick(t, "User", "l")
+        t.wait_for("This is line 1.")
+        t.send(ESC, "Read-only")
+
+    def test_other_files(self):
+        inc = write(os.path.join(self.home, "work"), "Host w1\n  User x\n")
+        t = self.form("w1", f"Include {inc}\n")
+        self.pick(t, "User", "l")
+        t.wait_for("Settings from other files aren't compared")
+
+    def test_shows_what_cant_be_edited(self):
+        app = m.App.__new__(m.App)
+        inc = doc("Port 1\n\nHost b\n  User x\n")
+        app.doc = doc("Match user git\n  Port 22\n")
+        app.sources, app.floor, app.ceiling = [m.Source("/work", inc, True)], 3, ([], 0)
+        seen = []
+        app.edit_block = lambda *a, **k: seen.append((*a, k["source"], k["goto"]))
+        for d, block in (app.doc, 1), (inc, 0), (inc, 1):
+            line = d.blocks()[block].options[0]
+            app.show_line(d, line, "a", "a")
+            self.assertEqual(seen.pop(), (d, block, "b" if block and d is inc else None, True,
+                                          "/work" if d is inc else "", line))
+        self.assertEqual(app.floor, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
