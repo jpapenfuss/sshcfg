@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import NamedTuple
 
 # --- line model ---
 
@@ -150,3 +151,147 @@ class Document:
                              0 if start is None else firsts[n - 1], start, end,
                              [l for l in self.lines[body:end] if l.kind == "option"]))
         return out
+
+
+# --- options ---
+
+class Field(NamedTuple):
+    key: str
+    name: str
+    group: str
+    label: str
+    type: str  # bool, enum, int, text, user, keys, list
+    syntax: str  # single: quoted as one arg, multi: verbatim, raw: verbatim and no comments
+    repeat: str | None  # lines: every line counts, one_line: only the first does
+    choices: tuple[str, ...]
+    custom: bool  # enum that also takes free text
+    help: str
+
+
+def _f(name, group, label, help, type="text", syntax="single", repeat=None, choices="", custom=False):
+    return Field(name.lower(), name, group, label, type, syntax, repeat,
+                 tuple(choices.split()), custom, help)
+
+
+_C, _A, _H, _W, _S = GROUPS = ["Connection", "Authentication", "Host keys", "Forwarding", "Session"]
+
+FIELDS = [
+    _f("HostName", _C, "Address", "Real host name or IP to connect to. Defaults to the alias."),
+    _f("User", _C, "User", "User to log in as.", "user"),
+    _f("Port", _C, "Port", "Port on the remote host. Default 22.", "int"),
+    _f("ProxyJump", _C, "Jump through", "Hosts to hop through, comma separated: [user@]host[:port]. none turns it off.",
+       syntax="multi"),
+    _f("AddressFamily", _C, "Address family", "IPv4 (inet), IPv6 (inet6) or either (any).", "enum",
+       choices="any inet inet6"),
+    _f("Compression", _C, "Compress traffic", "Helps on slow links, hurts on fast ones.", "bool"),
+    _f("ConnectTimeout", _C, "Connect timeout", "Give up after this long: 30, 2m, or none."),
+    _f("ServerAliveInterval", _C, "Keepalive interval", "Ping an idle server this often: 30, 2m. 0 is off."),
+    _f("ServerAliveCountMax", _C, "Keepalive misses", "Unanswered pings before disconnecting. Default 3.", "int"),
+
+    _f("IdentityFile", _A, "Identity files", "Private keys to try. Entries from every matching block add up.", "keys",
+       repeat="lines"),
+    _f("IdentitiesOnly", _A, "Only offer these keys", "Ignore other keys the agent holds.", "bool"),
+    _f("AddKeysToAgent", _A, "Add keys to agent", "Load keys into the agent on use. A lifetime works too: 1h, confirm 30m.",
+       "enum", syntax="multi", choices="yes no ask confirm", custom=True),
+    _f("ForwardAgent", _A, "Forward agent", "Let the remote host use your agent. Root there can use it too.", "enum",
+       choices="yes no", custom=True),
+    _f("UseKeychain", _A, "Use macOS keychain", "Look up and store key passphrases in the keychain.", "bool"),
+    _f("PubkeyAuthentication", _A, "Public key login", "Try public key authentication.", "enum",
+       choices="yes no unbound host-bound"),
+    _f("PasswordAuthentication", _A, "Password login", "Try password authentication.", "bool"),
+    _f("PreferredAuthentications", _A, "Method order", "Comma separated: publickey,keyboard-interactive,password"),
+
+    _f("StrictHostKeyChecking", _H, "Unknown host keys", "accept-new trusts new hosts but still refuses changed keys.",
+       "enum", choices="yes accept-new ask no off"),
+    _f("UserKnownHostsFile", _H, "Known hosts files", "Where to look up and store host keys.", "list",
+       repeat="one_line"),
+    _f("HashKnownHosts", _H, "Hash known hosts", "Hide host names in the known hosts file.", "bool"),
+
+    _f("LocalForward", _W, "Local forwards", "Local port to remote address: 8080 localhost:80", "list", "multi", "lines"),
+    _f("RemoteForward", _W, "Remote forwards", "Remote port to local address: 9000 localhost:3000", "list", "multi", "lines"),
+    _f("DynamicForward", _W, "SOCKS proxies", "Local port for a SOCKS proxy: 1080", "list", "multi", "lines"),
+
+    _f("RequestTTY", _S, "Allocate a terminal", "auto gives login shells one, force always does.", "enum",
+       choices="no yes force auto"),
+    _f("RemoteCommand", _S, "Remote command", "Run this instead of a login shell. Taken literally, quotes included.",
+       syntax="raw"),
+    _f("SendEnv", _S, "Send variables", "Local variables to pass on, wildcards allowed: LANG LC_*", "list", "multi", "lines"),
+    _f("SetEnv", _S, "Set variables", "NAME=value pairs to set on the server.", "list", repeat="one_line"),
+    _f("ControlMaster", _S, "Share connections", "auto reuses one connection for several sessions.", "enum",
+       choices="no yes ask auto autoask"),
+    _f("ControlPath", _S, "Shared socket path", "Socket for shared connections, like ~/.ssh/cm-%C"),
+    _f("ControlPersist", _S, "Keep shared open", "Hold the shared connection after exit. Takes a time too: 10m", "enum",
+       choices="yes no", custom=True),
+]
+FIELD = {f.key: f for f in FIELDS}
+
+
+def _rules(key: str) -> tuple[str, str | None]:
+    # unknown options may well repeat, so show every line
+    field = FIELD.get(key)
+    return (field.syntax, field.repeat) if field else ("multi", "lines")
+
+
+def _decode(line: Line, syntax: str) -> str:
+    if syntax != "single":
+        return line.value
+    value = (split_args(line.value) or [""])[0]
+    if line.key in FIELD and FIELD[line.key].type == "bool":
+        return {"true": "yes", "false": "no"}.get(value.lower(), value.lower())
+    return value
+
+
+def get_values(block: Block, key: str) -> list[str]:
+    key = key.lower()
+    syntax, repeat = _rules(key)
+    lines = [l for l in block.options if l.key == key]
+    if repeat == "lines":
+        return [_decode(l, syntax) for l in lines]
+    if repeat == "one_line":
+        return split_args(lines[0].value) if lines else []
+    return [_decode(l, syntax) for l in lines[:1]]
+
+
+def _insert(doc: Document, at: int, raw: str) -> None:
+    if at and not doc.lines[at - 1].eol:
+        doc.lines[at - 1] = parse_line(doc.lines[at - 1].raw + doc.eol)
+    doc.lines.insert(at, parse_line(raw + doc.eol))
+
+
+def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None:
+    """Replace an option's values. An empty list unsets it."""
+    name = FIELD[key.lower()].name if key.lower() in FIELD else key
+    key = key.lower()
+    syntax, repeat = _rules(key)
+    values = [v for v in values if v]
+    if values == get_values(block, key):
+        return
+    lines = [l for l in block.options if l.key == key]
+    encode = quote_arg if syntax == "single" else str
+    indent = block.options[-1].indent if block.options else "    " if block.header else ""
+    at = block.end
+
+    if repeat == "lines":
+        todo = list(values)
+        for line in lines:
+            i = doc.lineno(line) - 1
+            value = _decode(line, syntax)
+            if value in todo:
+                todo.remove(value)
+                at = i + 1
+            else:
+                # keep the slot, new values go where the old ones were
+                del doc.lines[i]
+                at = i
+        for n, value in enumerate(todo):
+            _insert(doc, at + n, f"{indent}{name} {encode(value)}")
+        return
+
+    text = " ".join(map(encode, values))
+    if values and lines:
+        doc.lines[doc.lineno(lines[0]) - 1] = lines[0].with_value(text)
+    elif values:
+        _insert(doc, at, f"{indent}{name} {text}")
+    else:
+        for line in lines:
+            del doc.lines[doc.lineno(line) - 1]

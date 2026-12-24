@@ -1,0 +1,98 @@
+import subprocess
+import unittest
+
+from helpers import doc, load
+
+m = load()
+
+
+class EditTests(unittest.TestCase):
+    def edit(self, text, key, values, want):
+        d = doc(text); m.set_values(d, d.blocks()[1], key, values)
+        self.assertEqual(d.to_bytes().decode(), want)
+
+    def test_change_keeps_style(self):
+        self.edit("Host a\n\tuser=x # me\n", "user", ["y"], "Host a\n\tuser=y # me\n")
+
+    def test_add_goes_after_last_option(self):
+        self.edit("Host a\n  User x\n\nHost b\n", "port", ["22"],
+                  "Host a\n  User x\n  Port 22\n\nHost b\n")
+
+    def test_add_to_empty_block_and_missing_newline(self):
+        self.edit("Host a", "user", ["x"], "Host a\n    User x\n")
+
+    def test_unset_removes_all_duplicates(self):
+        self.edit("Host a\n  User x\n  User y\n", "user", [], "Host a\n")
+
+    def test_repeating_key_touches_only_changed_lines(self):
+        self.edit("Host a\n  IdentityFile k1 # old\n  IdentityFile k2\n",
+                  "identityfile", ["k1", "my key"],
+                  'Host a\n  IdentityFile k1 # old\n  IdentityFile "my key"\n')
+
+    def test_removing_middle_value_keeps_comments_in_place(self):
+        self.edit("Host a\n  IdentityFile k1 # 1\n  IdentityFile k2 # 2\n  IdentityFile k3 # 3\n",
+                  "identityfile", ["k1", "k3"],
+                  "Host a\n  IdentityFile k1 # 1\n  IdentityFile k3 # 3\n")
+
+    def test_unknown_key_shows_every_line(self):
+        d = doc("Host a\n  CertificateFile /a\n  CertificateFile /b\n")
+        self.assertEqual(m.get_values(d.blocks()[1], "certificatefile"), ["/a", "/b"])
+
+    def test_setenv_stays_on_one_line(self):
+        self.edit("Host a\n", "setenv", ["A=1", "B=x y"], 'Host a\n    SetEnv A=1 "B=x y"\n')
+
+    def test_proxyjump_keeps_comment_apart(self):
+        self.edit("Host a\n  ProxyJump b # why\n", "proxyjump", ["c,d"], "Host a\n  ProxyJump c,d # why\n")
+
+    def test_command_never_quoted(self):
+        self.edit("Host a\n", "remotecommand", ["tmux new -A"], "Host a\n    RemoteCommand tmux new -A\n")
+
+    def test_forward_not_quoted_whole(self):
+        self.edit("Host a\n", "localforward", ["8080 localhost:80"], "Host a\n    LocalForward 8080 localhost:80\n")
+
+    def test_duplicate_single_edits_the_live_one(self):
+        self.edit("Host a\n  Port 1\n  Port 2\n", "port", ["3"], "Host a\n  Port 3\n  Port 2\n")
+
+    def test_new_line_follows_file_eol(self):
+        self.edit("Host a\r\n", "port", ["22"], "Host a\r\n    Port 22\r\n")
+
+    def test_empty_value_means_unset(self):
+        self.edit("Host a\n  User x\n", "user", [""], "Host a\n")
+
+    def test_unknown_key_keeps_typed_spelling(self):
+        self.edit("Host a\n", "CertificateFile", ["/c"], "Host a\n    CertificateFile /c\n")
+
+    def test_same_value_changes_nothing(self):
+        text = 'Host a\n  User "x"\n  IdentitiesOnly TRUE\n'
+        self.edit(text, "user", ["x"], text)
+        self.edit(text, "identitiesonly", ["yes"], text)
+
+    def test_get_values(self):
+        b = doc('Host a\n  User "a b"\n  User c\n  IdentitiesOnly TRUE\n  SetEnv A=1 "B=x y"\n'
+                "  SetEnv C=3\n  LocalForward 1 h:2\n  LocalForward 3 h:4\n").blocks()[1]
+        for key, want in (("user", ["a b"]), ("identitiesonly", ["yes"]), ("port", []),
+                          ("setenv", ["A=1", "B=x y"]), ("localforward", ["1 h:2", "3 h:4"])):
+            self.assertEqual(m.get_values(b, key), want)
+
+
+class TableTests(unittest.TestCase):
+    def test_table_is_consistent(self):
+        self.assertEqual(len(m.FIELD), len(m.FIELDS))
+        self.assertEqual([g for i, g in enumerate(f.group for f in m.FIELDS)
+                          if g not in [x.group for x in m.FIELDS[:i]]], m.GROUPS)
+        for f in m.FIELDS:
+            self.assertEqual(f.key, f.name.lower())
+            self.assertEqual(bool(f.choices), f.type == "enum", f.name)
+            self.assertTrue(f.help and f.label)
+
+    def test_ssh_accepts_every_choice(self):
+        for f in m.FIELDS:
+            for c in f.choices or (("yes", "no") if f.type == "bool" else ()):
+                r = subprocess.run(["ssh", "-T", "-G", "-F", "/dev/null", "-o", f"{f.name}={c}", "h"],
+                                   stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                if "Bad configuration option" not in r.stderr:
+                    self.assertEqual(r.returncode, 0, (f.name, c, r.stderr))
+
+
+if __name__ == "__main__":
+    unittest.main()
