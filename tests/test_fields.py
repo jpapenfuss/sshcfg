@@ -1,4 +1,5 @@
 import subprocess
+import textwrap
 import unittest
 
 from helpers import doc, load
@@ -93,7 +94,10 @@ class TableTests(unittest.TestCase):
         for f in m.FIELDS:
             self.assertEqual(f.key, f.name.lower())
             self.assertEqual(bool(f.choices), f.type == "enum", f.name)
-            self.assertTrue(f.help and f.label)
+            self.assertTrue(f.label)
+            # enough to explain it, short enough for the bottom of an 80x24 screen
+            self.assertGreater(len(f.help), 60, f.name)
+            self.assertLessEqual(len(textwrap.wrap(f.help, 77)), 4, f.name)
 
     def test_ssh_accepts_every_choice(self):
         for f in m.FIELDS:

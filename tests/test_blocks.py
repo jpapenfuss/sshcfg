@@ -98,6 +98,16 @@ class BlockTests(unittest.TestCase):
             m.set_patterns(d, d.blocks()[2], ["a"])
         m.set_patterns(d, d.blocks()[2], ["b"])  # was already a duplicate, not ours to judge
 
+    def test_inherited(self):
+        d = doc("User top\nHost a\n  Port 1\nMatch user x\n  Compression no\n"
+                "Host *\n  Compression yes\n  User late\nHost b\n  Ciphers x\n")
+        a = d.blocks()[1]
+        self.assertEqual(m.inherited(d, a, "user", "a"), (["top"], "top of file"))
+        self.assertEqual(m.inherited(d, a, "compression", "a"), (["yes"], "Host *"))
+        self.assertEqual(m.inherited(d, a, "port", "a"), ([], ""))  # its own doesn't count
+        self.assertEqual(m.inherited(d, a, "ciphers", "a"), ([], ""))
+        self.assertEqual(m.inherited(d, a, "compression", None), ([], ""))
+
 
 if __name__ == "__main__":
     unittest.main()

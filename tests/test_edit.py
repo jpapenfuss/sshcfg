@@ -1,5 +1,4 @@
 import os
-import re
 import subprocess
 import unittest
 
@@ -12,27 +11,20 @@ m = load()
 class EditCase(UiCase):
     def pick(self, t, text, keys="\r"):
         """Walk down to the row starting with text, then press keys."""
-        t.send("k" * 30)
-        for _ in range(30):
-            # not the tail of the previous row's --->
-            if re.search(r"(?<!-)> " + re.escape(text), t.redraw()):
+        t.send("k" * 60)
+        for _ in range(60):
+            if "> " + text in t.redraw():
                 return t.send(keys)
             t.send("j")
-        raise AssertionError(f"no row {text!r}\n{t.screen()}")
+        raise AssertionError(f"no row {text!r}\n" + "\n".join(t.lines()))
 
     def type(self, t, text):
         t.send("\x15" + text + "\r")
 
-    def field(self, t, group, label, keys="\r"):
-        self.pick(t, group)
-        t.pump(0.1)
-        self.pick(t, label, keys)
-        t.pump(0.1)
-
     def save(self, t):
         """Back out to the list and save."""
         for _ in range(5):
-            if "HostName" in t.redraw() and "Q quit" in t.screen():
+            if "Q quit" in t.redraw():
                 break
             t.send("\x1b")
             t.pump(0.1)
@@ -42,7 +34,7 @@ class EditCase(UiCase):
     def edit(self, host, text=CONFIG, **env):
         t = self.start(text, **env)
         self.pick(t, host, "e")
-        t.wait_for("Host names" if "Defaults" not in host else "Connection")
+        t.wait_for("Esc back")
         return t
 
     def backups(self):
@@ -52,7 +44,7 @@ class EditCase(UiCase):
 class FieldTests(EditCase):
     def test_text_field_and_save(self):
         t = self.edit("web1")
-        self.field(t, "Connection", "Address")
+        self.pick(t, "Address")
         self.type(t, "10.9.9.9")
         t.wait_for("10.9.9.9")
         self.assertEqual(self.text(), CONFIG)
@@ -63,7 +55,7 @@ class FieldTests(EditCase):
 
     def test_bad_value_asks_again(self):
         t = self.edit("web1")
-        self.field(t, "Connection", "Address")
+        self.pick(t, "Address")
         self.type(t, "a b")
         t.wait_for("can't contain spaces")
         self.type(t, "ab")
@@ -72,45 +64,172 @@ class FieldTests(EditCase):
 
     def test_checkbox_cycles(self):
         t = self.edit("bastion")
-        self.pick(t, "Authentication")
-        self.pick(t, "[-] Only offer", " ")
-        t.wait_for("[*] Only offer")
-        t.send(" ", "[ ] Only offer")
-        t.send(" ", "[-] Only offer")
-        t.send("  ", "[ ] Only offer")
+        row = "> Only offer these keys "
+        self.pick(t, "Only offer these keys [-]", " ")
+        t.wait_for(row + "[*] yes")
+        t.send(" ", row + "[ ] no")
+        t.send(" ", row + "[-]")
+        t.send("  ", row + "[ ] no")
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("b.example.com\n", "b.example.com\n  IdentitiesOnly no\n"))
 
     def test_unset(self):
         t = self.edit("web1")
-        self.field(t, "Connection", "User", "u")
+        self.pick(t, "User", "u")
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("  User deploy\n", ""))
 
     def test_choices(self):
         t = self.edit("bastion")
-        self.field(t, "Host keys", "Unknown host keys")
+        self.pick(t, "Unknown host keys")
         self.pick(t, "( ) accept-new")
         self.save(t)
         self.assertIn("  StrictHostKeyChecking accept-new\n", self.text())
 
     def test_choice_with_custom_value(self):
         t = self.edit("bastion")
-        self.field(t, "Authentication", "Add keys to agent")
+        self.pick(t, "Add keys to agent")
         self.pick(t, "Something else")
         self.type(t, "confirm 30m")
         self.save(t)
         self.assertIn("  AddKeysToAgent confirm 30m\n", self.text())
 
-    def test_help(self):
+    def test_help_follows_the_selection(self):
         t = self.edit("bastion")
-        self.field(t, "Connection", "Address", "?")
-        t.wait_for("Real host name or IP")
+        for f in m.FIELDS:
+            t.send("j")
+            screen = t.redraw()
+            self.assertIn(f.help, screen)
+            self.assertIn(f" {f.name} ", screen)
+            for other in m.FIELDS:
+                if other is not f:
+                    self.assertNotIn(other.help, screen)
+
+    def test_help_stays_while_editing(self):
+        t = self.edit("bastion")
+        for label in ("Address", "User", "Unknown host", "Identity files", "Local forwards"):
+            self.pick(t, label)
+            field = next(f for f in m.FIELDS if f.label.startswith(label))
+            self.assertIn(field.help, t.redraw())
+            self.assertNotIn("Tab next section", t.screen())
+            t.send("\x1b", "Tab next section")
+
+    def test_help_on_unknown_options(self):
+        t = self.edit("a", "Host a\n  CertificateFile /1\n")
+        self.pick(t, "CertificateFile", "")
+        t.wait_for("man ssh_config")
+
+    def test_help_gives_way_on_a_short_screen(self):
+        t = self.edit("bastion")
+        t.resize(10, 80)
+        t.pump(0.3)
+        self.pick(t, "Keepalive misses")
+        self.type(t, "7")
+        t.wait_for("> Keepalive misses 7")
+
+    def test_everything_is_on_one_form(self):
+        t = self.edit("web1")
+        screen = t.redraw()
+        for text in ("Connection", "Address 10.0.0.5", "Authentication", "Identity files id_work"):
+            self.assertIn(text, screen)
+
+    def test_tab_moves_by_section(self):
+        t = self.edit("web1")
+        for row in ("Address", "Identity files", "Unknown host keys", "Local forwards", "Allocate a terminal",
+                    "Add an option"):
+            t.send("\t", "> " + row)
+        t.send("\x1b[Z")  # vt100 has no shift-tab, so this only has to be harmless
+        t.redraw()
+
+    def test_popup_keeps_the_form_in_view(self):
+        t = self.edit("web1")
+        self.pick(t, "Address")
+        t.wait_for("Esc cancel")
+        self.assertIn("Identity files", t.redraw())
+        t.resize(30, 100)
+        t.wait_for("Esc cancel")
+        self.assertIn("Identity files", t.redraw())
+        self.type(t, "10.1.1.1")
+        t.wait_for("> Address 10.1.1.1")
+
+    def test_popup_sits_next_to_its_row(self):
+        t = self.edit("bastion")
+        for label in ("Address", "Identity files"):  # below, then above
+            self.pick(t, label)
+            t.wait_for("Esc cancel")
+            t.redraw()
+            lines = t.lines()
+            row = next(i for i, l in enumerate(lines) if l.startswith(" > " + label))
+            edges = [i for i, l in enumerate(lines) if "\u250c" in l or "\u2514" in l]
+            self.assertIn(1, [abs(row - e) for e in edges])
+            t.send("\x1b", "Tab next section")
+
+    def test_popup_does_not_wander(self):
+        t = self.edit("bastion", "Host bastion\n  IdentityFile /1\n  IdentityFile /2\n")
+        self.pick(t, "Identity files")
+        t.wait_for("Enter done")
+
+        def top():
+            t.redraw()
+            return next(i for i, l in enumerate(t.lines()) if "\u250c" in l)
+        before = top()
+        t.send("  j  ")
+        self.assertEqual(top(), before)
+
+    def test_next_row_stays_in_view(self):
+        t = self.edit("a", "Host a\n  LogLevel INFO\n")
+        self.pick(t, "LogLevel", "")
+        self.assertIn("Add an option", t.screen())
+
+    def test_partial_redraws_match_a_full_one(self):
+        t = self.edit("web1", TERM="xterm-256color")
+        self.pick(t, "Port")
+        t.wait_for("Esc cancel")
+        t.pump(0.2)
+        before = t.lines()
+        t.redraw()
+        self.assertEqual(before, t.lines())
+
+    def test_long_text_scrolls_in_its_box(self):
+        t = self.edit("web1")
+        self.pick(t, "Address")
+        t.send("\x15" + "a" * 100 + "END")
+        self.assertIn("aaaEND", t.redraw())
+        self.assertTrue(any(l.rstrip("\u2502").rstrip().endswith("aaaEND") and l[-1] == "\u2502" for l in t.lines() if l))
+
+    def test_inherited_values(self):
+        t = self.edit("a", "User top\nHost a\n  Port 1\nHost *\n  Compression yes\n  User late\n")
+        self.assertIn("User top, from top of file", t.redraw())
+        self.assertIn("Compress traffic [-] yes, from Host *", t.screen())
+
+    def test_overridden_value_is_marked(self):
+        t = self.edit("web", "Host w*\n  Port 1\nHost web\n  Port 2\n")
+        self.assertIn("Port 2 line 2 wins", t.redraw())
+
+    def test_save_from_the_form(self):
+        t = self.edit("web1")
+        self.pick(t, "Port")
+        self.type(t, "23")
+        t.wait_for("unsaved changes")
+        t.send("s", "Save these changes?")
+        t.send("y", "Saved")
+        self.assertIn("Tab next section", t.redraw())
+        self.assertNotIn("unsaved changes", t.screen())
+        self.assertIn("  Port 23\n", self.text())
+
+    def test_save_preview_wraps_long_lines(self):
+        t = self.edit("web1")
+        self.pick(t, "Remote command")
+        self.type(t, "echo " + "x" * 90 + " END")
+        t.pump(0.1)
+        t.send("s", "Save these changes?")
+        self.assertIn("END", t.redraw())
+        self.assertNotIn("+++", t.screen())
 
     def test_two_edits_stay_in_their_block(self):
         text = "Host a\n  Port 22\n\nHost b\n  Port 22\n"
         t = self.edit("a", text)
-        self.field(t, "Connection", "Address")
+        self.pick(t, "Address")
         self.type(t, "h")
         self.pick(t, "Port")
         self.type(t, "23")
@@ -119,9 +238,9 @@ class FieldTests(EditCase):
 
     def test_list_field(self):
         t = self.edit("bastion")
-        self.field(t, "Forwarding", "Local forwards")
+        self.pick(t, "Local forwards")
         for value in ("8080 localhost:80", "9090 localhost:90"):
-            self.pick(t, "Add")
+            self.pick(t, "Add...")
             self.type(t, value)
             t.wait_for(value)
         self.pick(t, "8080", "d")
@@ -131,7 +250,7 @@ class FieldTests(EditCase):
 
     def test_editing_a_list_entry_keeps_its_line(self):
         t = self.edit("a", "Host a\n  localforward=1 h:1 # web\n  LocalForward 2 h:2\n")
-        self.field(t, "Forwarding", "Local forwards")
+        self.pick(t, "Local forwards")
         self.pick(t, "1 h:1")
         self.type(t, "9 h:1")
         t.wait_for("9 h:1")
@@ -140,7 +259,7 @@ class FieldTests(EditCase):
 
     def test_users(self):
         t = self.edit("bastion")
-        self.field(t, "Connection", "User")
+        self.pick(t, "User")
         self.pick(t, "( ) deploy")
         t.wait_for("deploy")
         self.pick(t, "User")
@@ -151,7 +270,7 @@ class FieldTests(EditCase):
 
     def test_shadow_warning(self):
         t = self.edit("web", "Host w*\n  Port 1\nHost web\n  User x\n")
-        self.field(t, "Connection", "Port")
+        self.pick(t, "Port")
         t.wait_for("line 2")
         self.type(t, "5")
         t.wait_for("line 2")
@@ -164,10 +283,10 @@ class KeyTests(EditCase):
 
     def test_first_key_offers_identities_only(self):
         t = self.edit("bastion")
-        self.field(t, "Authentication", "Identity files")
+        self.pick(t, "Identity files")
         t.wait_for("ED25519")
         self.pick(t, "[ ] work", " ")
-        t.send("\r", "Only offer")
+        t.send("\r", "Only offer the chosen")
         t.send("y")
         t.pump(0.2)
         self.save(t)
@@ -176,7 +295,7 @@ class KeyTests(EditCase):
 
     def test_other_values_survive(self):
         t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/%r # mine\n")
-        self.field(t, "Authentication", "Identity files")
+        self.pick(t, "Identity files")
         t.wait_for("[*] ~/.ssh/%r")
         self.pick(t, "[ ] work", " ")
         t.send("\r")
@@ -186,11 +305,11 @@ class KeyTests(EditCase):
 
     def test_typed_path(self):
         t = self.edit("bastion")
-        self.field(t, "Authentication", "Identity files")
+        self.pick(t, "Identity files")
         self.pick(t, "Enter a path")
         self.type(t, "/opt/my key")
         t.wait_for("[*] /opt/my key")
-        t.send("k\r", "Only offer")
+        t.send("k\r", "Only offer the chosen")
         t.send("n")
         t.pump(0.2)
         self.save(t)
@@ -199,33 +318,35 @@ class KeyTests(EditCase):
 
     def test_missing_key_is_flagged(self):
         t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/nope\n")
-        self.pick(t, "Authentication")
-        t.wait_for("not found: nope")
+        t.wait_for("nope not found")
 
 
 class BlockTests(EditCase):
     def test_shared_block_and_rename(self):
         t = self.edit("web1", "Host web web1\n  User x\n")
         t.wait_for("Shared by: web, web1")
-        self.pick(t, "Host names")
+        self.pick(t, "Alias")
         self.type(t, "web web2")
         self.save(t)
         self.assertEqual(self.text(), "Host web web2\n  User x\n")
 
     def test_rename_onto_another_host_is_refused(self):
         t = self.edit("bastion")
-        self.pick(t, "Host names")
+        self.pick(t, "Alias")
         self.type(t, "web1")
         t.wait_for("already on line 1")
 
     def test_add(self):
         t = self.start()
         t.send("a", "New host")
+        t.wait_for("Alias")
+        t.wait_for("not the address or the user")
         self.type(t, "web1")
         t.wait_for("already on line 1")
         self.type(t, "new")
-        t.wait_for("Host names")
+        t.wait_for("> Address")
         self.save(t)
+        self.assertIn("> new", t.redraw())
         self.assertEqual(self.text(), CONFIG.replace("Match user", "Host new\n\nMatch user"))
 
     def test_add_a_name_from_an_included_file(self):
@@ -239,17 +360,17 @@ class BlockTests(EditCase):
         t = self.start(None, "No hosts yet")
         t.send("a", "New host")
         self.type(t, "new")
-        t.wait_for("Host names")
+        t.wait_for("Esc back")
         self.save(t)
         self.assertEqual(self.text(), "Host new\n")
         self.assertEqual(self.backups(), [])
 
     def test_delete(self):
         t = self.start()
-        t.send("d", "HostName 10.0.0.5")
+        t.send("d", "Delete web1?")
         t.send("n", "bastion")
         self.assertIn("web1", t.redraw())
-        t.send("d", "HostName 10.0.0.5")
+        t.send("d", "Delete web1?")
         t.send("y")
         t.pump(0.2)
         self.assertNotIn("web1", t.redraw())
@@ -270,7 +391,7 @@ class BlockTests(EditCase):
         t.send("d", "also removes an Include")
         t.send("n")
         t.pump(0.1)
-        t.send("e", "Host names")
+        t.send("e", "Esc back")
         self.pick(t, "Include /nope/x")
         t.wait_for("read-only")
 
@@ -279,9 +400,9 @@ class BlockTests(EditCase):
         t = self.start(f"Include {inc}\nHost a\n")
         self.pick(t, "db1", "d")
         t.wait_for("~/work")
-        t.send("e", "Host names")
-        self.field(t, "Connection", "User", "u")
-        t.wait_for("read-only")
+        t.send("e", "Esc back")
+        self.pick(t, "User", "u")
+        t.wait_for("This one is read-only")
         t.wait_for("admin")
 
     def test_match_is_read_only(self):
@@ -291,13 +412,12 @@ class BlockTests(EditCase):
 
     def test_globals(self):
         t = self.start("User top\n\nHost a\n")
-        t.send("g", "Top of file (overrides hosts)")
-        self.field(t, "Connection", "Port")
+        t.send("g", "Top of file, beats every host")
+        self.pick(t, "Port")
         self.type(t, "23")
         self.save(t)
         self.assertEqual(self.text(), "User top\n\nHost a\n\nHost *\n    Port 23\n")
         t.send("g", "Top of file")
-        self.pick(t, "Top of file")
         self.pick(t, "User", "u")
         t.pump(0.1)
         self.save(t)
@@ -306,20 +426,19 @@ class BlockTests(EditCase):
     def test_overridden_global_warns(self):
         t = self.start("Compression yes\n\nHost a\n")
         t.send("g", "Top of file")
-        self.field(t, "Connection", "[-] Compress", " ")
+        self.pick(t, "Compress traffic [-]", " ")
         t.wait_for("line 1 already sets Compression")
 
     def test_looking_at_globals_changes_nothing(self):
         t = self.start("Host a\n")
         t.send("g", "Connection")
         t.send("\x1b", "Q quit")
-        self.assertNotIn("[modified]", t.redraw())
+        self.assertNotIn("unsaved changes", t.redraw())
 
 
 class OtherTests(EditCase):
     def add_other(self, t, name, value=None):
-        self.pick(t, "Other")
-        self.pick(t, "Add")
+        self.pick(t, "Add an option")
         self.type(t, name)
         if value is not None:
             t.pump(0.1)
@@ -327,7 +446,6 @@ class OtherTests(EditCase):
 
     def test_add_and_edit_unknown_option(self):
         t = self.edit("a", "Host a\n  CertificateFile /1\n  CertificateFile /2\n")
-        self.pick(t, "Other")
         self.pick(t, "CertificateFile /2")
         self.type(t, "/3")
         t.wait_for("/3")
@@ -336,7 +454,6 @@ class OtherTests(EditCase):
 
     def test_editing_first_duplicate_stays_live(self):
         t = self.edit("a", "Host a\n  LogLevel DEBUG # live\n  LogLevel QUIET\n")
-        self.pick(t, "Other")
         self.pick(t, "LogLevel DEBUG")
         self.type(t, "INFO")
         t.wait_for("INFO")
@@ -356,14 +473,13 @@ class OtherTests(EditCase):
         t.send("r")
         t.pump(0.2)
         self.assertNotIn("Prot", t.redraw())
-        self.pick(t, "Add")
+        self.pick(t, "Add an option")
         self.type(t, "Prot")
         t.pump(0.1)
         self.type(t, "22")
         t.wait_for("ssh doesn't accept this")
         t.send("k", "Prot")
-        t.send("\x1b\x1b")
-        t.wait_for("Q quit")
+        t.send("\x1b", "Q quit")
         t.send("s", "Can't save")
         self.assertIn("prot", t.screen())
         self.assertEqual(self.text(), CONFIG)
@@ -371,12 +487,11 @@ class OtherTests(EditCase):
 
 class SaveTests(EditCase):
     def change(self, t):
-        self.field(t, "Connection", "Port")
+        self.pick(t, "Port")
         self.type(t, "2222")
         t.wait_for("2222")
-        t.send("\x1b")
-        t.pump(0.1)
-        t.send("\x1b", "[modified]")
+        t.send("\x1b", "Q quit")
+        t.wait_for("unsaved changes")
 
     def test_changed_underneath(self):
         t = self.edit("bastion")
@@ -411,7 +526,7 @@ class SaveTests(EditCase):
 
     def test_ctrl_c_in_a_form_asks(self):
         t = self.edit("bastion")
-        self.field(t, "Connection", "Port")
+        self.pick(t, "Port")
         self.type(t, "2222")
         t.wait_for("2222")
         t.send("\x03", "Unsaved changes")
@@ -442,7 +557,7 @@ class SaveTests(EditCase):
         marker = os.path.join(self.home, "marker")
         t = self.start(f'Host bastion\n  User x\nMatch exec "touch {marker}"\n', "[y/N]")
         t.send("n\r", "Not checked by ssh")
-        t.send("e", "Host names")
+        t.send("e", "Esc back")
         self.change(t)
         t.send("s", "Save these changes?")
         self.assertIn("Not checked by ssh", t.redraw())
@@ -458,7 +573,7 @@ class SaveTests(EditCase):
         self.addCleanup(os.chmod, self.ssh_dir, 0o700)
         t.send("s", "Save these changes?")
         t.send("y", "Can't save")
-        t.wait_for("[modified]")
+        t.wait_for("unsaved changes")
         self.assertEqual(self.text(), CONFIG)
         os.chmod(self.ssh_dir, 0o700)
         t.send("s", "Save these changes?")

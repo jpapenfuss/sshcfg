@@ -67,6 +67,43 @@ class ListTests(UiCase):
         t.send("j\r")
         t.until(lambda: t.connects()[1:] == [f"-F {self.config} -- bastion"], "list not back")
 
+    def test_preview_shows_the_selected_host(self):
+        t = self.start("Host a\n  LogLevel DEBUG\n\nHost b\n  ProxyJump a\n")
+        t.wait_for("a, line 1")
+        self.assertIn("LogLevel DEBUG", t.redraw())
+        self.assertNotIn("ProxyJump", t.screen())
+        t.send("j", "b, line 4")
+        self.assertIn("ProxyJump a", t.redraw())
+        self.assertNotIn("LogLevel", t.screen())
+
+    def test_long_preview_is_cut(self):
+        t = self.start("Host a\n" + "".join(f"  SendEnv V{n}\n" for n in range(20)))
+        t.wait_for("14 more")
+
+    def test_groups(self):
+        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
+        screen = self.start(f"Include {inc}\nHost *.x\nHost a\n").redraw()
+        spots = [screen.index(x) for x in ("> a ", "From ~/work, read-only", "db1", "Shared settings", "*.x")]
+        self.assertEqual(spots, sorted(spots))
+
+    def test_columns_fit_their_content(self):
+        t = self.start("Host a\n  HostName h\n")
+        t.redraw()
+        self.assertIn("   Alias  Address  User  Key", t.lines())
+        self.assertIn(" > a      h", t.lines())
+
+    def test_colors(self):
+        t = self.start(TERM="xterm-256color")
+        self.assertRegex(t.out, rb"\x1b\[[\d;]*3\dm")
+        t = self.start(TERM="xterm-256color", NO_COLOR="1")
+        self.assertNotRegex(t.out, rb"\x1b\[[\d;]*3\dm")
+
+    def test_plain_ascii_terminal(self):
+        t = self.start(LC_ALL="C")
+        self.assertIn("-----", t.redraw())
+        self.assertTrue(t.out.isascii())
+        self.assertIn("\u2500" * 5, self.start().redraw())
+
     def test_ssh_failure_waits(self):
         t = self.start(FAKE_DO="echo kaboom", FAKE_RC="255")
         t.send("\r", "Press any key")
@@ -96,7 +133,7 @@ class ListTests(UiCase):
         inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
         t = self.start(f"Include {inc}\nHost a\n")
         t.wait_for("db1")
-        t.wait_for("[ro]")
+        t.wait_for("From ~/work, read-only")
         t.send("j\r")
         t.until(lambda: t.connects() == [f"-F {self.config} -- db1"], "no connect")
 
@@ -156,7 +193,7 @@ class ListTests(UiCase):
         t.pump(0.3)
         t.resize(24, 80)
         t.wait_for("web1")
-        self.assertNotIn("modified", t.redraw())
+        self.assertNotIn("unsaved changes", t.redraw())
 
     def test_unknown_locale(self):
         self.start(LC_ALL="xx_YY.UTF-8").wait_for("bastion")

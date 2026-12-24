@@ -64,34 +64,48 @@ A wins because losing hand-written content or changing block order can change wh
 
 Sketches show intent, not exact layout.
 
-Host list:
+Host list. The bottom panel shows the selected block:
 
 ```
- sshcfg  ~/.ssh/config                              [modified]
- ----------------------------------------------------------------
-   Host          HostName              User      Key
- > web1          10.0.0.5              deploy    id_ed25519
-   bastion       bastion.example.com   jacob     id_rsa
+ sshcfg  ~/.ssh/config                                   unsaved changes
+
+   Alias    Address        User    Key
+ > web1     10.0.0.5       deploy  id_work
+   bastion  b.example.com
+
+ From ~/work, read-only
+   db1      10.0.0.9       admin
+
+ Shared settings
    Defaults (Host *)
-   db1           10.0.0.9              admin     id_rsa    [ro] config.d/work
-   Match user git                                          [ro]
- ----------------------------------------------------------------
- Enter connect  E edit  A add  D delete  G globals  / filter
- S save  Q quit
+ -- web1, line 5 -------------------------------------------------------
+ HostName 10.0.0.5
+ User deploy
+ Enter connect  E edit  A add  D delete  G defaults  / filter  S save  Q quit
 ```
 
-Edit form:
+Edit form. One scrolling form, not nested menus. Pickers and text fields pop up next to the row they edit:
 
 ```
- web1 > Authentication
- ----------------------------------------------------------------
-   Identity files          (1 selected)  --->
-   [*] Only offer these keys              IdentitiesOnly
-   Forward agent           (unset)  --->  ForwardAgent
-   Add keys to agent       (unset)  --->  AddKeysToAgent
- ----------------------------------------------------------------
- Enter select  Space toggle  U unset  ? help  Esc back
+ sshcfg  ~/.ssh/config > web1
+
+   Alias                   web1
+
+ Connection
+ > Address                 10.0.0.5
+   User  +- Address ------------------------------------+
+   Port  | 10.0.0.5                                     |
+         | Enter accept  Ctrl-U clear  Esc cancel       |
+         +----------------------------------------------+
+   Compress traffic        [-] yes, from Host *
+ -- HostName -----------------------------------------------------------
+ What the selected option does, and its default.
 ```
+
+- **[call]** The rule above the help names the ssh_config keyword.
+- **[call]** An unset option shows what it inherits from another `Host` block or the top of the file. A set one says when an earlier line wins. Both ignore `Match` and `Include`, like the warning below.
+- **[call]** Colors come from the terminal's own palette, and `NO_COLOR` turns them off. Line drawing falls back to ASCII outside UTF-8.
+- **[call]** `Tab` jumps between sections. `S` saves from the form too.
 
 **[call]** Behavior:
 
@@ -105,7 +119,7 @@ Edit form:
 
 ## Fields
 
-**[call]** A table in the script maps each option to a group, label, type, choices and one-line help. Types: `bool`, `enum`, `int`, `text`, `user`, `keys`, `list`.
+**[call]** A table in the script maps each option to a group, label, type, choices and help text. The help for the selected option always shows at the bottom of the screen. Types: `bool`, `enum`, `int`, `text`, `user`, `keys`, `list`.
 
 Each option also has a value syntax, which decides quoting:
 
