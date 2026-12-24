@@ -6,6 +6,7 @@ import difflib
 import getpass
 import glob
 import os
+import pwd
 import re
 import subprocess
 import tempfile
@@ -19,7 +20,8 @@ from typing import NamedTuple
 RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand"}
 
 _WS = " \t\r\f\v"
-_LINE = re.compile(r'([ \t\r\f\v]*)("[^"\n]*"|[^\s="]+)([ \t\r\f\v]*=?[ \t\r\f\v]*)(.*)', re.S)
+# ssh skips one stray = or "" before the keyword
+_LINE = re.compile(r'([ \t\r\f\v]*(?:(?:=|"")[ \t\r\f\v]*)?)("[^"\n]*"|[^\s="]+)([ \t\r\f\v]*=?[ \t\r\f\v]*)(.*)', re.S)
 
 
 @dataclass(eq=False)  # identical lines are still different lines
@@ -275,7 +277,7 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
         return
     lines = [l for l in block.options if l.key == key]
     encode = quote_arg if syntax == "single" else str
-    indent = block.options[-1].indent if block.options else "    " if block.header else ""
+    indent = re.match(r"\s*", block.options[-1].indent)[0] if block.options else "    " if block.header else ""
     at = block.end
 
     if repeat == "lines":
@@ -416,6 +418,14 @@ class _BadInclude(Exception):
     pass
 
 
+def ssh_home() -> str:
+    # ssh ignores $HOME
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        return os.path.expanduser("~")
+
+
 def _expand_env(path: str) -> str:
     def value(match):
         if match[1] not in os.environ:
@@ -435,10 +445,14 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
                 if line.key != "include":
                     continue
                 for arg in split_args(line.value):
-                    if "%" in arg:
-                        notes.append(f"{arg}: unresolved, depends on the host")
+                    if set(arg) & set("%[\\"):
+                        # tokens, or globs python and ssh disagree on
+                        notes.append(f"{arg}: unresolved, only ssh knows which file this is")
                         continue
-                    path = os.path.join(ssh_dir, os.path.expanduser(_expand_env(arg)))
+                    path = _expand_env(arg)
+                    if path.startswith("~/"):
+                        path = ssh_home() + path[1:]
+                    path = os.path.join(ssh_dir, os.path.expanduser(path))
                     for name in sorted(glob.glob(path)):
                         load(name, here, depth)
 
@@ -464,12 +478,12 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
 
 
 def has_match_exec(doc: Document, sources: list[Source]) -> bool:
+    # loose on purpose: ssh takes ex"ec" and friends, and asking once too often is free
     for d in [doc] + [s.doc for s in sources]:
-        for block in d.blocks():
-            if block.kind == "match":
-                for arg in split_args(block.header.value):
-                    if re.match(r"!?exec(=|$)", arg.lower()):
-                        return True
+        for line in d.lines:
+            text = re.sub(r"[\"'\\]", "", line.raw)
+            if line.kind != "comment" and re.search(r"match.*[\s=!]exec([\s=]|$)", text, re.I | re.S):
+                return True
     return False
 
 

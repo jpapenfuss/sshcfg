@@ -62,6 +62,9 @@ class EditTests(unittest.TestCase):
     def test_unknown_key_keeps_typed_spelling(self):
         self.edit("Host a\n", "CertificateFile", ["/c"], "Host a\n    CertificateFile /c\n")
 
+    def test_odd_prefix_is_not_copied_as_indent(self):
+        self.edit("Host a\n  =User x\n", "port", ["1"], "Host a\n  =User x\n  Port 1\n")
+
     def test_same_value_changes_nothing(self):
         text = 'Host a\n  User "x"\n  IdentitiesOnly TRUE\n'
         self.edit(text, "user", ["x"], text)

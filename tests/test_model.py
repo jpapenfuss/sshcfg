@@ -26,6 +26,13 @@ class LineTests(unittest.TestCase):
     def test_quoted_keyword(self):
         self.assertEqual(m.parse_line('"User" x\n').key, "user")
 
+    def test_leading_equals_or_empty_quotes(self):
+        # ssh skips one of these before the keyword
+        for raw in ("=User x\n", ' = User x\n', '""User x\n', '"" User x\n', '"User"x\n'):
+            l = m.parse_line(raw)
+            self.assertEqual((l.key, l.value), ("user", "x"), raw)
+        self.assertEqual([b.kind for b in doc("Host a\n=Host b\n").blocks()], ["preamble", "host", "host"])
+
     def test_with_value_leaves_original_alone(self):
         l = m.parse_line("Port 22\r\n")
         self.assertEqual(l.with_value("23").raw, "Port 23\r\n")

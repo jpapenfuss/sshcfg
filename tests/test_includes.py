@@ -66,6 +66,24 @@ class IncludeTests(unittest.TestCase):
         self.assertFalse(m.has_match_exec(doc("Match host exec.example.com\n"), []))
         self.assertFalse(m.has_match_exec(doc("Host exec\n"), []))
 
+    def test_match_exec_odd_spellings(self):
+        # ssh ran the command for every one of these
+        for text in ('=Match exec "x"', '""Match exec "x"', '"" Match exec "x"', '"Match" exec "x"',
+                     'Match "exec" "x"', 'Match ex"ec" "x"', 'Match "exec=x"', "Match 'exec' x"):
+            self.assertTrue(m.has_match_exec(doc(text + "\n"), []), text)
+        self.assertFalse(m.has_match_exec(doc("# Match exec x\nHost a\n"), []))
+
+    def test_unsure_globs_are_notes(self):
+        # python and ssh glob these differently
+        for pattern in ("x[[:digit:]]", "x[^a]", "a\\\\\\\\*b"):
+            sources, _, notes = m.load_includes(doc(f"Include {pattern}\n"), self.dir)
+            self.assertEqual((sources, len(notes)), ([], 1), pattern)
+
+    def test_tilde_ignores_home_like_ssh(self):
+        with mock.patch.dict(os.environ, HOME=self.dir), mock.patch.object(m, "ssh_home", return_value=self.dir + "/real"):
+            self.file("inc"), self.file("real/inc2")
+            self.assertEqual(self.names("Include ~/inc ~/inc2\n"), ["real/inc2"])
+
     def test_include_under_host(self):
         self.file("x", 'Host inner\nMatch exec "true"\n')
         d = doc("Host a\n  Include x\n")
