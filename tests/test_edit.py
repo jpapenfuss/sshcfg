@@ -121,7 +121,7 @@ class FieldTests(EditCase):
     def test_help_on_unknown_options(self):
         t = self.edit("a", "Host a\n  CertificateFile /1\n")
         self.pick(t, "CertificateFile", "")
-        t.wait_for("sshcfg has no description")
+        self.assertIn(m.describe("CertificateFile"), t.redraw())
 
     def test_help_gives_way_on_a_short_screen(self):
         t = self.edit("bastion")
@@ -470,12 +470,12 @@ class OtherTests(EditCase):
 
     @needs_trailing_comments
     def test_editing_first_duplicate_stays_live(self):
-        t = self.edit("a", "Host a\n  LogLevel DEBUG # live\n  LogLevel QUIET\n")
-        self.pick(t, "LogLevel DEBUG")
-        self.type(t, "INFO")
-        t.wait_for("INFO")
+        t = self.edit("a", "Host a\n  Ciphers aes128-ctr # live\n  Ciphers aes192-ctr\n")
+        self.pick(t, "Ciphers aes128-ctr")
+        self.type(t, "aes256-ctr")
+        t.wait_for("aes256-ctr")
         self.save(t)
-        self.assertEqual(self.text(), "Host a\n  LogLevel INFO # live\n  LogLevel QUIET\n")
+        self.assertEqual(self.text(), "Host a\n  Ciphers aes256-ctr # live\n  Ciphers aes192-ctr\n")
 
     def test_headers_are_refused(self):
         t = self.edit("bastion")
@@ -484,14 +484,14 @@ class OtherTests(EditCase):
 
     def test_bad_option_can_be_reverted_or_kept(self):
         t = self.edit("bastion")
-        self.add_other(t, "LogLevel", "nope")
+        self.add_other(t, "Ciphers", "nope")
         t.wait_for("ssh doesn't accept this")
         t.wait_for("nope")
         t.send("r")
-        self.assertNotIn("LogLevel", t.redraw())
-        self.add_other(t, "LogLevel", "nope")
+        self.assertNotIn("Ciphers", t.redraw())
+        self.add_other(t, "Ciphers", "nope")
         t.wait_for("ssh doesn't accept this")
-        t.send("a", "LogLevel nope")
+        t.send("a", "Ciphers nope")
         t.send("\x1b", "Q quit")
         t.send("s", "Can't save")
         self.assertEqual(self.text(), CONFIG)

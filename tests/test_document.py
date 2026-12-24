@@ -104,10 +104,10 @@ class AddOptionTests(EditCase):
         t.wait_for(value)
 
     def test_edits_the_line_that_counts(self):
-        t = self.edit("a", "Host a\n  LogLevel DEBUG # live\n  LogLevel QUIET\n")
-        self.add_other(t, "loglevel", "INFO", "line 2 already sets LogLevel DEBUG")
+        t = self.edit("a", "Host a\n  Ciphers aes128-ctr # live\n  Ciphers aes192-ctr\n")
+        self.add_other(t, "ciphers", "aes256-ctr", "line 2 already sets Ciphers aes128-ctr")
         self.save(t)
-        self.assertEqual(self.text(), "Host a\n  LogLevel INFO # live\n  LogLevel QUIET\n")
+        self.assertEqual(self.text(), "Host a\n  Ciphers aes256-ctr # live\n  Ciphers aes192-ctr\n")
 
     def test_options_that_add_up_get_a_line(self):
         t = self.edit("a", "Host a\n  CertificateFile /1\n")

@@ -136,6 +136,8 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `?` | Help |
 | `Esc` | Back to the list |
 
+The form has rows for the settings people use most. `Add an option...` at the end has all the others: type a name or what you want it to do, like `old server` or `source address`, and the bottom of the screen explains the highlighted one.
+
 Until you save, the next host you edit opens at the setting you changed last. Handy for making the same change to several.
 
 ## Finding a host

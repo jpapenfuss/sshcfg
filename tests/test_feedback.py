@@ -204,18 +204,18 @@ class OtherTests(EditCase):
     def test_new_option_without_a_value(self):
         t = self.edit("web1")
         self.pick(t, "Add an option")
-        self.type(t, "LogLevel")
-        t.wait_for("Written to the config as is.")
+        self.type(t, "Ciphers")
+        t.wait_for("Which encryption to use")
         self.type(t, "")
-        t.wait_for("LogLevel needs a value, nothing added.")
+        t.wait_for("Ciphers needs a value, nothing added.")
 
     def test_clearing_an_option_line(self):
-        t = self.edit("a", "Host a\n  LogLevel INFO\n")
-        self.pick(t, "LogLevel")
-        t.wait_for("Written to the config as is.")
+        t = self.edit("a", "Host a\n  Ciphers aes128-ctr\n")
+        self.pick(t, "Ciphers")
+        t.wait_for("Enter accept")
         self.type(t, "")
         t.wait_for("Left as it was. X removes it.")
-        self.assertIn("> LogLevel INFO", t.redraw())
+        self.assertIn("> Ciphers aes128-ctr", t.redraw())
         self.assertNotIn("ssh doesn't accept this", t.screen())
 
     def test_read_only_form_refuses_every_edit_key(self):

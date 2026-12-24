@@ -259,8 +259,8 @@ class EditingTests(EditCase):
     def test_unknown_option_is_refused_with_a_hint(self):
         t = self.edit("web1")
         self.pick(t, "Add an option")
-        self.type(t, "timeout")
-        t.wait_for("ssh has no option called timeout. Did you mean ConnectTimeout?")
+        t.send("Conecttimeout", "Use")
+        t.send("\r", "ssh has no option called Conecttimeout. Did you mean ConnectTimeout?")
 
     def test_checkbox_flips_an_inherited_yes_first(self):
         t = self.edit("web1")

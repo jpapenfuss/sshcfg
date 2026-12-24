@@ -341,6 +341,212 @@ FIELDS = [
 ]
 FIELD = {f.key: f for f in FIELDS}
 
+
+class Option(NamedTuple):
+    name: str
+    help: str
+    choices: tuple[str, ...]
+    custom: bool  # takes other values too
+
+
+def _o(name, help, choices="", custom=False):
+    return Option(name, help, tuple(choices.split()), custom)
+
+
+# the ones that don't get a row until somebody sets them. Together with FIELDS that's all ssh has
+MORE = {o.name.lower(): o for o in [
+    _o("BatchMode", "Never ask for anything, not even a password or a new host key, and fail instead. For scripts, where "
+       "nobody is there to answer. Off by default.", "yes no"),
+    _o("BindAddress", "Connect from this source address, for a machine that has several. By default the system picks one."),
+    _o("BindInterface", "Connect through this network interface, like en0 or eth1, for a machine that has several. "
+       "By default the system picks one."),
+    _o("CanonicalDomains", "The domains to try behind a short name, separated by spaces: example.com corp.example.com. "
+       "Only counts when CanonicalizeHostname is on."),
+    _o("CanonicalizeFallbackLocal", "What to do if a short name isn't in any of the CanonicalDomains. yes, the default, "
+       "leaves it to the system's own lookup. no gives up right away.", "yes no"),
+    _o("CanonicalizeHostname", "Turn short names into full ones with DNS and CanonicalDomains, then read the config again "
+       "for the full name. yes skips hosts behind a jump host or proxy, always includes them. Off by default.",
+       "yes no always"),
+    _o("CanonicalizeMaxDots", "Names with more dots than this count as full already, so CanonicalizeHostname leaves them "
+       "alone. The default is 1."),
+    _o("CanonicalizePermittedCNAMEs", "Which DNS aliases CanonicalizeHostname may follow, as from:to pairs of domains: "
+       "*.a.example.com:*.b.example.com. none, the default, follows none."),
+    _o("CASignatureAlgorithms", "Which signature types to accept from an authority that signs host certificates, separated "
+       "by commas. + in front adds to the defaults, - removes from them. Only for servers with certificates."),
+    _o("CertificateFile", "A certificate to log in with, signed by an authority the server trusts. It goes together with "
+       "its private key. ssh finds one named like the key with -cert.pub behind it by itself. Several add up."),
+    _o("ChannelTimeout", "Close things that have been idle this long, as type=time: session=30m ends an idle shell, "
+       "global=1h the whole connection. Separate several with spaces. By default nothing gets closed."),
+    _o("CheckHostIP", "Also remember each server's IP address with its key, and warn if they stop matching. Annoying for "
+       "servers whose address changes. Off by default since OpenSSH 8.5.", "yes no"),
+    _o("Ciphers", "Which encryption to use, best first, separated by commas. + in front adds to the defaults, for old "
+       "servers that fail with 'no matching cipher found': +aes128-cbc. - removes, ^ moves to the front."),
+    _o("ClearAllForwardings", "Drop every port forward the config sets. Meant for the command line, to connect once "
+       "without them: ssh -o ClearAllForwardings=yes web1. Off by default.", "yes no"),
+    _o("ConnectionAttempts", "How many times to try connecting, one second apart, before giving up. The default is 1. "
+       "Useful in scripts that reach a server that is still starting."),
+    _o("EnableEscapeCommandline", "Allow ~C in a session, which opens a small prompt to add or remove port forwards "
+       "without reconnecting. Off by default.", "yes no"),
+    _o("EnableSSHKeysign", "Lets HostbasedAuthentication use this machine's own key. ssh only looks at it in the "
+       "system-wide config, so it does nothing in yours.", "yes no"),
+    _o("EscapeChar", "The key that starts ssh's own commands in a session, at the start of a line: ~. hangs up a stuck "
+       "connection. ~ is the default, ^ and a letter means Ctrl, none turns it off."),
+    _o("FingerprintHash", "How to show key fingerprints. sha256 is the default, md5 helps to compare with an old list.",
+       "sha256 md5"),
+    _o("ForkAfterAuthentication", "Go to the background once you're logged in, like ssh -f. ssh refuses it without a "
+       "Remote command, or SessionType none for a tunnel. Off by default.", "yes no"),
+    _o("ForwardX11Timeout", "How long new windows are accepted with Forward X11, like 1h. Ones already open stay. The "
+       "default is 20 minutes, 0 means no limit. Doesn't matter with ForwardX11Trusted."),
+    _o("ForwardX11Trusted", "Give the server's graphical programs full access to your screen and keyboard, like ssh -Y. "
+       "Some don't work without it. Only for servers you trust completely. Off by default.", "yes no"),
+    _o("GatewayPorts", "Let other machines on your network use your Local forwards and SOCKS proxies. By default only this "
+       "machine can. For a single one, put *: in front of its port instead.", "yes no"),
+    _o("GlobalKnownHostsFile", "Where to look for server keys the administrator of this machine collected for everybody. "
+       "Usually /etc/ssh/ssh_known_hosts. ssh only reads these, new keys go in your own file."),
+    _o("GSSAPIAuthentication", "Log in with a Kerberos ticket, as in many company and university networks. Off by default. "
+       "Turning it off where the system has it on can make connecting faster.", "yes no"),
+    _o("GSSAPIDelegateCredentials", "Pass your Kerberos ticket on to the server, so you can go on from there without "
+       "logging in again. The server can use it as you, so only where you trust it. Off by default.", "yes no"),
+    _o("GSSAPIKeyExchange", "Let Kerberos vouch for the server too, so there's no host key to check. Not in every ssh, "
+       "Debian and Fedora add it. Off by default.", "yes no"),
+    _o("GSSAPIClientIdentity", "Which Kerberos identity to log in with, if you have tickets for several. By default the "
+       "main one. Not in every ssh, Debian and Fedora add it."),
+    _o("GSSAPIServerIdentity", "Which Kerberos identity the server should have, if it isn't the one that goes with its "
+       "name. Not in every ssh, Debian and Fedora add it."),
+    _o("GSSAPITrustDns", "Let DNS turn the name you typed into the one Kerberos knows the server by. Whoever controls DNS "
+       "can then send you elsewhere. Off by default. Not in every ssh, Debian and Fedora add it.", "yes no"),
+    _o("GSSAPIRenewalForcesRekey", "Pass a renewed Kerberos ticket on to servers you're still connected to. Off by "
+       "default. Not in every ssh, Debian and Fedora add it.", "yes no"),
+    _o("GSSAPIKexAlgorithms", "Which methods GSSAPIKeyExchange may use, best first, separated by commas. Not in every ssh, "
+       "Debian and Fedora add it."),
+    _o("HostbasedAcceptedAlgorithms", "Which signature types HostbasedAuthentication may use, separated by commas. + in "
+       "front adds to the defaults, - removes from them."),
+    _o("HostbasedAuthentication", "Log in because the server trusts this whole machine, not because of your key. Needs "
+       "setting up by the administrators on both ends. Off by default.", "yes no"),
+    _o("HostKeyAlias", "Remember the server's key under this name instead of its address. Stops false alarms when several "
+       "servers share one address, like tunnels that all end at localhost."),
+    _o("IgnoreUnknown", "Options ssh should skip instead of refusing the config, like UseKeychain in a file you share with "
+       "Linux. Separated by commas, * works. Only counts for lines below it, so put it at the top."),
+    _o("IPQoS", "How urgent to mark the traffic for routers: one value, or two for shells and for everything else, like "
+       "ef none. Some networks drop marked traffic. If connections hang after login, try none."),
+    _o("KbdInteractiveAuthentication", "Whether the server may ask you questions, like a password or a one-time code. On "
+       "by default. Many servers ask for the password this way.", "yes no"),
+    _o("KbdInteractiveDevices", "Which kinds of questions to accept with KbdInteractiveAuthentication, separated by "
+       "commas: pam or bsdauth. By default the server decides."),
+    _o("KexAlgorithms", "How to agree on a secret when connecting, best first, separated by commas. + in front adds to the "
+       "defaults, for old servers that fail with 'no matching key exchange method found'. - removes."),
+    _o("KnownHostsCommand", "A program that prints known server keys, on top of the known hosts files. For companies that "
+       "keep them in one place. Give the full path, %H stands for the host name."),
+    _o("LocalCommand", "Run this on your machine once you're connected, for example to rename the terminal window. %n "
+       "stands for the alias. Only counts when PermitLocalCommand is yes."),
+    _o("LogLevel", "How much ssh tells you about what it does. DEBUG shows each step, handy when logging in fails, and "
+       "QUIET hides even warnings. The default is INFO.", "QUIET FATAL ERROR INFO VERBOSE DEBUG DEBUG2 DEBUG3"),
+    _o("LogVerbose", "Detailed messages for single parts of ssh's own source code, as file:function:line. For people who "
+       "debug ssh itself. LogLevel is the one for everything else."),
+    _o("MACs", "How to protect traffic against changes on the way, best first, separated by commas. + in front adds to the "
+       "defaults, for old servers that fail with 'no matching MAC found'. - removes."),
+    _o("NoHostAuthenticationForLocalhost", "Don't check the server's key when connecting to this machine itself. For "
+       "tunnels and containers on localhost whose keys keep changing. Off by default.", "yes no"),
+    _o("NoHostAuthenticationForProxyCommand", "Don't check the server's key when connecting through a Proxy command. The "
+       "proxy could then pose as the server. Off by default. Only Apple's ssh knows this option.", "yes no"),
+    _o("NumberOfPasswordPrompts", "How often you can try the password before ssh gives up. The default is 3. The server "
+       "may stop sooner."),
+    _o("ObscureKeystrokeTiming", "Hide the rhythm of your typing from anyone watching the network, by sending at a steady "
+       "pace. On by default. interval:80 sends every 80 ms, which takes less traffic than the usual 20.",
+       "yes no", True),
+    _o("PermitLocalCommand", "Whether LocalCommand may run, and !command after the escape character. Off by default.",
+       "yes no"),
+    _o("PermitRemoteOpen", "Where a server may connect to through you, when a Remote forward has only a port and so works "
+       "as a proxy. host:port, separated by spaces, any or none. By default anywhere."),
+    _o("PKCS11Provider", "The library for a smart card or security token that holds your keys, as a full path. none is the "
+       "default. On a Mac this turns off Use macOS keychain."),
+    _o("ProxyUseFdpass", "The Proxy command opens the connection, hands it to ssh and quits, instead of passing all the "
+       "traffic along. Only for programs made for it, like nc -F. Off by default.", "yes no"),
+    _o("RefuseConnection", "Don't connect, show this message instead. For servers that are gone or have moved: "
+       "\"moved to web2\"."),
+    _o("RekeyLimit", "How much traffic to send before switching to a fresh encryption key, and optionally after how long: "
+       "1G 1h. The default depends on the cipher and is fine for nearly everyone."),
+    _o("RequiredRSASize", "The shortest RSA keys to accept, in bits, from servers and from you. The default is 1024. It "
+       "can only go up, 2048 is reasonable today."),
+    _o("RevokedHostKeys", "A file with server keys to refuse, because they were stolen or replaced. Careful: if ssh can't "
+       "read the file, it refuses every server."),
+    _o("SecurityKeyProvider", "The library to talk to a hardware key like a YubiKey, as a full path. By default ssh uses "
+       "its own support for USB keys."),
+    _o("SessionType", "What to start on the server. default is a shell or command. none starts nothing, like ssh -N, for "
+       "hosts that are only a tunnel. subsystem starts the service Remote command names.", "default none subsystem"),
+    _o("StdinNull", "Don't read what you type or pipe in, like ssh -n. Needed when ssh runs in the background, no use for "
+       "a shell. Off by default.", "yes no"),
+    _o("StreamLocalBindMask", "Who may use socket files that forwards create, as the permissions to leave out, in octal. "
+       "The default, 0177, means only you."),
+    _o("StreamLocalBindUnlink", "Replace a socket file that's still there from an earlier forward. Without it, forwards to "
+       "socket files fail the second time. Off by default.", "yes no"),
+    _o("SyslogFacility", "Which category ssh's messages get in the system log. Only matters when ssh logs there, with "
+       "ssh -y. The default is USER.", "USER DAEMON AUTH LOCAL0 LOCAL1 LOCAL2 LOCAL3 LOCAL4 LOCAL5 LOCAL6 LOCAL7"),
+    _o("TCPKeepAlive", "Let the system check now and then if the other side is still there. On by default. Off, a short "
+       "network outage can't end your session. Keepalive interval is the better way to keep one alive.", "yes no"),
+    _o("Tag", "A label for this host, which Match tagged blocks can pick up to apply the same settings to all hosts that "
+       "have it."),
+    _o("Tunnel", "Connect the two networks like a VPN. yes and point-to-point do that for IP traffic, ethernet for "
+       "everything. Needs administrator rights and a server that allows it. Off by default.",
+       "yes no point-to-point ethernet"),
+    _o("TunnelDevice", "Which tunnel devices Tunnel uses, here and on the server, by number: 0:1. The default is any:any, "
+       "the next free ones."),
+    _o("UpdateHostKeys", "Learn a server's new keys when it announces them, so replacing the old one causes no alarm. "
+       "Usually on by default. ask checks with you first.", "yes no ask"),
+    _o("VerifyHostKeyDNS", "Look the server's key up in DNS. yes trusts a match if the DNS answer is signed, ask only shows "
+       "you the result. Off by default.", "yes no ask"),
+    _o("VersionAddendum", "Extra text behind ssh's version number, which every server gets to see. none is the default. "
+       "Few people ever need it."),
+    _o("VisualHostKey", "Draw a little picture of the server's key when you log in, so you notice if it's a different one. "
+       "Off by default.", "yes no"),
+    _o("WarnWeakCrypto", "Warn when a connection ends up with weak encryption, or one that future quantum computers could "
+       "break. On by default. no-pq-kex turns off only the quantum warning.", "yes no no-pq-kex"),
+    _o("XAuthLocation", "Where the xauth program is, which Forward X11 needs. Only set this if ssh can't find it."),
+    _o("AppleMultipath", "Keep the connection when your Mac switches networks, from Wi-Fi to a phone for example. Needs a "
+       "server with Multipath TCP. Off by default. Only Apple's ssh knows this option.", "yes no"),
+]}
+
+# spellings from older versions. ssh still takes them
+RENAMED = {"pubkeyacceptedkeytypes": "pubkeyacceptedalgorithms", "hostbasedkeytypes": "hostbasedacceptedalgorithms",
+           "challengeresponseauthentication": "kbdinteractiveauthentication",
+           "skeyauthentication": "kbdinteractiveauthentication", "tisauthentication": "kbdinteractiveauthentication",
+           "keepalive": "tcpkeepalive", "dsaauthentication": "pubkeyauthentication", "identityfile2": "identityfile",
+           "smartcarddevice": "pkcs11provider"}
+
+_GONE = "ssh doesn't have this option anymore, so the line can go."
+GONE = {
+    "protocol": "Chose between version 1 and 2 of ssh's own protocol. Only 2 is left.",
+    "cipher": "Chose the encryption for version 1 of the protocol. Ciphers is the one for today's connections.",
+    "compressionlevel": "Set how hard to compress. Now there's only Compress traffic, on or off.",
+    "fallbacktorsh": "Used the old unencrypted rsh if a server had no ssh.",
+    "usersh": "Used the old unencrypted rsh for this host.",
+    "useprivilegedport": "Connected from a port only administrators can use, which some old servers trusted.",
+    "useroaming": "Was meant to resume broken connections, and got removed because it could leak private keys.",
+    "globalknownhostsfile2": "Named a second system-wide known hosts file. GlobalKnownHostsFile takes several now.",
+    "userknownhostsfile2": "Named a second known hosts file. Known hosts files takes several now.",
+    "rhostsauthentication": "Logged in because the server trusted this machine's name, without any key.",
+    "rhostsrsaauthentication": "Logged in because the server trusted this machine. HostbasedAuthentication does that now.",
+    "rsaauthentication": "Turned on keys for version 1 of the protocol. Public key login is the one for today's keys.",
+    "afstokenpassing": "Passed on tokens for the AFS network file system.",
+    "kerberosauthentication": "Logged in with Kerberos in version 1 of the protocol. GSSAPIAuthentication does that now.",
+    "kerberostgtpassing": "Passed on Kerberos tickets in version 1 of the protocol. GSSAPIDelegateCredentials does now.",
+}
+
+
+def describe(name: str) -> str:
+    """What an option does, whether or not it has a row in the form."""
+    key = name.lower()
+    if key in FIELD:
+        return FIELD[key].help
+    if key in MORE:
+        return MORE[key].help
+    if key in RENAMED:
+        new = RENAMED[key]
+        return f"Old name for {(FIELD.get(new) or MORE[new]).name}. {describe(new)}"
+    if key in GONE:
+        return f"{GONE[key]} {_GONE}"
+    return f"sshcfg doesn't know {name}. It could be misspelled, or newer than sshcfg."
+
 # two ways to say the same thing, ssh drops whichever comes second
 RIVAL = {"proxyjump": "proxycommand", "proxycommand": "proxyjump"}
 
@@ -1839,7 +2045,7 @@ def option_hint(name: str) -> str | None:
         return None
     want = name.lower()
     near = [f.name for f in FIELDS if want in f.key or want in f.label.lower()]
-    near = near or [FIELD[k].name for k in difflib.get_close_matches(want, FIELD, 1)]
+    near = near or [(FIELD.get(k) or MORE[k]).name for k in difflib.get_close_matches(want, [*FIELD, *MORE], 1)]
     return f"ssh has no option called {name}." + (f" Did you mean {near[0]}?" if near else "")
 
 
@@ -1908,10 +2114,6 @@ class Effective(NamedTuple):
     unsure: bool  # there's an Include only ssh can follow
 
 
-# old names ssh still takes but doesn't print
-RENAMED = {"pubkeyacceptedkeytypes": "pubkeyacceptedalgorithms", "hostbasedkeytypes": "hostbasedacceptedalgorithms",
-           "challengeresponseauthentication": "kbdinteractiveauthentication",
-           "skeyauthentication": "kbdinteractiveauthentication", "keepalive": "tcpkeepalive"}
 CANONICAL = {"canonicalizehostname": "CanonicalizeHostname=no",
              "canonicalizepermittedcnames": "CanonicalizePermittedCNAMEs=none"}
 
@@ -3697,7 +3899,6 @@ ENTER = ("\n", "\r", curses.KEY_ENTER)
 BACKSPACE = ("\b", "\x7f", curses.KEY_BACKSPACE)
 ESC, CTRL_C, CTRL_L = "\x1b", "\x03", "\x0c"
 CTRL_N, CTRL_P = "\x0e", "\x10"
-NO_HELP = "sshcfg has no description for this option. Look it up with: man ssh_config"
 NOT_CHECKED = "Not checked by ssh"
 SHARED = "Shared settings"
 LABEL = 24  # width of the form's first column
@@ -3914,6 +4115,7 @@ class App:
     agreed: bool | None = None  # see validate()
     recent: History | None = None  # which hosts got used, O sorts by it
     found: Finder | None = None
+    not_here: set[str] | None = None  # options this ssh doesn't have, once somebody wants the list
     redos: list[Undone] = []  # what undo took back, a new list whenever an edit clears it
     saved = 0  # how many undos there were at the last save
     marks: set[tuple[Line, str]] = frozenset()  # header and alias. The deleted ones stay, undo needs them
@@ -4337,7 +4539,8 @@ class App:
             self.put(y + 1 + rows + i, line, 0, x + 2, width)
         return y + 1, x + 2, rows, width
 
-    def menu(self, items: list[Item], paint, selected: int = 0, typing: bool = False) -> tuple[int, str | int]:
+    def menu(self, items: list[Item], paint, selected: int = 0, typing: bool = False,
+             helps: bool = False) -> tuple[int, str | int]:
         """Move around until some other key is pressed. Returns the selection and that key.
 
         Uses the current layer. paint(item) draws what's around the list and says where the list goes.
@@ -4380,6 +4583,8 @@ class App:
         layer.paint = draw
         selected = max(0, min(selected, len(items) - 1))
         while True:
+            if helps:  # the screen below shows it, and that gets painted first
+                layer.caption, layer.help = (items[selected].caption, items[selected].help) if items else ("", "")
             if self.news(typing):
                 return selected, curses.KEY_RESIZE
             key = self.ask(typing)
@@ -4403,10 +4608,13 @@ class App:
             selected = max(0, min(selected + moves[key], len(items) - 1))
 
     def popup(self, title: str, items: list[Item], footer: str, selected: int = 0, typing: bool = False,
-              size: tuple[int, int] | None = None) -> tuple[int, str | int]:
-        """A menu in a box, over whatever is already up. size is width and rows, if not the items' own."""
+              size: tuple[int, int] | None = None, helps: bool = False) -> tuple[int, str | int]:
+        """A menu in a box, over whatever is already up. size is width and rows, if not the items' own.
+
+        With helps the bottom of the screen explains the selected item.
+        """
         width, rows = size or (max(cells(clean(i.text)) for i in items) + 4, len(items))
-        return self.menu(items, lambda _: self.box(title, rows, width, footer), selected, typing)
+        return self.menu(items, lambda _: self.box(title, rows, width, footer), selected, typing, helps)
 
     def prompt(self, title: str, initial: str = "", caption: str = "", help: str = "") -> str | None:
         """One-line editor. None if the user backs out."""
@@ -5854,7 +6062,7 @@ class App:
                 if l.key not in same and l.key != "include" and (l.key not in FIELD or l.key in self.hidden):
                     name = l.keyword.replace('"', "")
                     out.setdefault(l.key, FIELD.get(l.key) or Field(
-                        l.key, name, "Other options", name, "text", "multi", "lines", (), False, NO_HELP))
+                        l.key, name, "Other options", name, "text", "multi", "lines", (), False, describe(name)))
         return list(out.values())
 
     def marked_row(self, block: MarkedBlock, field: Field) -> tuple[Text, Text, str]:
@@ -6306,7 +6514,7 @@ class App:
                         winner = winner or (same[0] if line is not same[0] else None)
                     row(field.label if field else line.keyword, line.value, field.name if field else line.keyword,
                         (f"{self.shadow_text(winner, line.key)} L goes there. " if winner else "")
-                        + (field.help if field else NO_HELP),
+                        + describe(line.keyword.replace('"', "")),
                         edit,
                         lambda: self.removed(
                             self.remove(i, line.key, next(n for n, l in enumerate(same) if l is line), alias),
@@ -6359,7 +6567,7 @@ class App:
                         lambda f=f: self.unset(index, f, None), tail)
                 if not readonly:
                     row("Add an option...", "", "Other options",
-                        "Any ssh_config option by name. The full list is in: man ssh_config",
+                        "Everything else ssh can do. Look through the list or type what you want it to do.",
                         lambda: self.add_other(index, alias), lambda: self.message("Nothing to unset here."))
 
                 if goto:
@@ -6393,7 +6601,7 @@ class App:
                         x = self.put(1, "Find: ", self.accent, 1)
                         x = self.put(1, cut_start(find, self.scr.getmaxyx()[1] - x - 12), 0, x)
                         self.caret = 1, x
-                        self.put(1, "" if matches() else "  no match", self.warn, x)
+                        self.put(1, "" if matches() else self.elsewhere(find), self.warn, x)
                     return y, 1, height, self.scr.getmaxyx()[1] - 2
 
                 at, key = self.menu(items, paint, at, typing)
@@ -6563,7 +6771,8 @@ class App:
 
     def edit_text(self, index: int | None, field: Field, text: str, alias: str | None) -> None:
         while True:
-            text = self.prompt(field.label, text, field.name, field.help)
+            text = self.ask_value(field.name, text) if field.key in MORE else \
+                self.prompt(field.label, text, field.name, field.help)
             if text is None:
                 return
             options = {field.key: [text] if text else []}
@@ -6752,17 +6961,88 @@ class App:
         name, n = self._same(index, line)
         text = line.value
         while True:
-            text = self.prompt(name, text, name, "Written to the config as is.")
+            text = self.ask_value(name, text)
             if text == "":
                 self.message("Left as it was. X removes it.")
             if not text or self.set(index, name, [text], alias, n):
                 return
 
+    def ask_value(self, name: str, text: str) -> str | None:
+        """For an option without its own widget. None if they back out."""
+        option = MORE.get(name.lower())
+        if option and option.choices:
+            values = list(option.choices)
+            if text and text not in values:
+                values.insert(0, text)
+            picked = self.choose(name, values + ["Something else..."] * option.custom,
+                                 values.index(text) if text else None, option.name, option.help)
+            if picked is None or picked < len(values):
+                return None if picked is None else values[picked]
+        return self.prompt(name, text, option.name if option else name, describe(name))
+
+    def refused_options(self) -> set[str]:
+        """Which ones this ssh doesn't have. It names all of them at once if they're in a file."""
+        if self.not_here is None:
+            self.not_here = set()
+            try:
+                path = self.store._temp("".join(f"{o.name} yes\n" for o in MORE.values()).encode(), None)
+                try:
+                    said = _ssh_g(["-F", path, "--", "sshcfg-check"]).stderr
+                finally:
+                    os.unlink(path)
+                self.not_here = {n.lower() for n in re.findall(r"Bad configuration option: (\S+)", said)
+                                + re.findall(r'Unsupported option "([^"]+)"', said)}
+            except (OSError, NotChecked):
+                pass  # so they get to see a few too many
+        return self.not_here
+
+    @staticmethod
+    def elsewhere(find: str) -> str:
+        """For a search that finds nothing in the form."""
+        want = find.lower()
+        return "  Add an option has it" if any(want in f"{o.name} {o.help}".lower() for o in MORE.values()) else "  no match"
+
+    def pick_option(self, find: str, used: set[str]) -> str | None:
+        """Every option there is, to look through or find by what it does."""
+        known = [(f.name, f.label, f.help) for f in FIELDS if f.key not in self.hidden] + \
+            [(o.name, "", o.help) for o in MORE.values() if o.name.lower() not in self.refused_options()]
+        known.sort(key=lambda k: k[0].lower())
+        wide = min(27, max(len(name) for name, _, _ in known))  # the few longer ones are in full below
+        at = 0
+        with self.layer():
+            while True:
+                words, want = find.lower().split(), find.strip().lower()
+
+                def rank(option):
+                    name, label, help = (x.lower() for x in option)
+                    return 0 if want == name else 1 if want and name.startswith(want) else \
+                        2 if all(w in name for w in words) else 3 if all(w in f"{name} {label}" for w in words) else 4
+                shown = sorted((k for k in known if all(w in " ".join(k).lower() for w in words)), key=rank)
+                items = [Item([(pad(name, wide) + "  ", curses.A_BOLD), (label or help.partition(". ")[0], 0)],
+                              "", name, help, [("  set", self.dim)] if name.lower() in used else "")
+                         for name, label, help in shown]
+                if len(words) == 1 and not any(want == k[0].lower() for k in shown):
+                    # a name ssh or its older versions know is what they mean, not a hit in some description
+                    exact = want in {*FIELD, *MORE, *RENAMED, *GONE, "host", "match", "include"}
+                    n = 0 if exact else len(shown)
+                    items.insert(n, Item(f'Use "{find.strip()}" anyway', "", "Another option", describe(find.strip())))
+                    shown.insert(n, (find.strip(), "", ""))
+                head = f"Add an option: {find}" + ("" if shown else "  no match")
+                at, key = self.popup(head, items, "Type to find by name or what it does  Enter choose  Esc cancel", at,
+                                     True, (self.scr.getmaxyx()[1], 12), helps=True)
+                if key == ESC:
+                    return None
+                if key in ENTER:
+                    if items:
+                        return shown[at][0]
+                elif self.typed(find, key) != find:
+                    find, at = self.typed(find, key), 0
+
     def add_other(self, index: int | None, alias: str | None) -> str | None:
         """Returns the option's name if it has a row already."""
         name = ""
         while True:
-            name = self.prompt("New option: name", name, "Option name", "Any ssh_config keyword, like CertificateFile.")
+            name = self.pick_option(name, {l.key for l in self.block(self.doc, index).options})
             if not name:
                 return
             if name.lower() in FIELD and name.lower() not in self.hidden:
@@ -6785,7 +7065,7 @@ class App:
             return self.edit_line(index, line, alias)
         text = ""
         while True:
-            text = self.prompt(name, text, name, "Written to the config as is.")
+            text = self.ask_value(name, text)
             if not text:
                 if text == "":
                     self.message(f"{name} needs a value, nothing added.")
@@ -7039,7 +7319,7 @@ class App:
         words = {l.key: l.keyword for d in [self.doc] + [s.doc for s in self.sources] for l in d.lines if l.keyword}
         for s in rest:
             field = FIELD.get(s.key)
-            help = field.help if field else NO_HELP
+            help = describe(words.get(s.key, s.key))
             if s.key not in found.values:
                 help = f"ssh doesn't report this one, so this is just what the config says. {help}"
             elif s.default is not None:

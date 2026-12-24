@@ -153,8 +153,9 @@ And each `list` option has a repeat rule:
 | Host keys | StrictHostKeyChecking, UserKnownHostsFile, HashKnownHosts, HostKeyAlgorithms |
 | Forwarding | LocalForward, RemoteForward, DynamicForward, ExitOnForwardFailure, ForwardX11 |
 | Session | RequestTTY, RemoteCommand, SendEnv, SetEnv, ControlMaster, ControlPath, ControlPersist |
-| Other | Any option not listed above, as keyword plus raw value |
+| Other | Every other option, once it's set. **[call]** `Add an option...` lists them all and searches names and descriptions |
 
+- **Every option ssh has gets a description**, old spellings and retired ones included. Never send people to a manual. A test checks this against ssh's own keyword list and what `ssh -G` prints.
 - Host names (the patterns on the `Host` line) are editable at the top of the form.
 - Enums that also take free text (AddKeysToAgent, ForwardAgent, ControlPersist) offer the choices plus "custom". `PubkeyAuthentication` is an enum too: it has more values than yes and no.
 - At startup, probe the installed `ssh` for each option in the table, with `-F /dev/null` so the real config isn't read, and hide what it rejects. `UseKeychain` is Apple-only, for example. If a hidden option is already in the file, show it under Other.
