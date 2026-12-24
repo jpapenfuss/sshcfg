@@ -28,6 +28,10 @@ from dataclasses import dataclass
 from typing import List, NamedTuple, Tuple, Union
 
 # --- line model ---
+#
+# The file stays a list of its original lines, and an edit only swaps the lines it's about.
+# Nothing gets regenerated, so hand-written layout, comments and odd bytes survive.
+# A Line never changes once parsed. That's why undo is just an old copy of the list.
 
 # ssh hands these the rest of the line untouched, quotes and # included
 RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand"}
@@ -39,7 +43,7 @@ _LINE = re.compile(r'([ \t\r\f\v]*(?:(?:=|"")[ \t\r\f\v]*)?)("[^"\n]*"|[^\s="]+(
 
 @dataclass(eq=False)  # identical lines are still different lines
 class Line:
-    raw: str
+    raw: str  # what gets written back, the rest is only for reading
     kind: str  # blank, comment, option, header
     indent: str = ""
     keyword: str = ""
@@ -154,9 +158,11 @@ class Document:
         return next(i for i, l in enumerate(self.lines, 1) if l is line)
 
     def blocks(self) -> list[Block]:
+        """The preamble, then one per Host or Match. Block 0 is always the preamble, even if empty."""
         starts = [i for i, l in enumerate(self.lines) if l.kind == "header"]
         firsts = []
         for i in starts:
+            # a comment right on top of a header is about that host, so it moves and goes with it
             while i and self.lines[i - 1].kind == "comment" and not self.lines[i - 1].indent:
                 i -= 1
             firsts.append(i)
@@ -164,6 +170,7 @@ class Document:
         for n, start in enumerate([None] + starts):
             body = 0 if start is None else start + 1
             limit = firsts[n] if n < len(firsts) else len(self.lines)
+            # stop at the last option or indented comment, what's after that belongs to nobody
             end = body
             for i in range(body, limit):
                 l = self.lines[i]
@@ -177,6 +184,8 @@ class Document:
 
 
 # --- options ---
+#
+# Everything the form knows about an option is in FIELDS. To support another one, add it here.
 
 class Field(NamedTuple):
     key: str
@@ -318,6 +327,7 @@ def _decode(line: Line, syntax: str) -> str:
 
 
 def get_values(block: Block, key: str) -> list[str]:
+    """What this block alone sets, minus lines ssh would ignore as repeats."""
     key = key.lower()
     syntax, repeat = _rules(key)
     lines = [l for l in block.options if l.key == key]
@@ -612,6 +622,7 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
 
     def walk(current, listed, depth):
         for block in current.blocks():
+            # an Include under some other host only counts for that host, so its hosts aren't ours to list
             here = listed and (block.kind == "preamble" or block.patterns == ["*"])
             for line in block.options:
                 if line.key != "include":
@@ -679,6 +690,7 @@ class Row(NamedTuple):
 
 
 def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
+    """One row per alias, so a shared block shows up once for each name."""
     rows = []
 
     def add(alias, label, block, source, d):
@@ -714,6 +726,7 @@ def _key_info(pub: str) -> str:
                              text=True, errors="replace", timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return ""
+    # bits, fingerprint, comment, (TYPE)
     words = out.stdout.split()
     return f"{words[-1].strip('()')} {words[1]}" if out.returncode == 0 and len(words) > 2 else ""
 
@@ -740,6 +753,7 @@ def tilde(path: str) -> str:
 
 
 def key_missing(value: str) -> bool:
+    # can't tell without ssh filling these in
     if value.lower() == "none" or "%" in value or "${" in value:
         return False
     return not os.path.exists(os.path.expanduser(value))
@@ -1062,6 +1076,10 @@ class Store:
 
 
 # --- interface ---
+#
+# Screens and popups are a stack of Layers. Every key repaints all of them from the bottom up,
+# so a popup never has to remember what it covered, and a resize needs nothing special.
+# menu() and prompt() block until there's an answer, which keeps each form a plain loop.
 
 ENTER = ("\n", "\r", curses.KEY_ENTER)
 BACKSPACE = ("\b", "\x7f", curses.KEY_BACKSPACE)
@@ -1393,6 +1411,7 @@ class App:
             self.full = False
         self.scr.erase()
         self.caret = None
+        # too small to show what a key would do, so don't let it do anything
         h, w = self.scr.getmaxyx()
         ok = h >= 10 and w >= 60
         if ok:
@@ -1409,7 +1428,7 @@ class App:
         if self.resized:
             self.resized = False
             curses.ungetch(curses.KEY_RESIZE)
-        if self.pasting and not typing:
+        if self.pasting and not typing:  # nowhere to put it, and it must not run as commands
             key = ""
         self.full = key in (curses.KEY_RESIZE, CTRL_L)
         return key if ok and not self.full else None
@@ -1773,6 +1792,7 @@ class App:
 
         gone is the row it deletes, undo selects it again.
         """
+        # lines are never changed in place, so this shallow copy is a full snapshot
         before, came_from = list(self.doc.lines), self.focus
         try:
             change()
@@ -1784,6 +1804,7 @@ class App:
         problems = []
         try:
             problems = validate(self.store.copy, alias, self.agreed)
+            # validate() only looks at one host, fine until something is wrong
             if problems or self.problems:
                 problems = self.check(alias)
             self.checked = True
@@ -1881,6 +1902,7 @@ class App:
                     "If you overwrite it, the backup keeps the other version."],
                     {"o": "overwrite", "c": "cancel"}) == "c":
                 return False
+            # show what this really replaces, then make sure that's still true after they answer
             live = self.store.live()
             colors = {"+": self.good, "-": self.bad, "@": self.dim}
             diff = self.store.diff(self.doc)[2:]  # no ---/+++
@@ -1902,7 +1924,7 @@ class App:
     def quit(self) -> bool:
         if not self.store.modified(self.doc):
             return True
-        self.quitting = True
+        self.quitting = True  # a second ctrl-c cancels instead of asking again
         try:
             answer = self.confirm("Unsaved changes", ["Quit without saving them?"],
                                   {"s": "save and quit", "d": "discard them", "c": "cancel"})
@@ -1982,6 +2004,7 @@ class App:
             self.message("Match blocks are read-only.")
             return
         index, names = row.block.index, row.block.patterns
+        # other aliases may need the block, then only the name goes
         rest = [n for n in names if n != row.alias]
         behind = self.dependents([row.alias], row.block, rest) if row.alias else []
         will = "may" if behind and self.loosely(row.alias, row.block) else "will"
@@ -2007,6 +2030,7 @@ class App:
     def block(self, doc: Document, index: int | None) -> Block:
         if index is not None:
             return doc.blocks()[index]
+        # last one, like ssh_config suggests: general defaults go at the end
         found = [b for b in doc.blocks() if b.patterns == ["*"]]
         return found[-1] if found else Block(-1, "host", parse_line("Host *"), 0, None, 0, [])
 
@@ -2120,6 +2144,7 @@ class App:
         with self.layer():
             while True:
                 block = self.block(doc, index)
+                # rebuilt after every action, any edit can add, drop or move rows
                 items, actions = [], []
                 head = ""
 
@@ -2134,6 +2159,7 @@ class App:
                     actions.append((edit, unset))
 
                 def raw_row(line, i, alias):
+                    """A single line as is, for options without a widget and those above the first host."""
                     field = FIELD.get(line.key)
                     same = [l for l in self.block(doc, i).options if l.key == line.key]
                     if field and i == 0 and line is same[0]:  # top of file
@@ -2191,6 +2217,7 @@ class App:
                         lambda: self.add_other(index, alias), lambda: self.message("Nothing to unset here."))
 
                 def matches():
+                    # names first, or a word in some help text would win over the option itself
                     want = find.lower()
                     names = [i for i, x in enumerate(items) if want in f"{x.text[0][0]} {x.caption}".lower()]
                     return names + [i for i, x in enumerate(items) if want in x.help.lower() and i not in names]
@@ -2554,6 +2581,7 @@ class App:
 
     def visible(self) -> list[Row]:
         words = self.filter.lower().split()
+        # every word somewhere, in any column
         rows = [r for r in self.rows if all(any(w in x.lower() for x in r.text()) for w in words)]
         return sorted(rows, key=lambda r: (self.section(r) == SHARED, r.source is not None))
 

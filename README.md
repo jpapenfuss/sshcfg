@@ -1,0 +1,124 @@
+# sshcfg
+
+A terminal UI for `~/.ssh/config`. Pick a host and connect, or edit hosts, keys and defaults without having to remember `ssh_config` syntax. Inspired by [sshs](https://github.com/quantumsheep/sshs), which picks and connects but doesn't edit.
+
+```
+ sshcfg  ~/.ssh/config
+
+   Alias              Address              User    Key
+ > web1               10.0.0.5             deploy  id_work
+   bastion            bastion.example.com  ops
+
+ From ~/work, read-only
+   db1                10.0.0.9             admin
+
+ Shared settings
+   Defaults (Host *)
+
+ ── web1, line 2 ──────────────────────────────────────────────────────────────
+ HostName 10.0.0.5
+ User deploy
+ IdentityFile ~/.ssh/id_work
+ ProxyJump bastion
+ Enter connect  E edit  A add  C copy  D delete  G defaults  / filter  Q quit
+```
+
+Each host is one form. Pickers open next to the setting they change, and the bottom of the screen says what the setting does:
+
+```
+ Connection
+   Address                 10.0.0.5
+   User                    deploy
+   Port
+ > Jump through            bastion
+   Address family        ┌─ Jump through ───────────────────────────┐
+   Compress traffic      │ > (*) bastion  bastion.example.com       │
+   Connect timeout       │   ( ) db1      10.0.0.9                  │
+   Keepalive interval    │       Somewhere else...                  │
+   Keepalive misses      │   ( ) (unset)                            │
+                         │                                          │
+                         │ Enter select  Esc cancel                 │
+                         └──────────────────────────────────────────┘
+```
+
+## Install
+
+You need Python 3.9 or newer and OpenSSH. No packages.
+
+It's a single file, so put it anywhere on your `PATH`:
+
+```sh
+install -m 755 sshcfg ~/.local/bin/sshcfg
+```
+
+Run `sshcfg`, or `sshcfg -F some/other/config`.
+
+Developed and tested on macOS with OpenSSH 10.2. It's written to run on Linux too, but nobody has tried that yet.
+
+## Keys
+
+The footer shows what works where. Letters work in either case, and arrows or `j`/`k` move.
+
+| Host list | |
+|---|---|
+| `Enter` | Connect |
+| `E` | Edit |
+| `A` | Add a host |
+| `C` | Copy a host under a new alias |
+| `D` | Delete |
+| `G` | Edit the defaults (`Host *`) |
+| `/` | Filter by alias, address, user or key |
+| `U`, `Ctrl-Z` | Undo |
+| `S` | Save |
+| `Q` | Quit |
+
+| Form | |
+|---|---|
+| `Enter` | Change the setting |
+| `Space` | Same, handy for checkboxes |
+| `X` | Unset it |
+| `/`, then `N` | Find a setting by name or description, next match |
+| `Tab` | Next section |
+| `U`, `Ctrl-Z` | Undo, back to when you opened the form |
+| `S` | Save |
+| `Esc` | Back to the list |
+
+## Reading the form
+
+- `[*]` is yes, `[ ]` is no and `[-]` isn't set here. Not set isn't the same as no: ssh falls back to your defaults, then to its own.
+- `yes, from Defaults` means this host inherits the value.
+- `ignored, see line 2` means an earlier line already sets this. ssh uses the first value it finds, so yours does nothing.
+- `ssh rejects this` has to be fixed before you can save.
+
+## What it does to your file
+
+- **Edits in place.** Only the lines you change are touched. Comments, order, indentation and options it doesn't know stay as they are.
+- **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first.
+- **Every save makes a backup** next to the config, like `~/.ssh/.config.bak-20261224-133000`. They're never cleaned up, so delete old ones yourself.
+- **Saves are atomic.** The new file is swapped in whole. If the config is a symlink, its target gets replaced and the link stays.
+- **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error so you can fix the file by hand.
+- **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the first few bytes, to recognize them.
+
+### Match exec
+
+Checking a config with `Match exec` runs the commands in it, so sshcfg asks first. It does the same for an `Include` it can't follow. If you say no you can still edit and save, but nothing gets checked and the title bar says so. Connecting is still plain `ssh`, which runs those commands regardless.
+
+## Limits
+
+- `Match` blocks and hosts from `Include`d files are read-only.
+- The "from" and "ignored" notes don't take `Match` blocks or included files into account.
+- Renaming a host updates the `ProxyJump`s in this file, not in included ones.
+- Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
+- The smallest usable terminal is 60x10.
+
+`NO_COLOR` turns colors off.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s tests
+```
+
+They drive the real program in a pseudo-terminal, with a fake `ssh` for connecting and the real one for checking configs. Your own `~/.ssh` isn't touched. Takes a few minutes.
+
+The reasoning behind most decisions is in [the design doc](docs/superpowers/specs/2026-12-24-sshcfg-design.md).
