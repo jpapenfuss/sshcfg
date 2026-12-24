@@ -90,8 +90,10 @@ class KeyCase(unittest.TestCase):
                    mock.patch.multiple(m, ssh_home=lambda: self.dir, unsupported=lambda _: set(),
                                        validate=lambda *_: [], accepted_choices=lambda f: list(f.choices)),
                    mock.patch.object(m.App, "bracketed_paste"),
+                   mock.patch.object(m.App, "effective", side_effect=m.NotChecked("no ssh in here")),
                    mock.patch.object(m.subprocess, "call", return_value=0),
-                   mock.patch.dict(os.environ, HOME=self.dir)]
+                   mock.patch.dict(os.environ, HOME=self.dir, HISTFILE="", ZDOTDIR="", XDG_DATA_HOME="",
+                                   XDG_STATE_HOME=os.path.join(self.dir, "state"))]
         for patch in patches:
             patch.start()
             self.addCleanup(patch.stop)
@@ -276,7 +278,7 @@ class HelpTests(EditCase):
         first = t.redraw()
         self.assertIn("Connect", first)
         self.assertNotIn("Leave sshcfg", first)
-        t.send("j" * 60, "ssh rejects")
+        t.send("j" * 150, "ssh rejects")
         t.send("\x1b", "? help")
         self.assertNotIn("Other keys", t.redraw())
 
@@ -297,7 +299,7 @@ class HelpTests(EditCase):
     def test_resize_keeps_it_open(self):
         t = self.start()
         t.send("?", "Other keys close")
-        t.resize(50, 200)
+        t.resize(90, 200)
         t.wait_for("Any key closes")
         t.wait_for("Leave sshcfg")
 

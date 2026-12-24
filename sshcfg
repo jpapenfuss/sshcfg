@@ -1608,7 +1608,7 @@ def read_history(paths: list[str]) -> tuple[list[Found], int, list[str]]:
     return sorted(found, key=lambda f: -f.score), secret, errors
 
 
-def ago(when: int) -> str:
+def days_ago(when: int) -> str:
     days = max(0, int((time.time() - when) / 86400))
     if days < 2:
         return "yesterday" if days else "today"
@@ -1841,6 +1841,10 @@ def check_value(key: str, value: str) -> str | None:
             return "is just the server's name or IP, without https:// or a path"
         if key.lower() == "hostname" and "@" in value:
             return "is just the address, the part before @ goes in User"
+        # ssh refuses these on its command line, but takes them from the config and may hand them to a shell
+        odd = re.search(r"['`\";&<>|(){}$]|\\$", re.sub(r"\$\{\w+\}", "", value)) if key.lower() == "user" else None
+        if odd:
+            return f"can't contain {odd[0]}"
     if key.lower() == "preferredauthentications" and re.search(r"\s", value):
         return "can't contain spaces, ssh would skip the methods after them"
     return None
@@ -2381,9 +2385,14 @@ def _find_addresses(s: Survey):
     for line in s.active("hostname", "user", "preferredauthentications"):
         value, block, fix = _decode(line, "single"), s.home[id(line)], None
         error = check_value(line.key, value)
-        login = split_address(value) if line.key == "hostname" else None
+        login = None
+        if line.key == "hostname" and set("@:") & set(value):
+            try:
+                login = read_command(value)
+            except ValueError:
+                pass
         if login:
-            user, address, port = login
+            user, address, port = ((login.options.get(k) or [""])[0] for k in ("user", "hostname", "port"))
             error = "is just the server's name or IP, a user or port has its own setting"
             new = {k: v for k, v in (("user", user), ("port", port)) if v}
             if not check_value("hostname", address) and all(get_values(block, k) in ([], [v]) for k, v in new.items()):
@@ -3532,7 +3541,7 @@ KEYS = [
     Bind("form", "Where a value comes from", "V", "What ssh will really do for this host"),
     Bind("edit", "Save and go back", "S", "Show what changed, then save", "save"),
     Bind("form", "Save and go back", "Esc", "Back to the list", "back"),
-    Bind("any", "Move around", "Up, Down, k, j", "One row"),
+    Bind("any", "Move around", "Up, Down, k, j, Ctrl-P, Ctrl-N", "One row"),
     Bind("any", "Move around", "PgUp, Ctrl-B", "A page up"),
     Bind("any", "Move around", "PgDn, Ctrl-F", "A page down"),
     Bind("any", "Move around", "Ctrl-U, Ctrl-D", "Half a page up, down"),
@@ -3572,7 +3581,7 @@ class Undone(NamedTuple):
 
 class App:
     agreed: bool | None = None  # see validate()
-    history: History | None = None
+    recent: History | None = None  # which hosts got used, O sorts by it
     found: Finder | None = None
     redos: list[Undone] = []  # what undo took back, a new list whenever an edit clears it
     saved = 0  # how many undos there were at the last save
@@ -3588,7 +3597,7 @@ class App:
         self.doc = store.load()
         self.note, self.note_good, self.note_bad = "", False, False
         self.filter = "".join(c for c in filter if c.isprintable())  # as if they'd typed it after /
-        self.history = History(store.path)
+        self.recent = History(store.path)
         self.as_saved = list(self.doc.lines)
         self.errors = 0
         self.quitting = False
@@ -4408,7 +4417,7 @@ class App:
             return f", now with {value(came)}" if came else f", now without {value(went)}"
         return f", now {value(block.options) or 'unset'}"
 
-    def history(self) -> None:
+    def show_changes(self) -> None:
         """Every change since the last save, and a way back to before any of them."""
         at = None
         while True:
@@ -4729,7 +4738,7 @@ class App:
             self.message(f"Added {len(named)} hosts. S saves them, U takes them back.", good=True)
         return True
 
-    def history(self) -> None:
+    def add_from_history(self) -> None:
         """Offer hosts from shell history that aren't in the config."""
         files = history_files()
         if not files:
@@ -4767,7 +4776,7 @@ class App:
 
     def pick_found(self, found: list[Found]) -> None:
         at, find, typing, ticked = 0, "", False, set()
-        used = [("once" if f.count == 1 else f"{f.count} times", ago(f.last) if f.last else "") for f in found]
+        used = [("once" if f.count == 1 else f"{f.count} times", days_ago(f.last) if f.last else "") for f in found]
         table = [("Server", "Used", "Last" if any(last for _, last in used) else "")]
         table += [(f.login.text, *u) for f, u in zip(found, used)]
         shown = list(range(len(found)))
@@ -6626,7 +6635,7 @@ class App:
 
     def visible(self) -> list[Row]:
         finder = self.finder()
-        rows = finder.ordered(self.history.order, self.history.hosts) if self.history else self.rows
+        rows = finder.ordered(self.recent.order, self.recent.hosts) if self.recent else self.rows
         words = finder.words(self.filter)
         if not words:
             return rows
@@ -6638,12 +6647,12 @@ class App:
         """The section title for each row. A ranked list has none, they'd be all over the place."""
         if any(not term for term, _ in self.finder().words(self.filter)):
             return ["" if r.alias else SHARED for r in rows]
-        used = self.history.hosts if self.history.order == "recent" else {}
+        used = self.recent.hosts if self.recent.order == "recent" else {}
         rest = "Other hosts" if any(r.alias in used for r in rows) else ""
         return ["Recently used" if r.alias in used else self.section(r) or rest for r in rows]
 
     def usage(self, row: Row) -> str:
-        last, count = self.history.hosts.get(row.alias, (0, 0)) if self.history.on else (0, 0)
+        last, count = self.recent.hosts.get(row.alias, (0, 0)) if self.recent.on else (0, 0)
         if not count:
             return ""
         when = ago(time.time() - last)
@@ -6651,7 +6660,7 @@ class App:
 
     def carry_history(self) -> None:
         """After a save: renamed hosts keep their history, deleted ones take it along."""
-        if not self.history:
+        if not self.recent:
             return
         before, self.as_saved = Document(self.as_saved), list(self.doc.lines)
         have = {r.alias for r in self.rows}
@@ -6663,11 +6672,11 @@ class App:
             same = next((now[id(l)] for l in [b.header] + b.options if id(l) in now), None) if gone else None
             new = [p for p in same.patterns if is_concrete(p) and p not in b.patterns] if same else []
             names.update({old: new[i] if i < len(new) else None for i, old in enumerate(gone)})
-        self.history.move(names)
+        self.recent.move(names)
 
     def pick_order(self) -> None:
         """What O does: the order of the list, and the history behind it."""
-        history = self.history
+        history = self.recent
         orders = [("file", "As in the file"), ("name", "By name")] + [("recent", "Recently used first")] * history.on
         other = [("clear", "Forget recent hosts...")] * any(history.data["hosts"].values()) + \
             ([("off", "Turn history off...")] if history.on else [("on", "Turn history on...")])
@@ -6722,7 +6731,7 @@ class App:
 
     def run(self, find: str = "") -> None:
         """find is a filter to start with. A host with exactly that alias gets selected, never connected to."""
-        self.filter = find
+        self.filter = find or self.filter
         self.focus = next((r for r in self.rows if find and r.alias == find), None)
         self.bracketed_paste(True)
         try:
@@ -6759,13 +6768,13 @@ class App:
                     parts = [(text, 0)] if isinstance(text, str) else text
                     text = [(part, attr | curses.A_BOLD) for part, attr in parts]
                 items.append(Item(text, head, mark="*" * on))
-            order = "Sorted by name" if self.history.order == "name" else ""  # recent has a section title
+            order = "Sorted by name" if self.recent.order == "name" else ""  # recent has a section title
             changed = self.undos or self.store.modified(self.doc)
             footer = self.footer("filter") if typing else self.footer("marked" if marked else "list", when=(
                 "filtered" if self.filter else "unfiltered", *["changed"] * bool(changed)))
             empty = "Nothing matches." if self.filter else "No hosts yet. A adds one, I finds some in shell history."
             # one line for both, the problems matter more
-            above = "" if typing or self.filter else "  ".join(filter(None, (self.problem_count(), order)))
+            above = "" if typing or self.filter or marked else "  ".join(filter(None, (self.problem_count(), order)))
             previews = {}  # same reason, and only for rows they get to
             room = min(PREVIEW, max((len(r.block.options) + bool(r.alias) + min(len(r.note), NOTE_ROWS)
                                      for r in self.rows), default=0))
@@ -6836,7 +6845,7 @@ class App:
         elif key == REDO:
             self.redo()
         elif key == "h":
-            self.history()
+            self.show_changes()
         elif key == "c" and row:
             self.copy(row)
         elif key == "a":
@@ -6844,7 +6853,7 @@ class App:
         elif key == "v":
             self.view(row and row.alias, row and row.block)
         elif key == "i":
-            self.history()
+            self.add_from_history()
         elif key == "g":
             self.edit_block(self.doc, None, None)
         elif key in ("d", "e") and len(self.marked()) > 1:
@@ -6873,7 +6882,7 @@ class App:
                                   {"y": "save, then connect", "n": "connect anyway", "c": "cancel"})
             if answer == "c" or (answer == "y" and not self.save()):
                 return
-        self.history.used(row.alias)  # now, a session can last for days
+        self.recent.used(row.alias)  # now, a session can last for days
         self.scr.erase()
         self.scr.refresh()
         curses.endwin()
