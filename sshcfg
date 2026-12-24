@@ -2,9 +2,11 @@
 """Manage ~/.ssh/config from the terminal."""
 from __future__ import annotations
 
+import getpass
 import glob
 import os
 import re
+import subprocess
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -497,3 +499,60 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
             label = "Defaults (Host *)" if block.patterns == ["*"] else " ".join(block.patterns)
             add(None, label or f"Match {block.header.value}", block, None, d)
     return rows
+
+
+# --- keys and users ---
+
+class Key(NamedTuple):
+    path: str
+    name: str
+    info: str  # type and fingerprint, empty without a .pub
+
+
+def _key_info(pub: str) -> str:
+    if not os.path.isfile(pub):
+        return ""
+    try:
+        out = subprocess.run(["ssh-keygen", "-lf", pub], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, errors="replace", timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    words = out.stdout.split()
+    return f"{words[-1].strip('()')} {words[1]}" if out.returncode == 0 and len(words) > 2 else ""
+
+
+def find_keys(ssh_dir: str) -> list[Key]:
+    keys = []
+    for name in sorted(os.listdir(ssh_dir)) if os.path.isdir(ssh_dir) else []:
+        path = os.path.join(ssh_dir, name)
+        if not os.path.isfile(path):  # opening a fifo would hang
+            continue
+        try:
+            with open(path, "rb", buffering=0) as f:  # just the header, never the key
+                head = f.read(100)
+        except OSError:
+            continue
+        if re.match(rb"-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----", head):
+            keys.append(Key(path, name, _key_info(path + ".pub")))
+    return keys
+
+
+def tilde(path: str) -> str:
+    home = os.path.expanduser("~").rstrip("/")
+    return "~" + path[len(home):] if path.startswith(home + "/") else path
+
+
+def key_missing(value: str) -> bool:
+    if value.lower() == "none" or "%" in value or "${" in value:
+        return False
+    return not os.path.exists(os.path.expanduser(value))
+
+
+def known_users(doc: Document, sources: list[Source]) -> list[str]:
+    users = [v for d in [doc] + [s.doc for s in sources]
+             for b in d.blocks() for v in get_values(b, "user")]
+    try:
+        users.append(getpass.getuser())
+    except (KeyError, OSError):
+        pass
+    return list(dict.fromkeys(users))
