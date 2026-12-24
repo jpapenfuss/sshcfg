@@ -238,17 +238,6 @@ class MovedTests(SaveCase):
         self.assertEqual(read(s.copy), NEW)
 
 
-class OwnerTests(SaveCase):
-    def test_root_keeps_owner_and_mode(self):
-        os.chmod(self.path, 0o644)
-        st, given = os.stat(self.path), []
-        with mock.patch.object(m.os, "geteuid", return_value=0), \
-                mock.patch.object(m.os, "fchown", lambda fd, *who: given.append(who)):
-            backup = self.store().save(doc(NEW))
-        self.assertEqual(given, [(st.st_uid, st.st_gid)] * 2)
-        self.assertEqual([stat.S_IMODE(os.stat(p).st_mode) for p in (self.path, backup)], [0o644, 0o600])
-
-
 class StuckTests(unittest.TestCase):
     def test_ssh_that_wont_die(self):
         with tempfile.TemporaryDirectory() as tmp, warnings.catch_warnings():

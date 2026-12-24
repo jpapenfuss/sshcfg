@@ -199,6 +199,8 @@ Before drawing anything, read the config once into the working copy, then scan, 
 
 - Check a dummy name, plus each concrete alias whose block contains a `%`, since bad tokens only show for the matching host
 - No `ssh` on `PATH` is also a refusal
+- So is a default config that's writable by others or owned by someone else. ssh rejects those too, but `-F <copy>` can't show it. With `-F` ssh doesn't care, so neither does sshcfg
+- And a config that isn't a regular file
 - A missing or empty config passes
 - **[call]** `Match exec` consent is asked here, on the plain terminal. If declined, or if the check times out, open anyway and show `Not checked by ssh`: that config hasn't failed, it's unknown
 
@@ -209,7 +211,7 @@ Before drawing anything, read the config once into the working copy, then scan, 
 3. On `S`, show a diff and confirm. Refuse to save while validation fails.
 4. The diff is against the live file, so it shows exactly what a save replaces. If that file changed since it was loaded, say so. Offer overwrite (the backup keeps the other version) or cancel. If it's gone, offer to create it again. Compare once more after the diff is confirmed and right before the swap, and save nothing if it changed.
 5. Write and fsync the new version to a temp file, then copy the live file, if there is one, to `.config.bak-YYYYMMDD-HHMMSS` beside it (the prefix follows the config's name), never overwriting an existing backup. Never prune backups.
-6. `os.replace` the `0600` temp file onto the live path. If anything fails before that, remove the temp file and the backup. SIGTERM, SIGHUP and SIGINT wait until the save is done. As root, keep the old file's owner and mode instead: `sudo sshcfg -F /etc/ssh/ssh_config` mustn't lock everyone else out.
+6. `os.replace` the `0600` temp file onto the live path. If anything fails before that, remove the temp file and the backup. SIGTERM, SIGHUP and SIGINT wait until the save is done. As root, keep the old file's mode instead: `sudo sshcfg -F /etc/ssh/ssh_config` mustn't lock everyone else out. Root can't open another user's config, saving would take it away from them.
 
 If the config is a symlink, resolve it at save time and replace the target, so dotfile setups keep their link. Backups and temp files go beside the target. Both names start with a dot: `*` in an `Include` skips dotfiles, so an old backup can't be read as live config.
 

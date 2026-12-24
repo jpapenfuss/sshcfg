@@ -1,0 +1,155 @@
+import contextlib
+import io
+import os
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from helpers import SCRIPT, doc, load, write
+from test_ui import CONFIG, UiCase
+
+m = load()
+
+
+class ReplyTests(UiCase):
+    """A server can make the terminal type. Answers that land after ssh is gone must not run as commands."""
+
+    def test_replies_are_not_commands(self):
+        t = self.start()
+        for reply in ("\x1b]11;rgb:1e1e/1e1e/1e1e\x07", "\x1b]ldy\x1b\\", "\x1bP1$rdy\x1b\\", "\x1b]52;c;ZHk=dy\x07"):
+            with self.subTest(reply):
+                t.send(reply)
+                screen = t.redraw()
+                self.assertIn("Q quit", screen)
+                self.assertNotIn("unsaved", screen)
+                self.assertNotIn("Delete", screen)
+
+    def test_keys_after_a_reply_still_work(self):
+        t = self.start()
+        t.send("\x1b]ldy\x1b\\a", "New host")
+        t.send("\x1b]ldy\x07web9\r", "sshcfg ~/.ssh/config > web9")
+
+    def test_unfinished_reply_does_not_eat_the_next_key(self):
+        t = self.start()
+        t.send("\x1b]")
+        t.pump(0.6)
+        t.send("a", "New host")
+
+
+class FileCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+        self.path = os.path.join(self.dir, ".ssh", "config")
+
+    def store(self):
+        s = m.Store(self.path)
+        self.addCleanup(s.close)
+        return s
+
+
+class OddFileTests(FileCase):
+    def test_fifo_does_not_hang(self):
+        os.mkdir(os.path.dirname(self.path))
+        os.mkfifo(self.path)
+        run = subprocess.run([sys.executable, "-B", SCRIPT, "-F", self.path], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=10)
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("not a regular file", run.stderr)
+
+    def test_device_is_never_a_config(self):
+        # root could save, and that swaps the device for a file
+        with self.assertRaises(OSError):
+            m.Store("/dev/null")
+
+    def test_nul_in_an_include(self):
+        d = doc("Include ~\0x\nInclude ~/a*/\0\n")
+        self.assertEqual(len(m.load_includes(d, self.dir)[2]), 2)
+
+
+class PermissionTests(FileCase):
+    """ssh won't read a default config somebody else could have written, and saving would hide that."""
+
+    def main(self, *args):
+        err = io.StringIO()
+        old = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGTERM)}
+        try:
+            with mock.patch.object(m, "ssh_home", return_value=self.dir), contextlib.redirect_stderr(err), \
+                    mock.patch.object(m.sys, "stdin", io.StringIO()):
+                self.assertEqual(m.main(list(args)), 1)
+        finally:
+            for sig, handler in old.items():
+                signal.signal(sig, handler)
+        return err.getvalue()
+
+    def test_writable_by_others(self):
+        for mode in (0o620, 0o602, 0o666):
+            write(self.path, "Host a\n", mode)
+            self.assertIn("Bad owner or permissions", self.main())
+        self.assertEqual(os.listdir(os.path.dirname(self.path)), ["config"])
+
+    def test_somebody_elses(self):
+        write(self.path, "Host a\n")
+        with mock.patch.object(m.os, "getuid", return_value=os.getuid() + 1):
+            self.assertIn("Bad owner or permissions", self.main())
+
+    def test_what_ssh_accepts(self):
+        write(self.path, "Host a\n", 0o644)
+        self.assertIn("needs a terminal", self.main())
+        os.chmod(self.path, 0o666)
+        self.assertIn("needs a terminal", self.main("-F", self.path))  # ssh doesn't look at -F ones
+        os.unlink(self.path)
+        self.assertIn("needs a terminal", self.main())
+
+
+class RootTests(FileCase):
+    """sudo sshcfg -F /etc/ssh/ssh_config, or on somebody's own."""
+
+    def save(self, mode, euid):
+        write(self.path, "Host a\n", mode)
+        s = self.store()
+        with mock.patch.object(m.os, "geteuid", return_value=euid):
+            backup = s.save(doc("Host b\n"))
+        return [stat.S_IMODE(os.stat(p).st_mode) for p in (self.path, backup)]
+
+    def test_system_config_stays_readable(self):
+        self.assertEqual(self.save(0o644, 0), [0o644, 0o600])
+        self.assertEqual(self.save(0o666, 0), [0o644, 0o600])  # but not writable
+        self.assertEqual(self.save(0o600, 0), [0o600, 0o600])
+
+    def test_everyone_else_gets_0600(self):
+        self.assertEqual(self.save(0o644, 501), [0o600, 0o600])
+
+    @unittest.skipIf(os.geteuid() == 0, "it's root's own then")
+    def test_leaves_other_peoples_files_alone(self):
+        write(self.path, "Host a\n")
+        with mock.patch.object(m.os, "geteuid", return_value=0), self.assertRaisesRegex(OSError, "another user"):
+            self.store()
+
+
+class HostileTextTests(UiCase):
+    def test_config_text_never_reaches_the_terminal_raw(self):
+        # title change, a right-to-left override and a C1 code, in every place that shows config text
+        bad = "\x1b]0;pwned\x07\u202egnp.exe\x9b31m"
+        t = self.start(f"Host a{bad}\n  HostName h{bad}\n  User u{bad}\n  RemoteCommand r{bad}\nHost b\n")
+        t.send("e", "Esc back")
+        t.send("\x1b", "Q quit")
+        t.send("d", "Y delete")
+        t.pump(0.2)
+        for raw in (b"\x1b]0;", "\u202e".encode(), "\x9b".encode()):
+            self.assertNotIn(raw, t.out)
+
+    def test_ssh_errors_are_cleaned_too(self):
+        t = self.start("Host a\n  Prot\x1b]0;pwned\x07\u202e 1\n", None)
+        self.assertEqual(t.wait_exit(), 1)
+        self.assertNotIn(b"\x1b]0;", t.out)
+        self.assertNotIn("\u202e".encode(), t.out)
+
+
+if __name__ == "__main__":
+    unittest.main()
