@@ -220,17 +220,21 @@ FIELDS = [
     _f("ProxyJump", _C, "Jump through",
        "Reach this host by going through another one first, like a bastion. Takes an alias or [user@]host[:port], "
        "commas between several hops. none cancels a jump set elsewhere.", syntax="multi"),
+    _f("ProxyCommand", _C, "Proxy command",
+       "Connect through a program instead of directly, for cloud tunnels and SOCKS or HTTP proxies: "
+       "nc -X 5 -x localhost:1080 %h %p. ssh fills in the address and port. Written as typed, don't quote the whole "
+       "thing. Not together with Jump through.", syntax="raw"),
     _f("AddressFamily", _C, "Address family",
-       "Which kind of IP address to use: inet for IPv4 only, inet6 for IPv6 only, any for either. "
+       "Which kind of IP address to use: inet for IPv4 only, inet6 for IPv6 only, any, the default, for either. "
        "Try inet if connecting hangs on broken IPv6.", "enum", choices="any inet inet6"),
     _f("Compression", _C, "Compress traffic",
        "Compress everything sent over the connection. Helps on slow links, wastes CPU on fast ones. Off by default.",
        "bool"),
     _f("ConnectTimeout", _C, "Connect timeout",
-       "How long to wait for the server before giving up, like 30 or 2m. "
+       "How long to wait for the server before giving up, in seconds or like 2m. "
        "If unset, the system's own timeout applies, which can be over a minute."),
     _f("ServerAliveInterval", _C, "Keepalive interval",
-       "Check on the server after this long without traffic, like 30 or 2m. Stops firewalls from dropping idle "
+       "Check on the server after hearing nothing for this long, in seconds or like 2m. Stops firewalls from dropping idle "
        "sessions and notices dead connections. 0, the default, is off."),
     _f("ServerAliveCountMax", _C, "Keepalive misses",
        "How many keepalive checks can go unanswered before ssh disconnects. The default is 3. "
@@ -244,53 +248,73 @@ FIELDS = [
        "Fixes 'Too many authentication failures' when you have a lot of keys. Off by default.", "bool"),
     _f("AddKeysToAgent", _A, "Add keys to agent",
        "Hand a key to ssh-agent after its first use, so you type the passphrase once. ask checks with you first, "
-       "confirm makes the agent ask on every use. A time like 1h sets when it's forgotten.",
+       "confirm makes the agent ask on every use. A time like 1h sets when it's forgotten. Off by default.",
        "enum", syntax="multi", choices="yes no ask confirm", custom=True),
+    _f("IdentityAgent", _A, "Agent socket",
+       "Get keys from the ssh-agent at this socket, not the one in $SSH_AUTH_SOCK, which is the default. "
+       "For password managers and other apps that hold your keys, they tell you the path. none uses no agent."),
     _f("ForwardAgent", _A, "Forward agent",
        "Let programs on the remote host use your local ssh-agent, to ssh onward with your keys. Anyone with root "
-       "there can use them too while you're connected, so only do this on hosts you trust.", "enum",
+       "there can use them too while you're connected, so only do this on hosts you trust. Off by default. "
+       "Also takes the path of another agent's socket.", "enum",
        choices="yes no", custom=True),
     _f("UseKeychain", _A, "Use macOS keychain",
        "Save key passphrases in the macOS keychain and read them from there, so you aren't asked again. "
        "Off by default. Only Apple's ssh knows this option.", "bool"),
     _f("PubkeyAuthentication", _A, "Public key login",
-       "Whether to try logging in with keys. On by default. unbound and host-bound (OpenSSH 8.9 and up) "
-       "turn off or on an extension that restricted agent forwarding needs, and you rarely want either.", "enum",
-       choices="yes no unbound host-bound"),
+       "Whether to try logging in with keys. On by default. unbound and host-bound (OpenSSH 8.9 and up) also use "
+       "keys, but turn off or on an extension that restricted agent forwarding needs. You rarely want either.",
+       "enum", choices="yes no unbound host-bound"),
+    _f("PubkeyAcceptedAlgorithms", _A, "Key signatures",
+       "Which signature types your keys may use. Set +ssh-rsa if a server older than OpenSSH 7.2 turns down your "
+       "RSA key: ssh dropped that type as too weak, and + adds it to the defaults. Without + your list replaces them."),
     _f("PasswordAuthentication", _A, "Password login",
-       "Whether ssh may offer to log in with a password. On by default. "
-       "Turn it off to fail right away when your key isn't accepted.", "bool"),
+       "Whether ssh may use the plain password method. On by default. Many servers use keyboard-interactive to ask "
+       "for the password instead, which this doesn't stop. To never be asked, set Method order to publickey.",
+       "bool"),
     _f("PreferredAuthentications", _A, "Method order",
        "Which login methods to try, in order, separated by commas: publickey,keyboard-interactive,password. "
-       "Methods you leave out aren't tried."),
+       "Methods you leave out aren't tried. By default ssh tries keys before passwords."),
 
     _f("StrictHostKeyChecking", _H, "Unknown host keys",
        "What to do when a server's identity is new. ask (default) checks with you, yes refuses, accept-new trusts it. "
        "Those all refuse a changed key. no and off trust new keys and connect even if a key changed, which is risky.",
        "enum", choices="yes accept-new ask no off"),
     _f("UserKnownHostsFile", _H, "Known hosts files",
-       "The files where ssh remembers the identity of servers you've connected to. "
-       "The default is ~/.ssh/known_hosts. New ones go in the first file.", "list", repeat="one_line"),
+       "The files where ssh remembers the identity of servers you've connected to. New ones go in the first file. "
+       "The default is ~/.ssh/known_hosts, then known_hosts2 there. /dev/null forgets them, for throwaway machines.", "list", repeat="one_line"),
     _f("HashKnownHosts", _H, "Hash known hosts",
        "Scramble host names saved in the known hosts file, so someone who reads it can't see where you connect. "
-       "Only affects new entries.", "bool"),
+       "Only affects new entries. Off by default.", "bool"),
+    _f("HostKeyAlgorithms", _H, "Host key types",
+       "Which types of host key to accept, best first. Set +ssh-rsa if an old server fails with "
+       "'no matching host key type found': + adds that weak old type to the defaults. "
+       "Without + your list replaces them."),
 
     _f("LocalForward", _W, "Local forwards",
        "Open a port on this machine that leads to an address the server can reach. 8080 localhost:80 makes the "
-       "server's port 80 show up here as localhost:8080.", "list", "multi", "lines"),
+       "server's port 80 show up here as localhost:8080. Only this machine can use it, *:8080 opens it to others.", "list", "multi", "lines"),
     _f("RemoteForward", _W, "Remote forwards",
        "The reverse: open a port on the server that leads to an address this machine can reach. "
        "9000 localhost:3000 lets the server use your local port 3000 as its port 9000.", "list", "multi", "lines"),
     _f("DynamicForward", _W, "SOCKS proxies",
        "Open a local SOCKS proxy on this port, like 1080. Programs pointed at it, such as a browser, reach the "
        "network as if they ran on the server.", "list", "multi", "lines"),
+    _f("ExitOnForwardFailure", _W, "Require forwards",
+       "Disconnect if a forward can't be set up, usually because the port is taken. Otherwise ssh only warns and "
+       "connects without it. Good for connections you open just for the tunnel. Off by default.", "bool"),
+    _f("ForwardX11", _W, "Forward X11",
+       "Show windows of graphical programs on the server on your own screen. Needs an X server here, XQuartz on a Mac, "
+       "and a server that allows it. Root there can get at your screen too, so only use it with hosts you trust. "
+       "Off by default.", "bool"),
 
     _f("RequestTTY", _S, "Allocate a terminal",
        "Whether the remote side gets a terminal. auto, the default, does so for login shells. Use yes or force "
        "when a remote command is interactive, like top or tmux. no never does.", "enum", choices="no yes force auto"),
     _f("RemoteCommand", _S, "Remote command",
        "Run this on the server instead of a login shell, for example tmux new -A -s main. "
-       "Taken literally, so don't put quotes around it. Interactive ones need Allocate a terminal too.",
+       "Taken literally, so don't put quotes around it, and write %% for a percent sign. Interactive ones need "
+       "Allocate a terminal too. While it's set, ssh host command, git and rsync fail for this host.",
        syntax="raw"),
     _f("SendEnv", _S, "Send variables",
        "Pass these local environment variables to the server, wildcards allowed: LANG LC_*. "
@@ -304,13 +328,17 @@ FIELDS = [
        choices="no yes ask auto autoask"),
     _f("ControlPath", _S, "Shared socket path",
        "Where to put the socket that shared connections go through. ~/.ssh/cm-%C is a good value: "
-       "%C becomes a unique code for each host and user."),
+       "%C becomes a unique code for each host, port and user. If unset or none, nothing is shared."),
     _f("ControlPersist", _S, "Keep shared open",
        "Keep a shared connection open in the background after you log out, so the next one is instant. "
-       "yes keeps it until you stop it, a time like 10m closes it once idle that long.", "enum",
+       "yes keeps it until you stop it, a time like 10m closes it once idle that long. "
+       "no, the default, closes it with the session that opened it.", "enum",
        choices="yes no", custom=True),
 ]
 FIELD = {f.key: f for f in FIELDS}
+
+# two ways to say the same thing, ssh drops whichever comes second
+RIVAL = {"proxyjump": "proxycommand", "proxycommand": "proxyjump"}
 
 
 def _rules(key: str) -> tuple[str, str | None]:
@@ -466,10 +494,6 @@ def adds_up(key: str) -> bool:
     return key == "certificatefile" or (key in FIELD and FIELD[key].repeat == "lines")
 
 
-# whichever of these ssh sees first turns the other one off
-RIVAL = {"proxyjump": "proxycommand", "proxycommand": "proxyjump"}
-
-
 def find_shadow(doc: Document, block: Block, key: str, alias: str | None) -> Line | None:
     """Earlier line that beats this block's value for key, if any.
 
@@ -479,15 +503,14 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None) -> Lin
     if adds_up(key):
         return None
     for other in doc.blocks():
-        ours = other.index == block.index
-        if ours or applies(other, alias):
+        if other.index == block.index:
+            # only a rival above our own line can beat it here
+            line = next((l for l in other.options if l.key in (key, RIVAL.get(key))), None)
+            return line if line and line.key != key else None
+        if applies(other, alias):
             for line in other.options:
-                if line.key == RIVAL.get(key) or (line.key == key and not ours):
+                if line.key in (key, RIVAL.get(key)):
                     return line
-                if line.key == key:
-                    break
-        if ours:
-            break
     return None
 
 
@@ -495,12 +518,10 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None) -> tuple
     """What an option gets from the rest of the file, and where. Skips Match, like find_shadow."""
     found, places = [], []
     for other in doc.blocks():
-        ours = other.index == block.index
-        if not ours and not applies(other, alias):
-            continue
-        if key in RIVAL and next((l.key for l in other.options if l.key in (key, RIVAL[key])), key) != key:
-            break  # nothing from here on counts
-        values = [] if ours else get_values(other, key)
+        if key in RIVAL and (other.index == block.index or applies(other, alias)):
+            if next((l.key for l in other.options if l.key in (key, RIVAL[key])), key) != key:
+                break  # nothing after this counts
+        values = get_values(other, key) if other.index != block.index and applies(other, alias) else []
         if values:
             found += values
             where = "top of file" if other.kind == "preamble" else "Host " + " ".join(other.patterns)
@@ -949,8 +970,9 @@ def check_config(path: str, doc: Document, agreed: bool | None = None, also: tup
 
 
 def _sample(f: Field) -> str:
-    # these two reject a bare 1, which would hide the options after them
-    odd = {"localforward": "1 a:1", "setenv": "A=1"}
+    # these reject a bare 1, which would hide the options after them
+    odd = {"localforward": "1 a:1", "setenv": "A=1", "hostkeyalgorithms": "ssh-ed25519",
+           "pubkeyacceptedalgorithms": "ssh-ed25519"}
     return odd.get(f.key) or (f.choices[0] if f.choices else "yes" if f.type == "bool" else "1")
 
 
@@ -1014,6 +1036,8 @@ def check_value(key: str, value: str) -> str | None:
             return "can't contain spaces"
         if key.lower() == "hostname" and "@" in value:
             return "is just the address, the part before @ goes in User"
+    if key.lower() == "preferredauthentications" and re.search(r"\s", value):
+        return "can't contain spaces, ssh would skip the methods after them"
     return None
 
 
@@ -2146,14 +2170,15 @@ class App:
             self.message("Already unset.")
         return False
 
-    def shadow_text(self, line: Line) -> str:
-        return (f"line {self.doc.lineno(line)} already sets {line.keyword} {line.value}, "
-                "and ssh uses the first one it finds.")
+    def shadow_text(self, line: Line, key: str) -> str:
+        first = "uses the first one it finds" if line.key == key.lower() else \
+            "takes only the first of ProxyJump and ProxyCommand"
+        return f"line {self.doc.lineno(line)} already sets {line.keyword} {line.value}, and ssh {first}."
 
     def warn_shadow(self, index: int | None, key: str, alias: str | None) -> None:
         line = find_shadow(self.doc, self.block(self.doc, index), key, alias)
         if line:
-            self.message(self.shadow_text(line))
+            self.message(self.shadow_text(line, key))
 
     def ignored(self, line: Line | None) -> Text:
         return [(f"  ignored, see line {self.doc.lineno(line)}", self.warn)] if line else ""
@@ -2180,7 +2205,7 @@ class App:
             tail = [("  not found" + (f": {show(missing)}" if len(values) > 1 else ""), self.bad)] if missing else []
             return text, tail + ([(f"  +{len(others)} from {where}", self.dim)] if others else []), field.help
         winner = find_shadow(self.doc, block, field.key, alias) if ours else None
-        return text, self.ignored(winner), (f"{self.shadow_text(winner)} " if winner else "") + field.help
+        return text, self.ignored(winner), (f"{self.shadow_text(winner, field.key)} " if winner else "") + field.help
 
     def edit_block(self, doc: Document, index: int | None, alias: str | None, readonly: bool = False,
                    at: int = 0, source: str = "") -> None:
@@ -2217,7 +2242,7 @@ class App:
                         winner = find_shadow(doc, self.block(doc, i), line.key, alias)
                         winner = winner or (same[0] if line is not same[0] else None)
                     row(field.label if field else line.keyword, line.value, field.name if field else line.keyword,
-                        (f"{self.shadow_text(winner)} " if winner else "") + (field.help if field else NO_HELP), edit,
+                        (f"{self.shadow_text(winner, line.key)} " if winner else "") + (field.help if field else NO_HELP), edit,
                         lambda: self.removed(
                             self.remove(i, line.key, next(n for n, l in enumerate(same) if l is line), alias),
                             f"{line.keyword} {line.value}"),
@@ -2610,7 +2635,7 @@ class App:
         key = name.lower()
         line = next((l for l in self.block(self.doc, index).options if l.key == key), None)
         if line and not adds_up(key):  # ssh would ignore a second one
-            self.message(self.shadow_text(line))
+            self.message(self.shadow_text(line, key))
             return self.edit_line(index, line, alias)
         text = ""
         while True:

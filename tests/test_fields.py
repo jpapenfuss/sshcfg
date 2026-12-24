@@ -1,8 +1,11 @@
+import os
 import subprocess
+import tempfile
 import textwrap
 import unittest
 
 from helpers import doc, load
+from test_edit import EditCase
 
 m = load()
 
@@ -108,6 +111,128 @@ class TableTests(unittest.TestCase):
                     continue  # older than 8.9
                 if "Bad configuration option" not in r.stderr:
                     self.assertEqual(r.returncode, 0, (f.name, c, r.stderr))
+
+    def ssh(self, *args):
+        return subprocess.run(["ssh", "-T", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+    def test_ssh_accepts_every_probe(self):
+        # a rejected one makes startup ask again and again, and could hide a good option
+        for f in m.FIELDS:
+            r = self.ssh("-G", "-F", "/dev/null", "-o", f"{f.name}={m._sample(f)}", "h")
+            if "Bad configuration option" not in r.stderr:
+                self.assertEqual(r.returncode, 0, (f.name, r.stderr))
+
+    def test_repeat_rules_match_ssh(self):
+        two = {"hostname": "h1 h2", "user": "u1 u2", "port": "1 2", "identityfile": "/1 /2", "sendenv": "A B",
+               "setenv": "A=1 B=2", "userknownhostsfile": "/1 /2", "dynamicforward": "1 2",
+               "identityagent": "/1 /2", "proxycommand": "c1 c2", "preferredauthentications": "a b"}
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c")
+            for key, values in two.items():
+                with open(path, "w") as f:
+                    f.write("".join(f"{key} {v}\n" for v in values.split()))
+                got = [l for l in self.ssh("-G", "-F", path, "h").stdout.splitlines() if l.startswith(key + " ")]
+                self.assertEqual(len(got), 2 if m.adds_up(key) else 1, key)
+
+    def test_spaces_in_method_order(self):
+        # ssh -G is fine with it, then never tries the second one
+        self.assertIn("spaces", m.check_value("PreferredAuthentications", "publickey, password"))
+        self.assertIsNone(m.check_value("PreferredAuthentications", "publickey,password"))
+
+    def test_help_says_what_ssh_does_when_unset(self):
+        r = subprocess.run(["ssh", "-G", "-F", "/dev/null", "h"], capture_output=True, text=True)  # -T would show here
+        out = r.stdout.splitlines()
+        off = {l.split()[0] for l in out if l.endswith((" no", " false"))}
+        for f in m.FIELDS:
+            if f.type in ("bool", "enum") and f.key in off:
+                self.assertRegex(f.help, "Off by default|no, the default", f.name)
+
+    def test_remote_command_blocks_other_commands(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "c")
+            with open(path, "w") as f:
+                f.write("RemoteCommand top\n")
+            r = self.ssh("-G", "-F", path, "h", "ls")
+        self.assertIn("Cannot execute command-line and remote command", r.stderr)
+        self.assertIn("rsync", m.FIELD["remotecommand"].help)
+
+
+class ProxyTests(unittest.TestCase):
+    """ssh takes ProxyJump or ProxyCommand, whichever it reads first."""
+
+    def check(self, text, key, shadow, others=()):
+        d = doc(text)
+        b = next(b for b in d.blocks() if b.patterns == ["a"])
+        line = m.find_shadow(d, b, key, "a")
+        self.assertEqual(line and d.lineno(line), shadow, (text, key))
+        self.assertEqual(m.inherited(d, b, key, "a")[0], list(others), (text, key))
+
+    def test_same_block(self):
+        text = "Host a\n  ProxyJump b\n  ProxyCommand nc\n"
+        self.check(text, "proxycommand", 2)
+        self.check(text, "proxyjump", None)
+        self.check("Host a\n  ProxyCommand nc\n", "proxyjump", 2)  # where a new one would go
+
+    def test_earlier_block(self):
+        text = "Host *\n  ProxyCommand nc\nHost a\n  ProxyJump b\n"
+        self.check(text, "proxyjump", 2)
+        self.check(text, "proxycommand", 2, ["nc"])
+
+    def test_own_one_beats_later_defaults(self):
+        text = "Host a\n  ProxyCommand nc\nHost *\n  ProxyJump b\n"
+        self.check(text, "proxyjump", 2)
+        self.check(text, "proxycommand", None)
+
+    def test_only_the_first_is_inherited(self):
+        text = "Host a\n  User x\nHost *\n  ProxyJump b\n  ProxyCommand nc\n"
+        self.check(text, "proxyjump", None, ["b"])
+        self.check(text, "proxycommand", None)
+
+    def test_other_options_dont_care(self):
+        self.check("Host a\n  User x\n  User y\n", "user", None)
+
+
+class FormTests(EditCase):
+    def test_proxy_command_is_written_as_typed(self):
+        t = self.edit("a", "Host a\n  User x\n")
+        self.pick(t, "Proxy command")
+        self.type(t, 'nc -X 5 "%h" %p # x')
+        t.wait_for('Proxy command nc -X 5 "%h" %p # x')
+        self.save(t)
+        self.assertEqual(self.text(), 'Host a\n  User x\n  ProxyCommand nc -X 5 "%h" %p # x\n')
+
+    def test_jump_after_proxy_command_is_marked(self):
+        t = self.start("Host a\n  ProxyCommand nc %h %p\n\nHost *\n  ProxyJump b\n")
+        self.assertNotIn("from Defaults", t.redraw())
+        self.pick(t, "a", "e")
+        t.wait_for("Esc back")
+        self.assertNotIn("b, from Defaults", t.redraw())
+        self.pick(t, "Jump through")
+        t.wait_for("ssh takes only the first of ProxyJump and ProxyCommand")
+        self.pick(t, "Somewhere else...")
+        self.type(t, "10.0.0.1")
+        t.wait_for("10.0.0.1 ignored, see line 2")
+
+    def test_agent_path_with_spaces(self):
+        t = self.edit("a", "Host a\n  User x\n")
+        self.pick(t, "Agent socket")
+        self.type(t, "~/Group Containers/agent.sock")
+        t.wait_for("Agent socket ~/Group Containers")
+        self.save(t)
+        self.assertIn('  IdentityAgent "~/Group Containers/agent.sock"\n', self.text())
+
+    def test_add_an_option_and_find_know_the_new_ones(self):
+        t = self.edit("a", "Host a\n  User x\n")
+        for name, label in (("ProxyCommand", "Proxy command"), ("IdentityAgent", "Agent socket"),
+                            ("HostKeyAlgorithms", "Host key types"), ("ForwardX11", "Forward X11"),
+                            ("PubkeyAcceptedAlgorithms", "Key signatures"),
+                            ("ExitOnForwardFailure", "Require forwards")):
+            self.pick(t, "Add an option")
+            self.type(t, name.lower())
+            t.wait_for(f"> {label}")
+            self.assertIn(f"{name} has its own row", t.redraw())
+            t.send("/", "Find:")
+            t.send(name + "\r", f"> {label}")
 
 
 if __name__ == "__main__":

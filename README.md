@@ -31,12 +31,12 @@ Each host is one form. Pickers open next to the setting they change, and the bot
    User                    deploy
    Port
  > Jump through            bastion
-   Address family        ┌─ Jump through ───────────────────────────┐
-   Compress traffic      │ > (*) bastion  bastion.example.com       │
-   Connect timeout       │   ( ) db1      10.0.0.9                  │
-   Keepalive interval    │       Somewhere else...                  │
-   Keepalive misses      │   ( ) (unset)                            │
-                         │                                          │
+   Proxy command         ┌─ Jump through ───────────────────────────┐
+   Address family        │ > (*) bastion  bastion.example.com       │
+   Compress traffic      │   ( ) db1      10.0.0.9                  │
+   Connect timeout       │       Somewhere else...                  │
+   Keepalive interval    │   ( ) (unset)                            │
+   Keepalive misses      │                                          │
                          │ Enter select  Esc cancel                 │
                          └──────────────────────────────────────────┘
 ```

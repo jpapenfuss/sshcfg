@@ -326,8 +326,10 @@ class LayoutTests(EditCase):
     def test_cuts_are_marked_and_status_kept(self):
         t = self.edit("a", f"Host a\n  HostName {self.LONG}\n  IdentityFile ~/.ssh/{self.LONG}\n")
         t.redraw()
+        self.assertTrue(any("Address" in l and l.endswith("~") for l in t.lines()))
+        self.pick(t, "Identity files", "j")  # off the bottom row, the scroll mark sits there
+        t.redraw()
         lines = t.lines()
-        self.assertTrue(any("Address" in l and l.endswith("~") for l in lines))
         self.assertTrue(any("Identity files" in l and l.endswith("~  not found") for l in lines))
 
     def test_resize_refits_the_columns(self):

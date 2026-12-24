@@ -117,10 +117,10 @@ class StatusTests(RowCase):
         self.assertIn("line 2 already sets Ciphers aes128-ctr", t.screen())
 
     def test_long_option_name_leaves_a_gap(self):
-        t = self.form("Host web1\n  PubkeyAcceptedAlgorithms ssh-ed25519\n  HostbasedAcceptedAlgorithms ssh-rsa\n", 80)
+        t = self.form("Host web1\n  KbdInteractiveAuthentication no\n  HostbasedAcceptedAlgorithms ssh-rsa\n", 80)
         self.pick(t, "Add an option", "")
         self.assertIn("HostbasedAcceptedAlgor~ ssh-rsa", t.screen())
-        self.assertIn("PubkeyAcceptedAlgorith~ ssh-ed25519", t.screen())
+        self.assertIn("KbdInteractiveAuthenti~ no", t.screen())
 
 
 class FooterTests(RowCase):

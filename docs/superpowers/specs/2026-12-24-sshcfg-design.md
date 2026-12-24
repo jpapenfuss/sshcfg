@@ -137,10 +137,10 @@ And each `list` option has a repeat rule:
 
 | Group | Options |
 |---|---|
-| Connection | HostName, User, Port, ProxyJump, AddressFamily, Compression, ConnectTimeout, ServerAliveInterval, ServerAliveCountMax |
-| Authentication | IdentityFile, IdentitiesOnly, AddKeysToAgent, ForwardAgent, UseKeychain, PubkeyAuthentication, PasswordAuthentication, PreferredAuthentications |
-| Host keys | StrictHostKeyChecking, UserKnownHostsFile, HashKnownHosts |
-| Forwarding | LocalForward, RemoteForward, DynamicForward |
+| Connection | HostName, User, Port, ProxyJump, ProxyCommand, AddressFamily, Compression, ConnectTimeout, ServerAliveInterval, ServerAliveCountMax |
+| Authentication | IdentityFile, IdentitiesOnly, AddKeysToAgent, IdentityAgent, ForwardAgent, UseKeychain, PubkeyAuthentication, PubkeyAcceptedAlgorithms, PasswordAuthentication, PreferredAuthentications |
+| Host keys | StrictHostKeyChecking, UserKnownHostsFile, HashKnownHosts, HostKeyAlgorithms |
+| Forwarding | LocalForward, RemoteForward, DynamicForward, ExitOnForwardFailure, ForwardX11 |
 | Session | RequestTTY, RemoteCommand, SendEnv, SetEnv, ControlMaster, ControlPath, ControlPersist |
 | Other | Any option not listed above, as keyword plus raw value |
 
@@ -186,7 +186,7 @@ And each `list` option has a repeat rule:
 
 ### Order matters
 
-ssh uses the first value it finds for most options.
+ssh uses the first value it finds for most options. `ProxyJump` and `ProxyCommand` compete: whichever comes first, even as `none`, makes ssh ignore the other, so the warnings and inherited values treat them as one option.
 
 - Insert a new host before the first block that would match its alias, or before the first `Match`, whichever is earlier. Go above that block's own comments. Otherwise append.
 - Globals edit the `Host *` block, created at the end of the file if missing. Existing preamble options are listed on the same screen as "Top of file (overrides hosts)" and are editable, but new ones don't go there.
