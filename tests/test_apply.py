@@ -10,6 +10,7 @@ class ApplyTests(unittest.TestCase):
     def app(self):
         app = m.App.__new__(m.App)
         app.doc, app.store, app.note, app.focus = doc("Host a\n"), mock.Mock(), "", None
+        app.problems, app.rows = [], []
         return app
 
     def test_unexpected_error_undoes_the_edit(self):
@@ -24,7 +25,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_failed_write_while_reverting(self):
         app = self.app()
-        app.checked, app.problems = True, []
+        app.checked = True
         app.confirm = lambda *_: "r"
         app.store.write.side_effect = [None, OSError(28, "No space left")]
         with mock.patch.object(m, "validate", return_value=[m.Problem(1, "bad")]):

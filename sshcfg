@@ -1757,7 +1757,8 @@ class App:
                         return None
                     at, find, typing = 0, "", False
                 elif typing:
-                    find, at = self.typed(find, key), 0
+                    if self.typed(find, key) != find:  # a resize ends up here too
+                        find, at = self.typed(find, key), 0
                 elif key == "/":
                     at, typing = 0, True
 
@@ -1834,7 +1835,7 @@ class App:
         gone is the row it deletes, undo selects it again.
         """
         # lines are never changed in place, so this shallow copy is a full snapshot
-        before, came_from = list(self.doc.lines), self.focus
+        before, known, came_from = list(self.doc.lines), self.problems, self.focus
         try:
             change()
             self.store.write(self.doc)
@@ -1860,9 +1861,13 @@ class App:
             lines = [f"line {p.line}: {p.text}" if p.line else p.text for p in problems if p.text in new]
             lines += ["", "You can accept it and fix it later, but not save it like this."]
             if self.confirm("ssh doesn't accept this", lines, {"a": "accept anyway", "r": "revert it"}) == "r":
-                return self.revert(before)
+                # ctrl-c can try a save from here, which looks at the edit we're taking back
+                self.problems, self.focus = known, came_from
+                self.revert(before)
+                self.refresh_rows()
+                return False
         if [l.raw for l in self.doc.lines] != [l.raw for l in before]:
-            self.undos.append((before, self.problems, what, gone, came_from))
+            self.undos.append((before, known, what, gone, came_from))
         self.problems = problems
         self.refresh_rows()
         return True
@@ -2694,8 +2699,13 @@ class App:
                     self.put(y + 1, empty, 0, 3)
                 return y + 1, 1, height - 1, self.scr.getmaxyx()[1] - 2
 
+            shown, self.focus = self.rows, None
             selected, key = self.menu(items, paint, selected, typing)
-            row = self.focus = rows[selected] if rows else None
+            row = rows[selected] if rows else None
+            if self.rows is not shown:  # ctrl-c tried to save, and that read them again
+                self.focus = self.focus or (row and self.follow(row, shown))
+                continue
+            self.focus = row
             if key in ENTER:
                 typing = False
                 if row:
