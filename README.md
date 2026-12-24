@@ -110,6 +110,7 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `Esc` | Unmark everything, then clear the filter |
 | `G` | Edit the defaults (`Host *`) |
 | `V` | See what ssh will really do for this host |
+| `P` | Problems: what doesn't work or may not be what you meant |
 | `/` | Filter, see below |
 | `O` | Order: as in the file, by name or recently used first |
 | `B` | Look through the backups |
@@ -180,6 +181,43 @@ If they have different keys, forwards or variables, it asks whether to add yours
 It asks before you start if a marked host shares its settings with one you didn't mark, since that one changes too, or if the filter hides some of them. `D` asks once, with every line that goes.
 
 Marks stay until `Esc`, so you can change something else next. `Enter` still connects to the highlighted host only. With one host marked, `E` and `D` work on that one. Hosts from other files, wildcards and the defaults can't be marked.
+
+## Problems
+
+ssh accepts a lot that can't work. When sshcfg finds some, a line above the host list says how many, and `P` lists them:
+
+```
+ Doesn't work
+ > Defaults        User admin overrides 2 hosts
+   web1            Address deploy@10.0.0.5:2222 can't work
+   web1            key ~/.ssh/id_open is open to others
+
+ Worth a look
+   web2            jumps through bastoin, which isn't in your list
+```
+
+The bottom of the screen says why and what to do. `Enter` goes to the setting, or asks which one if there are several. Where one fix is clearly right, `F` makes it. `U` undoes and `S` saves, as everywhere.
+
+**Doesn't work**
+
+- settings an earlier line overrides for every host they're meant for
+- key files that are missing, unreadable, a folder, or that others can read
+- hosts that jump through themselves or in a circle
+- an address with a user, port or `https://` in it
+- aliases with a comma or `@`, or a `Host` line with nothing but `!` names
+- shared connections with no socket path, a missing folder for it, or the same socket for different hosts
+- `Keepalive misses` without `Keepalive interval`
+
+**Worth a look**
+
+- jumps through a name that isn't in your list
+- a host that's set up twice, and copies that were never changed
+- `Only offer these keys` with no key to offer
+- a key setting that points at the `.pub` file, and missing keys in the defaults
+- trusting changed host keys, and forwarding your agent to every host
+- options your ssh complains about as unsupported
+
+It only lists problems in this file, not in included ones. If a `Match` block or an included file might supply what's missing, it says nothing. It doesn't look at `/etc/ssh/ssh_config`.
 
 ## Reading the form
 

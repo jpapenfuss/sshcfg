@@ -27,7 +27,7 @@ End goal: manage the whole ssh config environment. v1 focuses on `~/.ssh/config`
 - Editing `Match` blocks or `Include`d files: shown read-only. Editing included files is a later goal, so don't bake in a one-file assumption where avoiding it is free
 - Generating, deleting or copying keys
 - Managing `known_hosts`, `authorized_keys` or the agent
-- Reordering blocks
+- Reordering blocks, except moving `Host *` to the end as a fix under Problems
 - Windows
 
 ## Anti-goals
@@ -247,6 +247,20 @@ ssh uses the first value it finds for most options. `ProxyJump` and `ProxyComman
 - Insert a new host before the first block that would match its alias, or before the first `Match`, whichever is earlier. Go above that block's own comments. Otherwise append.
 - Globals edit the `Host *` block, created at the end of the file if missing. Existing preamble options are listed on the same screen as "Top of file (overrides hosts)" and are editable, but new ones don't go there.
 - Warn when an earlier matching block already sets a single-value option the user is editing. Name the line. This is a static check across `Host` blocks and the preamble; it ignores `Match` and `Include`.
+
+### Problems
+
+**[call]** `P` on the list shows what ssh accepts but probably isn't meant. The list shows the count, and nothing when it's zero.
+
+- Two groups, "Doesn't work" and "Worth a look". False alarms make people ignore the list, so a check has to be nearly always right to get in. A setting that's overridden by the same value isn't listed, and neither is `StrictHostKeyChecking no` next to `UserKnownHostsFile /dev/null`.
+- One cause is one entry. A `Host *` above 50 hosts is one problem, not 50.
+- "Ignored" means for every name the block covers. `Host web1` above `Host web1 web2` is how ssh_config is meant to be used. For wildcards, only an earlier pattern that covers all of theirs counts.
+- Anything about something missing (a socket path, a key, a jump that ends a circle) stays quiet if a `Match` block or an included file might set it.
+- Jumps are followed through the first hop only. ssh passes the hops before it to each later one with `-J`, which beats that one's own `ProxyJump`.
+- A missing key isn't a problem if its `.pub` is there: ssh then asks the agent for the other half.
+- Keys are checked with `stat`, never opened.
+- `ssh -G` with `/dev/null` as config says which options it no longer supports. ssh skips others, like `Protocol`, without a word, so those aren't listed.
+- `F` appears only where there's one clear fix. It's an ordinary edit: checked by ssh and undoable. It never touches files other than the config, so for permissions and folders the text gives the command.
 
 ## Startup check
 

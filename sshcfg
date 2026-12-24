@@ -31,7 +31,7 @@ from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from itertools import chain, count
-from typing import List, NamedTuple, Tuple, Union
+from typing import Callable, List, NamedTuple, Tuple, Union
 
 VERSION = "0.1.0"
 
@@ -2089,6 +2089,559 @@ def fill_tokens(path: str, name: str, values: dict[str, list[str]]) -> str | Non
         return None
 
 
+# --- problems ---
+#
+# What ssh takes without a word but probably isn't meant. Broken means it doesn't do what it says, the rest is only
+# worth a look. A list full of false alarms gets ignored, so anything a Match block or an included file could still
+# make right stays out.
+
+STANDARD_KEYS = ("id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk")
+SOCKET = "~/.ssh/cm-%C"
+
+
+class Place(NamedTuple):
+    index: int  # of the block
+    key: str  # setting to open the form at, host for the alias
+    line: int
+    alias: str | None
+    text: str
+
+
+class Fix(NamedTuple):
+    todo: str  # finishes "F ..."
+    done: str
+    change: Callable[[Document], None]
+
+
+class Finding(NamedTuple):
+    broken: bool
+    where: str
+    what: str
+    why: str  # and what to do about it
+    places: list[Place]
+    fix: Fix | None = None
+
+
+def _some(names: list[str], most: int = 3) -> str:
+    names = list(dict.fromkeys(names))
+    if len(names) > most:
+        return f"{', '.join(names[:most - 1])} and {len(names) - most + 1} more"
+    return ", ".join(names)
+
+
+def _spot(block: Block) -> str:
+    if block.kind == "preamble":
+        return "top of file"
+    return "Defaults" if block.patterns == ["*"] else " ".join(block.patterns)
+
+
+def _label(line: Line) -> str:
+    return FIELD[line.key].label if line.key in FIELD else line.keyword.replace('"', "")
+
+
+class Reach:
+    """Finds the blocks for a name without trying them all."""
+
+    def __init__(self, blocks: list[Block]):
+        self.exact: dict[str, list[tuple[int, Block]]] = {}
+        self.picky = {n for n, b in enumerate(blocks) if any(p.startswith("!") for p in b.patterns)}
+        self.starts: dict[str, list[tuple[int, Block]]] = {}  # by what's in front of the first wildcard
+        self.ends: dict[str, list[tuple[int, Block]]] = {}  # or behind the last, for *.example.com
+        for n, b in enumerate(blocks):
+            for p in ["*"] if b.kind == "preamble" else dict.fromkeys(b.patterns):
+                if is_concrete(p):
+                    self.exact.setdefault(p, []).append((n, b))
+                elif not p.startswith("!"):
+                    first, *_, last = re.split(r"[*?]", p)
+                    (self.ends if last and not first else self.starts).setdefault(first or last, []).append((n, b))
+
+    def blocks(self, name: str) -> list[Block]:
+        maybe = dict(self.exact.get(name, []))
+        # a long list of aliases takes a while to go through, and without exclusions we know already
+        found = {n: b for n, b in maybe.items() if n not in self.picky}
+        for i in range(len(name) + 1):
+            maybe.update(self.starts.get(name[:i], []))
+            maybe.update(self.ends.get(name[i:], []))
+        found.update((n, b) for n, b in maybe.items()
+                     if n not in found and (b.kind == "preamble" or host_matches(b.patterns, name)))
+        return [found[n] for n in sorted(found)]
+
+    def covering(self, pattern: str) -> list[Block]:
+        """The ones sure to apply to everything a wildcard stands for."""
+        # characters nobody uses, so only a wildcard can match them. Once for * as nothing, once as a lot
+        short, long = (pattern.replace("?", "\ue000").replace("*", star) for star in ("", "\ue001" * 64))
+        both = {b.index for b in self.blocks(short)}
+        return [b for b in self.blocks(long)
+                if b.index in both and not any(p.startswith("!") for p in b.patterns)]
+
+
+class Survey:
+    """Who gets which line. One pass over the file, so a thousand hosts stay quick."""
+
+    def __init__(self, doc: Document, sources: list[Source]):
+        self.doc, self.blocks = doc, doc.blocks()
+        self.lines = {id(l): n for n, l in enumerate(doc.lines, 1)}
+        self.home = {id(l): b for b in self.blocks for l in ([b.header] if b.header else []) + b.options}
+        self.reach = Reach([b for b in self.blocks if b.kind != "match"])
+        others = [b for s in sources for b in s.doc.blocks()]
+        self.included = Reach([b for b in others if b.kind != "match"])
+        self.matched = [b for b in self.blocks + others if b.kind == "match"]
+        self.anywhere = {l.key for b in self.matched + others for l in b.options}
+        self.names = list(dict.fromkeys(p for b in self.blocks for p in b.patterns if is_concrete(p)))
+        self.uses: dict[int, list[str]] = {}  # line to the names and wildcards it works for
+        self.gets: dict[str, dict[str, Line]] = {}
+        self.lost: dict[int, tuple[Line, Line]] = {}  # line to the one that beat it
+        for name in self.names:
+            self.walk(name, self.reach.blocks(name))
+        wild = [(p, b) for b in self.blocks for p in b.patterns if not is_concrete(p) and not p.startswith("!")]
+        for p in dict.fromkeys(["*"] + [p for p, _ in wild]):
+            self.walk(p, self.reach.covering(p))
+        for p, b in wild:
+            if any(q.startswith("!") for q in b.patterns):  # not sure to cover anything but its own names
+                sure = [o for o in self.reach.covering(p) if o is not b] + [b]
+                self.walk(f"{p} on {b.index}", sorted(sure, key=lambda o: o.index))
+
+    def walk(self, name: str, blocks: list[Block]) -> None:
+        got = self.gets[name] = {}
+        for line in (l for b in blocks for l in b.options if l.key != "include"):
+            # ProxyCommand and ProxyJump fight over one place
+            first = got.setdefault("proxyjump" if line.key in RIVAL else line.key, line)
+            if first is line or adds_up(line.key):
+                self.uses.setdefault(id(line), []).append(name)
+            elif id(line) not in self.lost or self.same(*self.lost[id(line)]):
+                self.lost[id(line)] = line, first
+
+    @staticmethod
+    def same(line: Line, other: Line) -> bool:
+        def value(l):  # yes and true are the same
+            return _decode(l, "single") if l.key in FIELD and FIELD[l.key].type == "bool" else split_args(l.value)
+        return line.key == other.key and (line.value == other.value or value(line) == value(other))
+
+    def ignored(self) -> list[tuple[Line, Line]]:
+        """Lines that do nothing for anyone, and what beats them. Not ones that say the same."""
+        return [(line, first) for key, (line, first) in self.lost.items()
+                if key not in self.uses and not self.same(line, first)]
+
+    def active(self, *keys: str) -> list[Line]:
+        return [l for b in self.blocks if b.kind != "match" for l in b.options if l.key in keys and id(l) in self.uses]
+
+    def names_using(self, line: Line) -> list[str]:
+        return self.uses.get(id(line), [])
+
+    def value(self, name: str, key: str) -> str:
+        line = self.gets[name].get(key)
+        return _decode(line, _rules(key)[0]) if line and line.key == key else ""
+
+    def elsewhere(self, key: str, names: list[str]) -> bool:
+        """Whether a Match block or an included file may set it for one of them."""
+        if key in self.anywhere:
+            wild = not all(map(is_concrete, names))  # could be any host in there
+            return wild or any(l.key == key for b in self.matched for l in b.options) or any(
+                l.key == key for n in names for b in self.included.blocks(n) for l in b.options)
+        return False
+
+    def broad(self, line: Line) -> bool:
+        return applies(self.home[id(line)], None)
+
+    def place(self, line: Line, key: str = "") -> Place:
+        block = self.home[id(line)]
+        alias = next((p for p in block.patterns if is_concrete(p)), None)
+        return Place(block.index, key or line.key, self.lines[id(line)], alias, f"{_label(line)} {line.value}")
+
+    def spots(self, lines: list[Line]) -> str:
+        return _some([_spot(self.home[id(l)]) for l in lines])
+
+
+def _setting(line: Line) -> str:
+    text = f"{_label(line)} {line.value}"
+    return text if cells(text) <= 50 else fit(text, 49) + "~"
+
+
+def _shell(path: str) -> str:
+    return re.sub(r"([^\w@%+=:,./~-])", r"\\\1", path)  # shlex would quote the ~ too
+
+
+def _swap(line: Line, value: str) -> Callable[[Document], None]:
+    def change(doc):
+        doc.lines[doc.lineno(line) - 1] = line.with_value(value)
+    return change
+
+
+def _all(changes: list[Callable[[Document], None]]) -> Callable[[Document], None]:
+    def change(doc):
+        for c in changes:
+            c(doc)
+    return change
+
+
+def move_defaults(doc: Document, index: int) -> None:
+    """Put a Host * block where defaults belong, after every host. Still ahead of a later Host *, that order counts."""
+    block = doc.blocks()[index]
+    body = doc.lines[block.first:block.end]
+    delete_block(doc, block)
+    at = next((b.first for b in doc.blocks()[index:] if b.patterns == ["*"]), len(doc.lines))
+    if at == len(doc.lines):
+        while at and doc.lines[at - 1].kind == "blank":
+            at -= 1
+        del doc.lines[at:]
+    else:
+        body = body + [parse_line(doc.eol)]
+    if at and not doc.lines[at - 1].eol.endswith("\n"):
+        doc.lines[at - 1] = parse_line(doc.lines[at - 1].raw.rstrip("\r\n") + doc.eol)
+    if at and doc.lines[at - 1].kind != "blank":  # or a comment up there would pass for theirs
+        body = [parse_line(doc.eol)] + body
+    if not body[-1].eol.endswith("\n"):
+        body[-1] = parse_line(body[-1].raw.rstrip("\r\n") + doc.eol)
+    doc.lines[at:at] = body
+
+
+def _find_ignored(s: Survey, outdated: set[str]):
+    groups: dict[int, tuple[Line, list[Line]]] = {}
+    for line, first in s.ignored():
+        block, n = s.home[id(line)], s.lines[id(first)]
+        if line.key in outdated:
+            continue
+        if block is not s.home[id(first)]:
+            groups.setdefault(id(first), (first, []))[1].append(line)
+            continue
+        if line.key != first.key and line.value.lower() == "none":
+            continue  # a way to say no jump on top of the command, and there is none
+        fix, why = None, f"Line {n} in the same block already has {_setting(first)}, and ssh only uses the first."
+        if line.key == first.key and _rules(line.key)[1] == "one_line":
+            why += " Several values have to go on one line."
+            same = [l for l in block.options if l.key == line.key]
+
+            def join(doc, same=same):
+                _swap(same[0], " ".join(l.value for l in same))(doc)
+                for l in same[1:]:
+                    drop_line(doc, l)
+            fix = Fix("puts them on one line", "Now on one line", join)
+        elif line.key == first.key:
+            why += " If this is the right value, press Enter and set it there."
+            fix = Fix("removes the ignored line", "Removed the ignored line", lambda doc, l=line: drop_line(doc, l))
+        else:
+            why += " Jump through and Proxy command can't be used together. Unset one."
+        yield Finding(True, _spot(block), f"{_setting(line)} is ignored", why, [s.place(line)], fix)
+
+    for first, lines in groups.values():
+        block, n = s.home[id(first)], s.lines[id(first)]
+        fix = None
+        if block.patterns == ["*"] and any(not s.broad(l) for l in lines) \
+                and not any(l.key in ("ignoreunknown", "include") for l in block.options):
+            fix = Fix("moves Defaults to the end of the file, so what a host sets itself wins",
+                      "Moved Defaults to the end, so what a host sets itself wins",
+                      lambda doc, i=block.index: move_defaults(doc, i))
+        where = "The top of the file" if block.kind == "preamble" else _spot(block)
+        todo = "" if fix else " Remove the one you don't want."
+        if len(lines) == 1:
+            yield Finding(True, s.spots(lines), f"{_setting(lines[0])} is ignored",
+                          f"{where} already sets {_setting(first)} on line {n}, and ssh uses the first one it "
+                          f"finds.{todo}", [s.place(lines[0])], fix)
+        else:
+            yield Finding(True, _spot(block), f"{_setting(first)} overrides {len(lines)} hosts",
+                          f"ssh uses the first value it finds and this one is above theirs, so what they set is ignored: "
+                          f"{s.spots(lines)}.{todo}", [s.place(l) for l in [first] + lines], fix)
+
+
+def _find_names(s: Survey):
+    twins: dict[str, list[Block]] = {}
+    clash = {frozenset((s.home[id(a)].index, s.home[id(b)].index)) for a, b in s.ignored()}
+    for b in s.blocks:
+        if b.kind != "host" or not b.patterns:
+            continue
+        place, name = [s.place(b.header, "host")._replace(text=b.header.raw.strip())], " ".join(b.patterns)
+        if all(p.startswith("!") for p in b.patterns):
+            yield Finding(True, name, "applies to no host at all",
+                          "Names with ! only take hosts out of what the others on the line cover, and there are no others.",
+                          place, Fix("adds * for every host but these", "Added *",
+                                     _swap(b.header, f"* {b.header.value}")))
+        elif any("," in p for p in b.patterns):
+            names = [n for p in b.patterns for n in p.split(",") if n]
+            yield Finding(True, name, "has a comma in its alias",
+                          "Several aliases are separated by spaces. With a comma ssh takes it as part of the name, so "
+                          "this never applies.", place,
+                          Fix("replaces commas with spaces", "Replaced the commas",
+                              lambda doc, i=b.index, names=names: set_patterns(doc, doc.blocks()[i], names)))
+        elif any("@" in p for p in b.patterns):
+            yield Finding(True, name, "has a user in its alias",
+                          "ssh takes the part before @ as the user and looks for the rest here, so this never applies. "
+                          "Rename it and set User instead.", place)
+        elif len(b.patterns) == 1 and is_concrete(name):
+            twins.setdefault(name, []).append(b)
+    for name, blocks in twins.items():
+        if len(blocks) > 1 and not any(frozenset((a.index, b.index)) in clash for a in blocks for b in blocks):
+            where = ", ".join(str(s.lines[id(b.header)]) for b in blocks)
+            yield Finding(False, name, f"is set up {'twice' if len(blocks) == 2 else f'{len(blocks)} times'}",
+                          f"It has blocks on lines {where}. ssh combines them, but it's easy to change the wrong one. "
+                          "Move everything into one and delete the other.",
+                          [s.place(b.header, "host")._replace(text=b.header.raw.strip()) for b in blocks[::-1]])
+
+
+def _find_addresses(s: Survey):
+    for line in s.active("hostname", "user", "preferredauthentications"):
+        value, block, fix = _decode(line, "single"), s.home[id(line)], None
+        error = check_value(line.key, value)
+        login = split_address(value) if line.key == "hostname" else None
+        if login:
+            user, address, port = login
+            error = "is just the server's name or IP, a user or port has its own setting"
+            new = {k: v for k, v in (("user", user), ("port", port)) if v}
+            if not check_value("hostname", address) and all(get_values(block, k) in ([], [v]) for k, v in new.items()):
+                def split(doc, i=block.index, new={"hostname": address, **new}):
+                    for k, v in new.items():
+                        set_values(doc, doc.blocks()[i], k, [v])
+                fix = Fix("splits it up", "Split into " + ", ".join(
+                    f"{FIELD[k].label} {v}" for k, v in {"hostname": address, **new}.items()), split)
+        if error:
+            yield Finding(True, _spot(block), f"{_setting(line)} can't work", f"{_label(line)} {error}.",
+                          [s.place(line)], fix)
+
+
+def _key_trouble(value: str) -> tuple[bool, str, str, str] | None:
+    """broken, what, why and a better value. Looks at the file's permissions, never inside."""
+    if value.lower() == "none" or "%" in value or "${" in value:
+        return None
+    path = os.path.expanduser(value)
+    if not os.path.isabs(path):
+        there = os.path.exists(os.path.expanduser(f"~/.ssh/{value}"))
+        return (True, f"key {value} has no folder",
+                "ssh looks for it in whatever folder you happen to be in. Give the whole path, like ~/.ssh/id_work.",
+                f"~/.ssh/{value}" if there else "")
+    try:
+        st = os.stat(path)
+    except (OSError, ValueError):
+        if os.path.exists(path) or os.path.exists(path + ".pub"):
+            return None  # with the public half ssh can ask the agent for the other
+        return True, f"key {value} doesn't exist", "ssh skips it. Press Enter to pick another one.", ""
+    if stat.S_ISDIR(st.st_mode):
+        return True, f"key {value} is a folder", "ssh needs the key file itself. Press Enter to pick one.", ""
+    if path.endswith(".pub"):
+        if not os.path.exists(path[:-4]):
+            return None
+        return (False, f"key {value} is the public half",
+                "This only works while your agent holds the key. ssh wants the private one, without .pub.", value[:-4])
+    if st.st_uid == os.getuid() and st.st_mode & 0o077:
+        return (True, f"key {value} is open to others",
+                "Other users on this machine have access to the file, so ssh refuses to use it. "
+                f"Run: chmod 600 {_shell(value)}", "")
+    if not os.access(path, os.R_OK):
+        return True, f"key {value} can't be read", "The file belongs to someone else, so ssh skips it.", ""
+    return None
+
+
+def _find_keys(s: Survey):
+    keys: dict[str, list[Line]] = {}
+    for line in s.active("identityfile"):
+        keys.setdefault(_decode(line, "single"), []).append(line)
+    for value, lines in keys.items():
+        trouble = _key_trouble(value)
+        if not trouble:
+            continue
+        broken, what, why, better = trouble
+        if "doesn't exist" in what and all(map(s.broad, lines)):
+            broken = False  # people list a few and take the file to all their machines
+        yield Finding(broken, s.spots(lines), what, why, [s.place(l) for l in lines], Fix(
+            f"changes it to {better}", f"Changed to {better}", _all([_swap(l, quote_arg(better)) for l in lines]))
+            if better else None)
+
+    folder = os.path.expanduser("~/.ssh/")
+    if any(os.path.exists(folder + k + end) for k in STANDARD_KEYS for end in ("", ".pub")):
+        return
+    for line in s.active("identitiesonly"):
+        names = s.names_using(line)
+        others = ("identityfile", "certificatefile", "pkcs11provider", "securitykeyprovider")
+        if s.broad(line) or _decode(line, "single") != "yes" or any(k in s.gets[n] for k in others for n in names) \
+                or any(s.value(n, "pubkeyauthentication") == "no" for n in names) \
+                or any(s.elsewhere(k, names) for k in others):
+            continue
+        yield Finding(False, s.spots([line]), "only offers chosen keys, but none is chosen",
+                      f"{_label(line)} is on, no key is set and ~/.ssh has none with a standard name, so ssh has nothing "
+                      "to offer. Press Enter to pick a key.", [s.place(line, "identityfile")])
+
+
+def _find_jumps(s: Survey):
+    lines = [l for l in s.active("proxyjump")]
+    missing: dict[str, list[Line]] = {}
+    known: dict[str, bool] = {}
+    for line in lines:
+        for hop in hops(line.value):
+            if hop not in known:
+                known[hop] = bool(set(".:%") & set(hop)) or hop.lower() == "localhost" or any(
+                    b.kind == "host" and b.patterns != ["*"] for r in (s.reach, s.included) for b in r.blocks(hop)
+                ) or any(hop in b.header.value for b in s.matched)
+            if not known[hop]:
+                missing.setdefault(hop, []).append(line)
+    for n, (hop, users) in enumerate(missing.items()):
+        near = difflib.get_close_matches(hop, s.names, 1) if n < 20 else []  # slow, and nobody mistypes that many
+        yield Finding(False, s.spots(users), f"jumps through {hop}, which isn't in your list",
+                      f"ssh will look up {hop} as an address. If it isn't one, press Enter to pick a host."
+                      + (f" Did you mean {near[0]}?" if near else ""), [s.place(l) for l in users])
+
+    def leads_to(name):
+        """The line that sends name on, and where. A hop further down gets the ones before it, not its own."""
+        got = s.gets.get(name) or {}
+        if not got:
+            got = next(({"proxyjump": l} for b in s.reach.blocks(name) for l in b.options if l.key in RIVAL), {})
+        line = got.get("proxyjump")
+        to = hops(line.value) if line and line.key == "proxyjump" else []
+        if to[1:] and line.value.endswith(f",{name}") and (not s.gets.get(name) or s.value(name, "port") in ("", "22")):
+            to = [name]  # last in its own list, ssh won't have that either
+        if not to or "%" in to[0] or s.elsewhere("proxyjump", [name]) or s.elsewhere("proxycommand", [name]):
+            return None
+        return line, to[0]
+
+    done: set[str] = set()
+    for start in s.names + [h for l in lines for h in hops(l.value)[:1]]:
+        path, name = {}, start
+        while name not in path and name not in done:
+            step = leads_to(name)
+            if not step:
+                break
+            path[name] = step
+            name = step[1]
+        done.update(path, [start])
+        if name not in path:
+            continue
+        ring = list(path)[list(path).index(name):]
+        via = list(dict.fromkeys(path[n][0] for n in ring))
+        if len(ring) > 1:
+            yield Finding(True, _some(ring), f"jump in a circle: {' > '.join(ring + ring[:1])}",
+                          "Each one needs another to be reached, so none of them can. One has to connect directly: "
+                          "set its Jump through to none.", [s.place(l) for l in via])
+            continue
+        block = s.home[id(via[0])]
+        own = next((b for b in s.reach.blocks(name) if b.patterns == [name]), None)
+        fix = None
+        if own and own.index < block.index:
+            fix = Fix(f"makes {name} connect directly", f"{name} connects directly now",
+                      lambda doc, i=own.index: set_values(doc, doc.blocks()[i], "proxyjump", ["none"]))
+        why = "ssh gives up on that, and on every host behind it. "
+        if name in block.patterns:
+            why += "Unset Jump through here, or pick another host."
+        elif own and not fix:
+            why += f"{_spot(block)} on line {s.lines[id(via[0])]} sets it for {name} too. Exclude it there with !{name}."
+        else:
+            why += f"{_spot(block)} on line {s.lines[id(via[0])]} sets it for {name} too." + (
+                "" if fix else f" Add a host called {name} above it, with Jump through set to none.")
+        yield Finding(True, name, "jumps through itself", why, [s.place(via[0])], fix)
+
+
+def _find_sharing(s: Survey):
+    sockets: dict[int, tuple[Line, list[str]]] = {}
+    for line in s.active("controlmaster"):
+        if _decode(line, "single").lower() in ("no", "false"):
+            continue
+        names = s.names_using(line)
+        paths = {id(l): l for n in names for l in [s.gets[n].get("controlpath")] if l}
+        for n in names:
+            path = s.gets[n].get("controlpath")
+            if path:
+                sockets.setdefault(id(path), (path, []))[1].append(n)
+        if not paths and not s.elsewhere("controlpath", names):
+            yield Finding(True, s.spots([line]), f"{_label(line)} does nothing",
+                          "Sharing also needs a Shared socket path, and none is set.", [s.place(line, "controlpath")],
+                          Fix(f"sets it to {SOCKET}", f"Shared socket path is now {SOCKET}",
+                              lambda doc, i=s.home[id(line)].index:
+                              set_values(doc, doc.blocks()[i], "controlpath", [SOCKET])))
+    for line, names in sockets.values():
+        value = _decode(line, "single")
+        folder = os.path.dirname(value)
+        if value.lower() == "none" or "${" in value:
+            continue
+        if folder[:1] in ("/", "~") and "%" not in folder and not os.path.isdir(os.path.expanduser(folder)):
+            yield Finding(True, s.spots([line]), f"folder {folder} doesn't exist",
+                          "Shared connections put their socket there. Without the folder ssh quits right after logging "
+                          f"in. Run: mkdir -m 700 {_shell(folder)}", [s.place(line)])
+        hosts = {s.value(n, "hostname") or n for n in names}
+        if not re.search("%[Chnk]", value.replace("%%", "")) and (len(hosts) > 1 or not all(map(is_concrete, names))):
+            yield Finding(True, s.spots([line]), "different hosts share one socket",
+                          f"{_label(line)} {value} is the same for each, so while you're connected to one, connecting to "
+                          "another gets you the first one again. %C makes it different for each.", [s.place(line)],
+                          Fix(f"changes it to {SOCKET}", f"Changed to {SOCKET}", _swap(line, SOCKET)))
+    for line in s.active("serveralivecountmax"):
+        names = s.names_using(line)
+        if all(s.value(n, "serveraliveinterval") in ("", "0", "none") for n in names) \
+                and not s.elsewhere("serveraliveinterval", names):
+            yield Finding(True, s.spots([line]), f"{_setting(line)} does nothing",
+                          "It counts missed keepalive checks, and those are off. Set Keepalive interval too, 30 for "
+                          "example.", [s.place(line, "serveraliveinterval")])
+
+
+def _find_risks(s: Survey):
+    loose = []
+    for line in s.active("stricthostkeychecking"):
+        names = s.names_using(line)
+        if _decode(line, "single").lower() in ("no", "off", "false") and (s.broad(line) or not all(
+                s.value(n, "userknownhostsfile") == "/dev/null" or
+                re.fullmatch(r"localhost|::1|127\.[\d.]+", s.value(n, "hostname") or n) for n in names)):
+            loose.append(line)
+    if loose:
+        yield Finding(False, s.spots(loose), "connects even if the server's identity changed",
+                      f"{_label(loose[0])} is {_decode(loose[0], 'single')}, so you won't notice someone posing as the "
+                      "server. accept-new doesn't ask about new servers either, but refuses a changed one.",
+                      [s.place(l) for l in loose],
+                      Fix("changes it to accept-new", "Changed to accept-new",
+                          _all([_swap(l, "accept-new") for l in loose])))
+    for line in s.active("forwardagent"):
+        if s.broad(line) and _decode(line, "single").lower() not in ("no", "false"):
+            yield Finding(False, s.spots([line]), "lends your keys to every host",
+                          f"{_label(line)} is on for all of them. Whoever has root on any one can log in elsewhere as "
+                          "you while you're connected. Unset it here and turn it on just for hosts that need it.",
+                          [s.place(line)])
+
+
+def _find_copies(s: Survey):
+    alike: dict[tuple, list[Block]] = {}
+    for b in s.blocks:
+        address = get_values(b, "hostname") if b.kind == "host" and all(map(is_concrete, b.patterns)) else []
+        if address and "%" not in address[0]:
+            mine = tuple(sorted((l.key, l.value) for l in b.options))
+            rest = tuple(o.index for o in s.reach.blocks(b.patterns[0]) if o is not b)
+            alike.setdefault((mine, rest), []).append(b)
+    for blocks in alike.values():
+        if len(blocks) > 1:
+            lines = [next(l for l in b.options if l.key == "hostname") for b in blocks]
+            yield Finding(False, s.spots(lines), "have exactly the same settings",
+                          "Did you copy one and forget to change it? If they're meant to be the same server, one host "
+                          "can have several aliases.", [s.place(l) for l in lines[::-1]])
+
+
+def _find_outdated(s: Survey, outdated: set[str]):
+    old: dict[str, list[Line]] = {}
+    for b in s.blocks:
+        for l in b.options if b.kind != "match" else []:
+            if l.key in outdated:
+                old.setdefault(l.key, []).append(l)
+    for lines in old.values():
+        name = _label(lines[0])
+        yield Finding(False, s.spots(lines), f"{name} is no longer supported",
+                      "ssh ignores it, and complains about it whenever it reads the config.", [s.place(l) for l in lines],
+                      Fix("removes it", f"Removed {name}",
+                          _all([lambda doc, l=l: drop_line(doc, l) for l in lines])))
+
+
+def find_mistakes(doc: Document, sources: list[Source], outdated: set[str]) -> list[Finding]:
+    s = Survey(doc, sources)
+    found = [*_find_ignored(s, outdated), *_find_names(s), *_find_addresses(s), *_find_keys(s), *_find_jumps(s),
+             *_find_sharing(s), *_find_risks(s), *_find_copies(s), *_find_outdated(s, outdated)]
+    return sorted(found, key=lambda f: (not f.broken, f.places[0].line))
+
+
+def outdated(doc: Document) -> set[str]:
+    """Options this ssh complains about but puts up with."""
+    lines = {l.key: l for l in doc.lines if l.kind == "option" and l.key not in FIELD and l.key != "include"
+             and re.fullmatch("[a-z0-9]+", l.key) and "\0" not in l.value}
+    # a first one wins, and these keep it from stopping at options of others or asking DNS
+    args = ["IgnoreUnknown=*", "CanonicalizeHostname=no"] + [f"{l.key}={l.value}" for l in lines.values()]
+    if not lines:
+        return set()
+    try:
+        run = _ssh_g(["-F", "/dev/null"] + [a for arg in args for a in ("-o", arg)] + ["--", "sshcfg-check"])
+    except (OSError, NotChecked):
+        return set()
+    return {n.lower() for n in re.findall(r'(?:Unsupported|Deprecated) option "?(\w+)', run.stderr)}
+
+
 # --- saving ---
 
 class ChangedOnDisk(Exception):
@@ -2961,6 +3514,7 @@ KEYS = [
     Bind("list", "Undo and save", "U, Ctrl-Z", "Undo the last change", "undo", "changed"),
     Bind("list", "Undo and save", "Ctrl-R", "Redo what you undid"),
     Bind("list", "Undo and save", "H", "Changes since the last save, go back to any of them"),
+    Bind("list", "Problems", "P", "What doesn't work or may not be what you meant"),
     Bind("list", "Undo and save", "B", "Backups, bring back all or one host"),
     Bind("list", "Undo and save", "S", "Show what changed, then save", "save", "changed"),
     Bind("list", "Undo and save", "Q", "Leave sshcfg, asks about unsaved changes", "quit"),
@@ -3052,6 +3606,10 @@ class App:
         self.problems: list[Problem] = []  # ones the user chose to keep
         self.hidden = unsupported(FIELDS)
         self.marks = set()
+        self.asked: set[str] = set()  # options without a row that ssh has seen, and the ones it complained about
+        self.old: set[str] = set()
+        self.rejects = 0  # how many of mistakes() are ssh's
+        self.counted: tuple[list[Row] | None, int, int] = None, 0, 0  # rows they're for, broken, worth a look
         self.refresh_rows()
         curses.raw()  # ctrl-c arrives as a key, and ssh still gets the real thing
         self.cursor(0)
@@ -5949,6 +6507,116 @@ class App:
         if not keys:
             add(head, "Key files", "none, no standard key exists" if standard else "none", "IdentityFile", help)
 
+    # problems
+
+    def mistakes(self) -> list[Finding]:
+        """What P lists. Runs ssh only when the file has an option we haven't asked about."""
+        keys = {l.key for l in self.doc.lines if l.kind == "option" and l.key not in FIELD}
+        if not keys <= self.asked:
+            self.asked, self.old = keys, outdated(self.doc)
+        found = []
+        for p in self.problems:
+            text, row = self.blame(p)
+            line = self.doc.lines[p.line - 1] if p.line and p.line <= len(self.doc.lines) else None
+            block = next((b for b in self.doc.blocks() if line is b.header or line in b.options), None) if line else None
+            places = [Place(block.index, "host" if line is block.header else line.key, p.line, p.alias or next(
+                (n for n in block.patterns if is_concrete(n)), None), line.raw.strip())] if block else []
+            if row and not row.source and not places:
+                places = [Place(row.block.index, "host", self.doc.lineno(row.block.header), row.alias, row.label)]
+            found.append(Finding(True, _spot(block) if block else row.label if row else "the config",
+                                 _setting(line) if block and line.keyword else p.text,
+                                 f"ssh rejects {text}. You can't save until this is fixed.", places))
+        self.rejects = len(found)
+        found += find_mistakes(self.doc, self.sources, self.old)
+        self.counted = self.rows, sum(f.broken for f in found), sum(not f.broken for f in found)
+        return found
+
+    def problem_count(self) -> str:
+        """For the host list. Only counts again after an edit."""
+        if self.counted[0] is not self.rows:
+            self.mistakes()
+        _, broken, look = self.counted
+        parts = [f"{broken} problem{'s' * (broken > 1)}"] * bool(broken) + \
+            [f"{look} thing{'s' * (look > 1)} worth a look"] * bool(look)
+        return f"{', '.join(parts)}. Press P" if parts else ""
+
+    def show_problems(self) -> None:
+        at, was, floor = 0, None, len(self.undos)
+        with self.layer():
+            while True:
+                self.floor = floor  # forms move it
+                found = self.mistakes()
+                at = next((i for i, f in enumerate(found) if (f.where, f.what) == was), at)
+                wide = min(20, max((cells(clean(f.where)) for f in found), default=0))
+                heads = ["ssh rejects this" if i < self.rejects else "Doesn't work" if f.broken else "Worth a look"
+                         for i, f in enumerate(found)]
+                items = [Item([(pad(f.where, wide) + "  ", 0), (f.what, 0)], head,
+                              f"{f.where}, line {f.places[0].line}" if f.places else f.where,
+                              f.why + (f" F {f.fix.todo}." if f.fix else ""))
+                         for f, head in zip(found, heads)]
+                screen = max(20, self.scr.getmaxyx()[1] - 3)
+                rows = max((len(wrap(i.help, screen)) for i in items[:50]), default=0)  # enough to keep it from jumping
+
+                def paint(item):
+                    fix = "F fix it  " if item and found[next(i for i, x in enumerate(items) if x is item)].fix else ""
+                    y, height = self.frame(f"{tilde(self.store.target)} > Problems",
+                                           ("Enter go to it  " if item else "") + fix + "U undo  S save  Esc back",
+                                           "Settings that don't work, or may not do what you think." if item else "",
+                                           item.caption if item else "", item.help if item else "", rows)
+                    if not item:
+                        self.put(y + 1, "No problems found.", 0, 3)
+                    return y, 1, height, self.scr.getmaxyx()[1] - 2
+
+                at, key = self.menu(items, paint, at)
+                f = found[at] if found else None
+                was = (f.where, f.what) if f else None
+                if key == ESC:
+                    return
+                if key in ("s", "S"):
+                    self.save()
+                elif key in UNDO:
+                    self.undo(floor)
+                    was = None
+                elif key in ("f", "F") and f:
+                    if not f.fix:
+                        self.message("This one needs you to decide. Enter goes to it.")
+                        continue
+                    before, to = len(self.undos), f.places[0]
+                    alias = to.alias if to.key != "host" else None  # that name is what's wrong, ssh can't check it
+                    if self.apply(lambda: f.fix.change(self.doc), alias, f"the fix for {f.where}") \
+                            and len(self.undos) > before and not self.note:
+                        self.message(f"{f.fix.done}. U undoes it.", good=True)
+                elif f and (key in ENTER or key == " "):
+                    self.open_place(f)
+
+    def open_place(self, f: Finding) -> None:
+        if not f.places:
+            self.message(f.why)
+            return
+        n = 0
+        if len(f.places) > 1:
+            blocks = self.doc.blocks()
+            n = self.choose("Which one?", [f"{_spot(blocks[p.index])}  {p.text}, line {p.line}" for p in f.places])
+            if n is None:
+                return
+        p, block = f.places[n], self.block(self.doc, f.places[n].index)
+        index: int | None = p.index
+        defaults = self.block(self.doc, None)
+        if block.kind == "preamble" or block.index == defaults.index:
+            index = None
+        field = FIELD.get(p.key) if p.key not in self.hidden else None
+        label = "Alias" if p.key == "host" else field.label if field else \
+            next((l.keyword for l in block.options if l.key == p.key), "")
+        head = "" if p.key == "host" else field.group if field else "Other options"
+        if block.kind == "preamble":
+            head, label = "Top of file, beats every host", FIELD[p.key].label if p.key in FIELD else label
+        # the form opens at the last setting changed, so borrow that
+        old, self.changed = self.changed, (head, pad(label, LABEL - 1) + " ")
+        ours = self.changed
+        self.edit_block(self.doc, index, None if index is None else p.alias, block.kind == "match")
+        if self.changed is ours:
+            self.changed = old
+
     # host list
 
     def finder(self) -> Finder:
@@ -6096,6 +6764,8 @@ class App:
             footer = self.footer("filter") if typing else self.footer("marked" if marked else "list", when=(
                 "filtered" if self.filter else "unfiltered", *["changed"] * bool(changed)))
             empty = "Nothing matches." if self.filter else "No hosts yet. A adds one, I finds some in shell history."
+            # one line for both, the problems matter more
+            above = "" if typing or self.filter else "  ".join(filter(None, (self.problem_count(), order)))
             previews = {}  # same reason, and only for rows they get to
             room = min(PREVIEW, max((len(r.block.options) + bool(r.alias) + min(len(r.note), NOTE_ROWS)
                                      for r in self.rows), default=0))
@@ -6104,7 +6774,7 @@ class App:
                 i = next((i for i, x in enumerate(items) if x is item), None)
                 if item and i not in previews:
                     previews[i] = self.preview(rows[i])
-                y, height = self.frame(tilde(self.store.target), footer, "" if typing or self.filter else order,
+                y, height = self.frame(tilde(self.store.target), footer, above,
                                        captions[i] + self.usage(rows[i]) if item else "",
                                        previews[i] if item else "", room)
                 x = self.put(1, self.count_text(marked, rows), self.accent, 1)
@@ -6146,7 +6816,7 @@ class App:
             elif key == "/":
                 self.filter, typing, was = "", True, row or was
             elif key == "?":
-                self.show_help("list", "filter")
+                self.show_help("list", "filter", "marked")
             elif key == " " and row:
                 if self.toggle_mark(row):
                     self.focus = rows[min(selected + 1, len(rows) - 1)]
@@ -6179,6 +6849,8 @@ class App:
             self.edit_block(self.doc, None, None)
         elif key in ("d", "e") and len(self.marked()) > 1:
             self.edit_marked() if key == "e" else self.delete_marked(row)
+        elif key == "p":
+            self.show_problems()
         elif key == "e" and row:
             self.focus = row = next(iter(self.marked()), row)
             self.edit_block(row.doc, row.block.index, row.alias, bool(row.source) or row.block.kind == "match",

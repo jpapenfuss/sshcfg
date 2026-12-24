@@ -1,0 +1,460 @@
+import os
+import random
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from helpers import doc, load, write
+from test_edit import EditCase
+
+m = load()
+
+
+class Case(unittest.TestCase):
+    """The analysis alone, with a home of its own."""
+
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(subprocess.run, ["rm", "-rf", self.home])
+        os.mkdir(self.home + "/.ssh")
+        patch = mock.patch.dict(os.environ, HOME=self.home)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def key(self, name, mode=0o600):
+        return write(f"{self.home}/.ssh/{name}", "x", mode)
+
+    def find(self, text, *included, outdated=()):
+        self.doc = doc(text)
+        sources = [m.Source(f"/inc{n}", doc(t), True) for n, t in enumerate(included)]
+        return m.find_mistakes(self.doc, sources, set(outdated))
+
+    def one(self, text, *included, **kw):
+        found = self.find(text, *included, **kw)
+        self.assertEqual(len(found), 1, [(f.where, f.what) for f in found])
+        return found[0]
+
+    def none(self, text, *included, **kw):
+        self.assertEqual([(f.where, f.what) for f in self.find(text, *included, **kw)], [])
+
+    def fixed(self, text, *included, **kw):
+        """The file after the only fix, which has to take the problem away."""
+        f = self.one(text, *included, **kw)
+        self.assertTrue(f.fix, f)
+        f.fix.change(self.doc)
+        out = self.doc.to_bytes().decode()
+        self.none(out, *included, **kw)
+        return out
+
+
+class IgnoredTests(Case):
+    def test_earlier_block_wins(self):
+        f = self.one("Host a\n  User x\n\nHost a\n  User y\n")
+        self.assertTrue(f.broken)
+        self.assertEqual((f.where, f.what), ("a", "User y is ignored"))
+        self.assertIn("line 2", f.why)
+        self.assertEqual([(p.index, p.key, p.line) for p in f.places], [(2, "user", 5)])
+
+    def test_same_value_is_harmless(self):
+        self.none("User x\nCompression true\nHost a\n  User x\n  Compression yes\n")
+
+    def test_general_block_after_specific_is_the_normal_way(self):
+        self.none("Host a\n  User x\nHost a b\n  User y\nHost a*\n  User z\nHost *\n  User q\n")
+
+    def test_shared_block_beaten_for_every_name(self):
+        self.assertEqual(self.one("Host a\n  Port 1\nHost b\n  Port 2\nHost a b\n  Port 3\n").what, "Port 3 is ignored")
+
+    def test_general_wildcard_above_narrower_one(self):
+        f = self.one("Host *.example.com\n  User x\nHost *.prod.example.com\n  User y\n")
+        self.assertEqual(f.where, "*.prod.example.com")
+        # these only overlap
+        self.none("Host ?.com\n  User x\nHost *.com\n  User y\nHost a*\n  User z\nHost *.org !b.org\n  User p\n"
+                  "Host *.b.org\n  User q\n")
+
+    def test_exclusions(self):
+        self.none("Host * !b\n  User x\nHost *\n  User y\n")
+        self.none("Host * !b\n  User x\nHost * !c\n  User y\n")
+        self.assertEqual(self.one("Host *\n  User x\nHost * !c\n  User y\n").where, "* !c")
+
+    def test_proxy_command_and_jump_compete(self):
+        self.assertEqual(self.one("Host a\n  ProxyCommand nc %h %p\nHost b\nHost a\n  ProxyJump b\n").what,
+                         "Jump through b is ignored")
+        self.none("Host a\n  ProxyCommand nc %h %p\n  ProxyJump none\n")
+
+    def test_defaults_above_the_hosts(self):
+        hosts = "".join(f"Host h{i}\n  User u{i}\n\n" for i in range(5))
+        text = "Host *\n  User x\n\n" + hosts
+        f = self.one(text)
+        self.assertEqual((f.where, f.what), ("Defaults", "User x overrides 5 hosts"))
+        self.assertEqual(len(f.places), 6)
+        self.assertEqual(self.fixed(text), hosts + "Host *\n  User x\n")
+
+    def test_moving_defaults_keeps_their_comments_and_order(self):
+        out = self.fixed("# mine\nHost *\n  User x\nHost a\n  User y\n# end\n\nHost *\n  Port 5\n# loose")
+        self.assertEqual(out, "Host a\n  User y\n# end\n\n# mine\nHost *\n  User x\n\nHost *\n  Port 5\n# loose")
+
+    def test_no_move_that_could_break_something(self):
+        self.assertIsNone(self.one("Host *\n  IgnoreUnknown Foo\n  User x\nHost a\n  User y\n").fix)
+        self.assertIsNone(self.one("User x\nHost a\n  User y\n").fix)
+
+    def test_repeated_in_one_block(self):
+        self.assertEqual(self.fixed("Host a\n  Port 1\n  Port 2\n"), "Host a\n  Port 1\n")
+        # those take several, just not on several lines
+        self.assertEqual(self.fixed("Host a\n  SetEnv A=1 # c\n  SetEnv B=2 C=3\n"),
+                         "Host a\n  SetEnv A=1 B=2 C=3 # c\n")
+
+    def test_options_that_add_up(self):
+        self.none("SendEnv A\nHost a\n  LocalForward 1 a:1\n  LocalForward 2 a:2\n  SendEnv B\n")
+
+    def test_same_host_twice(self):
+        f = self.one("Host a\n  User x\nHost a\n  Port 5\n")
+        self.assertFalse(f.broken)
+        self.assertIn("twice", f.what)
+
+
+class NameTests(Case):
+    def test_commas(self):
+        self.assertEqual(self.fixed("Host a,b, c\n  User x\n"), "Host a b c\n  User x\n")
+
+    def test_only_exclusions(self):
+        self.assertEqual(self.fixed("Host !a # c\n  User x\n"), "Host * !a # c\n  User x\n")
+        self.none("Host * !a\n  User x\n")
+
+    def test_login_as_alias(self):
+        self.assertTrue(self.one("Host git@github.com\n  Port 5\n").broken)
+
+
+class AddressTests(Case):
+    def test_split(self):
+        self.assertEqual(self.fixed("Host a\n  HostName bob@10.0.0.5:2222\n"),
+                         "Host a\n  HostName 10.0.0.5\n  User bob\n  Port 2222\n")
+        self.assertIsNone(self.one("Host a\n  HostName bob@h.com\n  User x\n").fix)
+        self.assertIsNone(self.one("Host a\n  HostName https://h.com/\n").fix)
+
+    def test_fine_ones(self):
+        self.none("Host a\n  HostName ::1\nHost b\n  HostName fe80::1%en0\nHost c\n  HostName %h.example.com\n")
+
+
+class KeyTests(Case):
+    def test_missing(self):
+        f = self.one("Host a\n  IdentityFile ~/.ssh/no\nHost b\n  IdentityFile ~/.ssh/no\n")
+        self.assertTrue(f.broken)
+        self.assertEqual((f.where, len(f.places)), ("a, b", 2))
+        self.assertIn("doesn't exist", f.what)
+        self.assertFalse(self.one("Host *\n  IdentityFile ~/.ssh/no\n").broken)
+
+    def test_cant_tell_or_fine(self):
+        self.key("ok")
+        self.key("agent.pub", 0o644)  # the agent has the other half
+        self.none("Host a\n  IdentityFile ~/.ssh/ok\n  IdentityFile ~/.ssh/agent\n  IdentityFile ~/.ssh/agent.pub\n"
+                  "  IdentityFile none\n  IdentityFile %d/x\n  IdentityFile ${NOPE}/x\n")
+
+    def test_others_can_read_it(self):
+        path = self.key("open", 0o640)
+        with mock.patch("builtins.open", side_effect=AssertionError("read a key")):
+            f = self.one("Host a\n  IdentityFile ~/.ssh/open\n")
+        self.assertTrue(f.broken)
+        self.assertIn("chmod 600 ~/.ssh/open", f.why)
+        self.key("my key", 0o644)
+        self.assertIn("chmod 600 ~/.ssh/my\\ key", self.one('Host a\n  IdentityFile "~/.ssh/my key"\n').why)
+        os.chmod(path, 0o400)
+        self.none("Host a\n  IdentityFile ~/.ssh/open\n")
+
+    def test_public_half(self):
+        self.key("id")
+        self.key("id.pub", 0o644)
+        self.assertEqual(self.fixed("Host a\n  IdentityFile ~/.ssh/id.pub\n"), "Host a\n  IdentityFile ~/.ssh/id\n")
+
+    def test_no_folder(self):
+        self.key("id w")
+        self.assertEqual(self.fixed('Host a\n  IdentityFile "id w"\n'), 'Host a\n  IdentityFile "~/.ssh/id w"\n')
+
+    def test_folder(self):
+        self.assertIn("folder", self.one("Host a\n  IdentityFile ~/.ssh\n").what)
+
+    def test_only_these_but_none(self):
+        text = "Host a\n  IdentitiesOnly yes\n"
+        self.assertEqual(self.one(text).places[0].key, "identityfile")
+        self.none(text, "Host a\n  IdentityFile %d/x\n")
+        self.none(text + "Host *\n  IdentityFile %d/x\n")
+        self.none("Host a\nHost *\n  IdentitiesOnly yes\n")
+        self.key("id_ed25519")
+        self.none(text)
+
+
+class JumpTests(Case):
+    def test_unknown(self):
+        f = self.one("Host a\n  ProxyJump bastoin\nHost bastion\n  Port 5\n")
+        self.assertFalse(f.broken)
+        self.assertIn("bastion?", f.why)
+        self.none("Host a\n  ProxyJump b.com,10.0.0.1,u@c:22,d-1\nHost *-1\n  Port 5\n", "Host c\n")
+
+    def test_through_itself(self):
+        f = self.one("Host a\n  ProxyJump a\n")
+        self.assertTrue(f.broken)
+        self.assertIsNone(f.fix)
+        self.assertEqual(self.fixed("Host b\n  User x\nHost a\n  Port 5\nHost *\n  ProxyJump b\n"),
+                         "Host b\n  User x\n  ProxyJump none\nHost a\n  Port 5\nHost *\n  ProxyJump b\n")
+
+    def test_circle(self):
+        f = self.one("Host a\n  ProxyJump b\nHost b\n  ProxyJump u@c\nHost c\n  ProxyJump a\nHost d\n  ProxyJump a\n")
+        self.assertIn("a > b > c > a", f.what)
+        self.assertEqual(len(f.places), 3)
+
+    def test_address_outside_the_list(self):
+        self.assertTrue(self.one("Host *\n  ProxyJump b.com\n").broken)
+
+    def test_only_the_first_hop_uses_its_own_jump(self):
+        self.none("Host a\n  ProxyJump c,b\nHost b\n  ProxyJump a\nHost c\n  Port 5\n")
+
+    def test_last_in_its_own_list(self):
+        self.assertEqual(self.one("Host a a1\nHost b\n  Port 5\nHost a*\n  ProxyJump b,a\n").what, "jumps through itself")
+
+    def test_included_file_may_break_the_circle(self):
+        self.none("Host a\n  ProxyJump b\nHost b\n  ProxyJump a\n", "Host b\n  ProxyJump none\n")
+
+
+class SharingTests(Case):
+    def test_no_socket_path(self):
+        out = self.fixed("Host a\n  ControlMaster auto\n")
+        self.assertEqual(out, "Host a\n  ControlMaster auto\n  ControlPath ~/.ssh/cm-%C\n")
+        self.none("Host a\n  ControlPath ~/.ssh/%C\nHost *\n  ControlMaster auto\n")
+        self.none("Host a\n  ControlMaster auto\n", "ControlPath ~/.ssh/%C\n")
+        self.none("Host a\n  ControlMaster no\n")
+        self.none("Host *\n  ControlMaster auto\n", "Host b\n  ControlPath ~/.ssh/%C\n")
+
+    def test_folder_is_missing(self):
+        text = "Host *\n  ControlMaster auto\n  ControlPath ~/.ssh/cm/%C\n"
+        self.assertIn("mkdir -m 700 ~/.ssh/cm", self.one(text).why)
+        os.mkdir(self.home + "/.ssh/cm")
+        self.none(text)
+
+    def test_one_socket_for_all(self):
+        self.assertIn("ControlPath ~/.ssh/cm-%C\n", self.fixed("Host *\n  ControlMaster auto\n  ControlPath ~/.ssh/s\n"))
+        self.none("Host a\n  ControlMaster auto\n  ControlPath ~/.ssh/s\n")
+
+    def test_keepalive_misses_alone(self):
+        self.assertTrue(self.one("Host a\n  ServerAliveCountMax 3\n").broken)
+        self.assertTrue(self.one("Host a\n  ServerAliveCountMax 3\n  ServerAliveInterval 0\n").broken)
+        self.none("Host a\n  ServerAliveInterval 30\nHost *\n  ServerAliveCountMax 3\n")
+
+
+class LookTests(Case):
+    def test_changed_host_keys(self):
+        self.assertEqual(self.fixed("Host a\n  StrictHostKeyChecking no\nHost *\n  StrictHostKeyChecking off\n"),
+                         "Host a\n  StrictHostKeyChecking accept-new\nHost *\n  StrictHostKeyChecking accept-new\n")
+        # the usual pair for throwaway machines, and this one
+        self.none("Host a\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n"
+                  "Host b\n  HostName 127.0.0.1\n  StrictHostKeyChecking no\n")
+
+    def test_agent_for_everyone(self):
+        self.assertFalse(self.one("Host *\n  ForwardAgent yes\n").broken)
+        self.none("Host a\n  ForwardAgent yes\nHost *\n  ForwardAgent no\n")
+
+    def test_unedited_copy(self):
+        f = self.one("Host a\n  HostName h\n  User x\nHost b\n  user x\n  hostname h\n")
+        self.assertEqual((f.where, f.places[0].key), ("a, b", "hostname"))
+        self.none("Host a\n  HostName h\nHost b\n  HostName h\n  User x\n")
+        self.none("Host a\n  HostName h\nHost b\n  HostName h\nHost b*\n  User x\n")
+        self.none("Host a\n  HostName %h.com\nHost b\n  HostName %h.com\n")
+        self.none("Host a\n  User x\nHost b\n  User x\n")
+
+    def test_outdated(self):
+        text = "Host a\n  RSAAuthentication yes\n  Port 5\n"
+        self.assertEqual(m.outdated(doc(text)), {"rsaauthentication"})
+        self.assertEqual(m.outdated(doc("Host a\n  Port 5\n  KexAlgorithms +ssh-foo\n")), set())
+        self.assertEqual(self.fixed(text, outdated={"rsaauthentication"}), "Host a\n  Port 5\n")
+
+
+class AgreesWithSsh(Case):
+    NAMES = ["a", "b", "ab", "a.x", "b.x", "a.y.x", "zz"]
+    PATTERNS = ["a", "b", "ab", "a.x", "*", "a*", "*.x", "*.y.x", "?", "!b", "!a.x", "a?"]
+    OPTIONS = ["User u", "User v", "Port 1", "Port 2", "ProxyJump a", "ProxyJump b,a.x", "ProxyJump none",
+               "ProxyJump q@ab", "ProxyCommand x", "ServerAliveCountMax 5", "ServerAliveInterval 7", "Compression yes",
+               "Compression no", "SetEnv A=1", "SetEnv B=1", "ControlMaster auto", "ControlPath ~/%C"]
+
+    def ssh(self, lines, name):
+        path = write(self.home + "/config", "".join(l + "\n" for l in lines))
+        run = subprocess.run(["ssh", "-T", "-G", "-F", path, "--", name], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True)
+        if "jumphost loop" in run.stderr:
+            return {"loop": [""]}
+        self.assertEqual(run.returncode, 0, run.stderr)
+        out = {}
+        for line in run.stdout.splitlines():
+            key, _, value = line.partition(" ")
+            out.setdefault(key, []).append(value)
+        return out
+
+    def compare(self, R):
+        lines = [R.choice(self.OPTIONS) for _ in range(R.choice([0, 0, 1]))]
+        for _ in range(R.randint(1, 5)):
+            lines.append("Host " + " ".join(R.sample(self.PATTERNS, R.choice([1, 1, 1, 2, 3]))))
+            lines += ["  " + R.choice(self.OPTIONS) for _ in range(R.randint(0, 4))]
+        text = "\n".join(lines)
+        d = doc(text + "\n")
+        found = m.find_mistakes(d, [], set())
+        real = {n: self.ssh(lines, n) for n in self.NAMES}
+        look = m.Survey(d, [])
+
+        dead = {look.lines[id(l)]: w for l, w in look.ignored()}
+        for n, line in enumerate(lines, 1):
+            if line.startswith("Host"):
+                continue
+            # what ssh does without the line says whether it did anything
+            without = lines[:n - 1] + lines[n:]
+            if n in dead:
+                for name in self.NAMES:
+                    self.assertEqual(self.ssh(without, name), real[name], f"line {n} isn't ignored\n{text}")
+
+        def leads(name):
+            seen = []
+            while name not in seen:
+                seen.append(name)
+                out = real.get(name) or self.ssh(lines, name)
+                if "loop" in out:
+                    return True
+                jump = m.hops(out.get("proxyjump", ["none"])[0])
+                if not jump:
+                    return False
+                name = jump[0]
+            return True
+        circle = any("jumps through itself" in f.what or "in a circle" in f.what for f in found)
+        names = {p for b in d.blocks() for p in b.patterns if m.is_concrete(p)} & set(self.NAMES)
+        jumps = {h for l in d.lines if l.key == "proxyjump" and id(l) in look.uses for h in m.hops(l.value)[:1]}
+        self.assertEqual(any(map(leads, names | jumps)), circle, text)
+
+        for f in found:
+            for p in f.places:
+                users = [real[n] for n in names if n in look.names_using(d.lines[p.line - 1])]
+                if "Keepalive misses" in f.what and "ignored" not in f.what:
+                    self.assertFalse([u for u in users if u.get("serveraliveinterval", ["0"]) != ["0"]], text)
+                if "Shared socket path" in f.what and "ignored" not in f.what:
+                    self.assertFalse([u for u in users if "controlpath" in u], text)
+
+    def test_random_configs(self):
+        for seed in range(int(os.environ.get("SEEDS", 12))):
+            with self.subTest(seed):
+                self.compare(random.Random(seed))
+
+
+class SpeedTests(Case):
+    def test_a_thousand_hosts(self):
+        text = "Host *\n  User x\n  ControlMaster auto\n\n" + "".join(
+            f"Host h{i} h{i}.*\n  HostName 10.0.{i // 256}.{i % 256}\n  User u{i}\n  IdentityFile ~/.ssh/no{i}\n"
+            f"  ProxyJump j{(i + 1) % 1000}\n\n" for i in range(1000))
+        start = time.process_time()
+        found = self.find(text)
+        self.assertLess(time.process_time() - start, 1.5)
+        self.assertGreater(len(found), 1000)
+
+
+CONFIG = """\
+Host *
+  User top
+
+Host web1
+  HostName 10.0.0.5
+  User deploy
+
+Host web2
+  HostName bob@10.0.0.6
+  ProxyJump nope
+"""
+
+
+class ScreenTests(EditCase):
+    def test_count_open_fix_undo(self):
+        t = self.start(CONFIG)
+        t.wait_for("2 problems, 1 thing worth a look. Press P")
+        t.send("p", "Doesn't work")
+        t.wait_for("Worth a look")
+        self.pick(t, "web2 Address bob@", "f")
+        t.wait_for("U undoes it")
+        self.assertNotIn("Address bob@", t.redraw())
+        t.send("u", "Undid:")
+        t.wait_for("web2 Address bob@")
+        self.pick(t, "web1 User deploy is ignored", "f")
+        t.wait_for("U undoes it")
+        t.send("\x1b", "Q quit")
+        self.save(t)
+        self.assertEqual(self.text(), CONFIG.replace("Host *\n  User top\n\n", "") + "\nHost *\n  User top\n")
+
+    def test_enter_goes_to_the_setting(self):
+        t = self.start(CONFIG)
+        t.send("P", "Doesn't work")
+        self.pick(t, "web2 jumps through nope")
+        t.wait_for("> Jump through nope")
+        t.send("x", "U brings it back")
+        t.send("\x1b", "Enter go to it")
+        self.assertNotIn("nope", t.redraw())
+        t.send("\x1b", "Q quit")
+
+    def test_choose_between_several(self):
+        t = self.start("Port 5\nHost a\n  Port 6\nHost b\n  Port 7\n")
+        t.send("p", "Port 5 overrides 2 hosts")
+        t.send("\r", "Which one?")
+        t.send("jj\r", "> b")
+        self.assertIn("> Port 7", t.redraw())
+        t.send("\x1b", "Enter go to it")
+        t.send("\r", "Which one?")
+        t.send("\r", "> Port 5")
+        self.assertIn("Top of file", t.redraw())
+
+    def test_nothing_wrong(self):
+        t = self.start("Host a\n  Port 5\n")
+        self.assertNotIn("Press P", t.redraw())
+        t.send("p", "No problems found.")
+        t.send("\rf")
+        t.send("\x1b", "Q quit")
+
+    def test_what_ssh_rejects_comes_first(self):
+        t = self.edit("web1", CONFIG)
+        self.pick(t, "Port")
+        self.type(t, "bad")
+        t.wait_for("ssh doesn't accept this")
+        t.send("a")
+        t.send("\x1b", "Q quit")
+        t.send("p", "ssh rejects this")
+        self.assertRegex(t.redraw(), r"> web1 .*Port bad")
+        t.send("\r", "> Port bad")
+
+    def test_name_ssh_would_refuse(self):
+        t = self.start("Host a,b\n  Port 5\n")
+        t.send("p", "has a comma in its alias")
+        t.send("f", "Replaced the commas. U undoes it.")
+        t.send("\x1b", "Q quit")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a b\n  Port 5\n")
+
+    def test_rejected_without_a_line(self):
+        t = self.edit("a", "Host a\n  User x\n")
+        self.pick(t, "Jump through")
+        t.wait_for("Somewhere else...")
+        t.send("\r", "Enter accept")
+        self.type(t, "a")
+        t.wait_for("ssh doesn't accept this")
+        t.send("a", "> Jump through a")
+        t.send("\x1b", "2 problems. Press P")
+        t.send("p", "ssh rejects this")
+        self.pick(t, "a jumphost loop")
+        t.wait_for("> Alias a")
+        t.send("\x1b", "Enter go to it")
+        self.pick(t, "a jumps through itself")
+        t.wait_for("> Jump through a")
+        t.send("x", "U brings it back")
+        t.send("\x1b", "No problems found.")
+
+    def test_small_and_ascii(self):
+        t = self.start(CONFIG.replace("web2", "\u6f22\u5b57" * 9), LC_ALL="C", NO_COLOR="1")
+        t.resize(10, 60)
+        t.send("p", "Doesn't work")
+        for line in t.lines():
+            self.assertLess(len(line), 60)
+        t.send("\x1b", "Q quit")
+
+
+if __name__ == "__main__":
+    unittest.main()
