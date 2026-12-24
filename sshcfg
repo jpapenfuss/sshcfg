@@ -556,3 +556,83 @@ def known_users(doc: Document, sources: list[Source]) -> list[str]:
     except (KeyError, OSError):
         pass
     return list(dict.fromkeys(users))
+
+
+# --- talking to ssh ---
+
+SSH_TIMEOUT = 5  # CanonicalizeHostname can sit in DNS
+
+
+class Problem(NamedTuple):
+    line: int | None  # None when it's not in the file we checked
+    text: str
+
+
+class NotChecked(Exception):
+    pass
+
+
+def ssh_command(alias: str, config: str | None) -> list[str]:
+    return ["ssh"] + (["-F", config] if config else []) + ["--", alias]
+
+
+def _ssh_g(args: list[str]) -> subprocess.CompletedProcess:
+    # -T or it moans about stdin not being a terminal
+    try:
+        return subprocess.run(["ssh", "-T", "-G"] + args, stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, errors="replace", timeout=SSH_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise NotChecked("ssh took too long to check the config") from None
+
+
+def validate(path: str, alias: str | None) -> list[Problem]:
+    try:
+        run = _ssh_g(["-F", path, "--", alias or "sshcfg-check"])
+    except OSError as e:
+        return [Problem(None, "ssh not found" if isinstance(e, FileNotFoundError) else f"can't run ssh: {e.strerror}")]
+    if run.returncode == 0:
+        return []
+    problems = []
+    for text in run.stderr.splitlines():
+        match = re.match(re.escape(path) + r":? line (\d+): (.*)", text)
+        if match:
+            problems.append(Problem(int(match[1]), match[2]))
+        elif text.strip() and ": terminating, " not in text:
+            problems.append(Problem(None, text.strip()))
+    return problems or [Problem(None, f"ssh exited with status {run.returncode}")]
+
+
+def check_config(path: str, doc: Document) -> list[Problem]:
+    # bad % tokens only show up for the host that uses them
+    names = [p for b in doc.blocks() if any("%" in l.value for l in b.options)
+             for p in b.patterns if is_concrete(p)]
+    for alias in [None] + names:
+        problems = validate(path, alias)
+        if problems:
+            return problems
+    return []
+
+
+def unsupported(fields: list[Field]) -> set[str]:
+    out = set()
+    for f in fields:
+        sample = f.choices[0] if f.choices else "yes" if f.type == "bool" else "1"
+        try:
+            run = _ssh_g(["-F", "/dev/null", "-o", f"{f.name}={sample}", "--", "sshcfg-check"])
+        except (OSError, NotChecked):
+            continue
+        if "Bad configuration option" in run.stderr:
+            out.add(f.key)
+    return out
+
+
+def check_value(key: str, value: str) -> str | None:
+    """Things ssh -G lets through that can't work."""
+    if "\n" in value or "\r" in value:
+        return "can't contain a line break"
+    if key.lower() in ("hostname", "user") and value:
+        if value.startswith("-"):
+            return "can't start with -"
+        if re.search(r"\s", value):
+            return "can't contain spaces"
+    return None

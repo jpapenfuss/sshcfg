@@ -1,0 +1,92 @@
+import os
+import stat
+import subprocess
+import tempfile
+import unittest
+from unittest import mock
+
+from helpers import doc, load, write
+
+m = load()
+
+
+class SshTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def write(self, text):
+        return write(os.path.join(self.dir, "c"), text)
+
+    def fake_ssh(self, script):
+        path = write(os.path.join(self.dir, "bin", "ssh"), "#!/bin/sh\n" + script)
+        os.chmod(path, stat.S_IRWXU)
+        return mock.patch.dict(os.environ, PATH=os.path.join(self.dir, "bin") + ":/bin:/usr/bin")
+
+    def test_problems(self):
+        for text, alias, line in (("Host b\n  Prot 1\n", "a", 2), ("Host b\n  Port x\n", "a", 2),
+                                  ("Host a\n  HostName %z\n", "a", None)):
+            p = m.validate(self.write(text), alias)
+            self.assertTrue(p)
+            self.assertEqual(p[0].line, line)
+            self.assertFalse([x for x in p if "terminating" in x.text])
+
+    def test_valid(self):
+        self.assertEqual(m.validate(self.write("Host a\n  User x\n"), "a"), [])
+
+    def test_problem_in_included_file_names_it(self):
+        inc = write(os.path.join(self.dir, "inc"), "Prot 1\n")
+        p = m.validate(self.write(f"Include {inc}\n"), None)
+        self.assertIsNone(p[0].line)
+        self.assertIn(inc, p[0].text)
+
+    def test_silent_failure_is_still_a_failure(self):
+        with self.fake_ssh("exit 3\n"):
+            self.assertIn("3", m.validate("c", None)[0].text)
+
+    def test_timeout_is_not_a_verdict(self):
+        with self.fake_ssh("exec sleep 5\n"), mock.patch.object(m, "SSH_TIMEOUT", 0.2):
+            with self.assertRaises(m.NotChecked):
+                m.validate("c", None)
+
+    def test_no_ssh(self):
+        with mock.patch.dict(os.environ, PATH=self.dir):
+            self.assertIn("ssh not found", m.validate(self.write(""), None)[0].text)
+
+    def test_check_config(self):
+        def check(text):
+            return m.check_config(self.write(text), doc(text))
+        self.assertEqual(check(""), [])
+        self.assertEqual(check("Host a\n  HostName %h.x\nHost b\n"), [])
+        self.assertTrue(check("Host b\nHost a\n  HostName %z\n"))
+        self.assertEqual(check("Host a\n  Prot 1\n")[0].line, 2)
+
+    def test_unsupported(self):
+        fake = m.FIELD["port"]._replace(key="nonsense", name="Nonsense")
+        self.assertEqual(m.unsupported([m.FIELD["port"], m.FIELD["identityfile"], fake]), {"nonsense"})
+
+    def test_check_value(self):
+        for key, value in (("hostname", "a b"), ("hostname", "-x"), ("user", "-x"), ("user", "a b"),
+                           ("remotecommand", "a\nb")):
+            self.assertTrue(m.check_value(key, value), (key, value))
+        for key, value in (("hostname", "10.0.0.1"), ("remotecommand", "ls -l"), ("user", ""), ("connecttimeout", "2m")):
+            self.assertIsNone(m.check_value(key, value))
+
+    def test_command(self):
+        self.assertEqual(m.ssh_command("a", None), ["ssh", "--", "a"])
+        self.assertEqual(m.ssh_command("a", "/c"), ["ssh", "-F", "/c", "--", "a"])
+
+    def test_awkward_key_path_survives(self):
+        d = doc("Host a\n")
+        m.set_values(d, d.blocks()[1], "identityfile", ["/tmp/clé perso"])
+        path = self.write(d.to_bytes())
+        out = subprocess.run(["ssh", "-T", "-G", "-F", path, "--", "a"], capture_output=True).stdout.decode()
+        self.assertIn("\nidentityfile /tmp/clé perso\n", out)
+        with open(path, "rb") as f:
+            again = m.Document.from_bytes(f.read())
+        self.assertEqual(m.get_values(again.blocks()[1], "identityfile"), ["/tmp/clé perso"])
+
+
+if __name__ == "__main__":
+    unittest.main()
