@@ -46,7 +46,7 @@ class ReadTests(unittest.TestCase):
     def test_flags(self):
         for flags, want in (("-A", {"forwardagent": ["yes"]}), ("-a", {"forwardagent": ["no"]}),
                             ("-C4", {"compression": ["yes"], "addressfamily": ["inet"]}),
-                            ("-6", {"addressfamily": ["inet6"]}), ("-N", {"SessionType": ["none"]}),
+                            ("-6", {"addressfamily": ["inet6"]}), ("-N -D 1080", {"SessionType": ["none"], "dynamicforward": ["1080"]}),
                             ("-T", {"requesttty": ["no"]}), ("-t", {"requesttty": ["yes"]}),
                             ("-tt", {"requesttty": ["force"]}), ("-X", {"forwardx11": ["yes"]}),
                             ("-Y", {"forwardx11": ["yes"], "ForwardX11Trusted": ["yes"]}),

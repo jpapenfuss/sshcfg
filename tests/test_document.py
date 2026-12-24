@@ -353,6 +353,10 @@ class Fuzz:
                     assert [r.strip() for r in tail[:len(run)]] == [r.strip() for r in run], "comment stolen"
         else:
             others = [o for n, o in enumerate(owned) if n != block.index]
+            if op == "delete" and block.index < len(now):  # its heading is the next one's now
+                kept = [l.raw.rstrip("\r\n") for l in before[block.first:block.start] if l not in touched]
+                if kept and now[block.index][:len(kept)] == kept:
+                    del now[block.index][:len(kept)]
             assert others == [o for n, o in enumerate(now) if op == "delete" or n != block.index]
 
         if op == "patterns":

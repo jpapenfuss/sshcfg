@@ -230,9 +230,8 @@ FIELDS = [
        "Reach this host by going through another one first, like a bastion. Takes an alias or [user@]host[:port], "
        "commas between several hops. none cancels a jump set elsewhere.", syntax="multi"),
     _f("ProxyCommand", _C, "Proxy command",
-       "Connect through a program instead of directly, for cloud tunnels and SOCKS or HTTP proxies: "
-       "nc -X 5 -x localhost:1080 %h %p. ssh fills in the address and port. Written as typed, don't quote the whole "
-       "thing. Not together with Jump through.", syntax="raw"),
+       "Connect through a program, for cloud tunnels and SOCKS or HTTP proxies: nc -X 5 -x localhost:1080 %h %p. "
+       "ssh fills in address and port. Taken literally, don't quote it. Not together with Jump through.", syntax="raw"),
     _f("AddressFamily", _C, "Address family",
        "Which kind of IP address to use: inet for IPv4 only, inet6 for IPv6 only, any, the default, for either. "
        "Try inet if connecting hangs on broken IPv6.", "enum", choices="any inet inet6"),
@@ -263,9 +262,8 @@ FIELDS = [
        "Get keys from the ssh-agent at this socket, not the one in $SSH_AUTH_SOCK, which is the default. "
        "For password managers and other apps that hold your keys, they tell you the path. none uses no agent."),
     _f("ForwardAgent", _A, "Forward agent",
-       "Let programs on the remote host use your local ssh-agent, to ssh onward with your keys. Anyone with root "
-       "there can use them too while you're connected, so only do this on hosts you trust. Off by default. "
-       "Also takes the path of another agent's socket.", "enum",
+       "Let the remote host use your local ssh-agent, to ssh onward with your keys. Anyone with root there can use "
+       "them too while you're connected, so only for hosts you trust. Off by default. Also takes an agent socket.", "enum",
        choices="yes no", custom=True),
     _f("UseKeychain", _A, "Use macOS keychain",
        "Save key passphrases in the macOS keychain and read them from there, so you aren't asked again. "
@@ -278,8 +276,8 @@ FIELDS = [
        "Which signature types your keys may use. Set +ssh-rsa if a server older than OpenSSH 7.2 turns down your "
        "RSA key: ssh dropped that type as too weak, and + adds it to the defaults. Without + your list replaces them."),
     _f("PasswordAuthentication", _A, "Password login",
-       "Whether ssh may use the plain password method. On by default. Many servers use keyboard-interactive to ask "
-       "for the password instead, which this doesn't stop. To never be asked, set Method order to publickey.",
+       "Whether ssh may use the plain password method. On by default. Many servers ask through keyboard-interactive "
+       "instead. To never be asked, set Method order to publickey.",
        "bool"),
     _f("PreferredAuthentications", _A, "Method order",
        "Which login methods to try, in order, separated by commas: publickey,keyboard-interactive,password. "
@@ -310,20 +308,18 @@ FIELDS = [
        "Open a local SOCKS proxy on this port, like 1080. Programs pointed at it, such as a browser, reach the "
        "network as if they ran on the server.", "list", "multi", "lines"),
     _f("ExitOnForwardFailure", _W, "Require forwards",
-       "Disconnect if a forward can't be set up, usually because the port is taken. Otherwise ssh only warns and "
-       "connects without it. Good for connections you open just for the tunnel. Off by default.", "bool"),
+       "Disconnect if a forward can't be set up, usually because the port is taken. Otherwise ssh only warns. Good "
+       "for connections you open just for the tunnel. Off by default.", "bool"),
     _f("ForwardX11", _W, "Forward X11",
-       "Show windows of graphical programs on the server on your own screen. Needs an X server here, XQuartz on a Mac, "
-       "and a server that allows it. Root there can get at your screen too, so only use it with hosts you trust. "
-       "Off by default.", "bool"),
+       "Show the server's graphical programs on your own screen. Needs an X server here, XQuartz on a Mac. Root "
+       "there can get at your screen too, so only for hosts you trust. Off by default.", "bool"),
 
     _f("RequestTTY", _S, "Allocate a terminal",
        "Whether the remote side gets a terminal. auto, the default, does so for login shells. Use yes or force "
        "when a remote command is interactive, like top or tmux. no never does.", "enum", choices="no yes force auto"),
     _f("RemoteCommand", _S, "Remote command",
-       "Run this on the server instead of a login shell, for example tmux new -A -s main. "
-       "Taken literally, so don't put quotes around it, and write %% for a percent sign. Interactive ones need "
-       "Allocate a terminal too. While it's set, ssh host command, git and rsync fail for this host.",
+       "Run this instead of a login shell, like tmux new -A -s main. Taken literally, don't quote it, %% is a percent "
+       "sign. Interactive ones need Allocate a terminal. While it's set, ssh host command, git and rsync fail.",
        syntax="raw"),
     _f("SendEnv", _S, "Send variables",
        "Pass these local environment variables to the server, wildcards allowed: LANG LC_*. "
@@ -339,9 +335,8 @@ FIELDS = [
        "Where to put the socket that shared connections go through. ~/.ssh/cm-%C is a good value: "
        "%C becomes a unique code for each host, port and user. If unset or none, nothing is shared."),
     _f("ControlPersist", _S, "Keep shared open",
-       "Keep a shared connection open in the background after you log out, so the next one is instant. "
-       "yes keeps it until you stop it, a time like 10m closes it once idle that long. "
-       "no, the default, closes it with the session that opened it.", "enum",
+       "Keep a shared connection open after you log out, so the next one is instant. yes keeps it until you stop it, "
+       "a time like 10m closes it once idle that long. no, the default, closes it with the first session.", "enum",
        choices="yes no", custom=True),
 ]
 FIELD = {f.key: f for f in FIELDS}
@@ -719,13 +714,18 @@ def set_patterns(doc: Document, block: Block, patterns: list[str]) -> None:
 def delete_lines(doc: Document, block: Block) -> list[Line]:
     """What delete_block would remove, one blank separator included."""
     end = block.end
-    if end < len(doc.lines) and doc.lines[end].kind == "blank":
+    # a heading is about the hosts below it too, so it outlives the first one
+    heading = _heading(doc.lines[block.first:block.start])
+    after = [l.kind for l in doc.lines[end:end + 2]]
+    if after[:1] == ["blank"] and not (heading and after[1:] == ["comment"]):  # or it runs into the next comment
         end += 1
-    return doc.lines[block.first:end]
+    return doc.lines[block.first + heading:end]
 
 
 def delete_block(doc: Document, block: Block) -> None:
-    del doc.lines[block.first:block.first + len(delete_lines(doc, block))]
+    gone = delete_lines(doc, block)
+    at = doc.lineno(gone[0]) - 1
+    del doc.lines[at:at + len(gone)]
 
 
 def defaults_block(doc: Document) -> Block:
@@ -811,6 +811,16 @@ def _comment_kind(line: Line) -> str:
     if marks.count("#") > 3 or _BANNER.match(text) or _MARKER.search(text):
         return "other"
     return _switched_off(text) or "note"
+
+
+def _heading(lines: list[Line]) -> int:
+    """How many of these comment lines are a section title, with whatever is above it."""
+    end = 0
+    for i, line in enumerate(lines, 1):
+        marks, text, _ = _split_comment(line)
+        if _comment_kind(line) == "rule" or text and (marks.count("#") > 3 or _BANNER.match(text)):
+            end = i
+    return end
 
 
 def _pick_note(lines: list[Line]) -> list[Line]:
@@ -1440,6 +1450,10 @@ def _read(program: str, text: str) -> Login:
             error = check_value(key, value)
             if error:
                 raise ValueError(f"{FIELD[key].label if key in FIELD else key} {error}")
+    if "SessionType" in options and not {"localforward", "remoteforward", "dynamicforward"} & set(options):
+        # without a tunnel that's a host you can never get a shell on
+        del options["SessionType"]
+        leave_out("-N", "that's only useful together with a tunnel")
     first = [k for k in ("hostname", "user", "port") if k in options]
     return Login(host, {k: options[k] for k in first + [k for k in options if k not in first]}, dropped)
 
@@ -4605,10 +4619,11 @@ class App:
             os.unlink(path)
 
     def apply(self, change, alias: str | None, what: str = "that", gone: Row | None = None,
-              every: bool = False) -> bool:
+              every: bool = False, told: bool = False) -> bool:
         """Run an edit, let ssh judge it, and undo it if the user says so. what names it for undo.
 
         gone is the row it deletes, undo selects it again. every checks all hosts, not just alias.
+        told means they already saw what ssh rejects and went ahead.
         """
         # lines are never changed in place, so this shallow copy is a full snapshot
         before, known, came_from = list(self.doc.lines), self.problems, self.focus
@@ -4635,7 +4650,7 @@ class App:
             # still there as far as we know, but the lines may have moved
             problems = problems or [p._replace(line=None) for p in self.problems]
         new = Counter(p.text for p in problems) - Counter(p.text for p in self.problems)
-        if new:
+        if new and not told:
             lines = [f"line {p.line}: {p.text}" if p.line else p.text for p in problems if p.text in new]
             lines += ["", "You can accept it and fix it later, but not save it like this."]
             if self.confirm("ssh doesn't accept this", lines, {"a": "accept anyway", "r": "revert it"}) == "r":
@@ -5307,7 +5322,7 @@ class App:
             for alias, login in named.items():
                 add_login(self.doc, alias, login.options)
         first = next(iter(named))
-        if not self.apply(change, first, f"adding {len(named)} hosts"):
+        if not self.apply(change, first, f"adding {len(named)} hosts", every=True):
             return False
         self.focus, self.filter = next(r for r in self.rows if r.alias == first and not r.source), ""
         if not self.note:
@@ -5616,7 +5631,7 @@ class App:
 
         def change():
             self.doc.lines[:] = new.lines
-        if not self.apply(change, alias, what, row):
+        if not self.apply(change, alias, what, row, every=True, told=bool(problems)):
             return False
         if not (row and row.source and self.focus):
             self.focus = next((r for r in self.rows if r.label == label and not r.source), None)
@@ -5997,7 +6012,7 @@ class App:
         asked = next((a for a, _ in hit if a not in beaten), hit[0][0])
         self.message("")  # whatever is there after this came from the check
         names = f"{', '.join(most)} and {last}" if most else last
-        if not self.apply(change, asked, f"{names} on {count_hosts(len(hit))}"):
+        if not self.apply(change, asked, f"{names} on {count_hosts(len(hit))}", every=True):
             return False
 
         trouble = self.note
@@ -6320,7 +6335,7 @@ class App:
                     title, sub = self.marked_title(index)
                 if readonly:
                     sub = "Read-only" if ours else \
-                        f"Read-only, from {source}. Settings from other files aren't shown."
+                        f"Read-only, from {source}. V shows what ssh does with it."
                 for group in GROUPS:
                     head = group
                     for f in FIELDS:
@@ -6832,26 +6847,17 @@ class App:
         name = alias or self.name_to_try(block)
         if not name:
             return
-        try:
-            found = self.effective(name)
-        except (NotChecked, ValueError) as e:  # ValueError is a NUL in the alias
-            self.message(f"Can't show what ssh would do: {e}")
+        looked = self.look_up(name, bool(alias))
+        if not looked:
             return
-        except Rejected as e:
-            if "jumphost loop" in e.args[0].text:
-                self.message(f"ssh won't connect to {name}, it's set to jump through itself. Set Jump through to none "
-                             f"on {name} to stop that.", bad=True)
-                return
-            p = find_token(self.doc, e.args[0]._replace(alias=name.rpartition("@")[2]))
-            self.message(f"ssh rejects this config, so there's nothing to show. Fix {self.blame(p)[0]}", bad=True)
-            return
-        items = self.view_items(found, bool(alias))
         note = ""
         if block and block.kind == "host" and not host_matches(block.patterns, name.rpartition("@")[2]):
             note = f"{name} doesn't match {' '.join(block.patterns)}, so nothing from there applies."
         at, find, typing = 0, "", False
         with self.layer():
             while True:
+                items, origins = looked
+                at = min(at, len(items) - 1)
                 wide = max(20, self.scr.getmaxyx()[1] - 3)
                 rows = max(len(wrap(i.help, wide)) for i in items)
 
@@ -6863,7 +6869,7 @@ class App:
 
                 def paint(item):
                     footer = "Enter done  Ctrl-U clear" if typing else \
-                        f"Enter whole value  / find{'  N next' if find else ''}  Tab section  Esc back"
+                        f"Enter whole value  / find{'  N next' if find else ''}  L its line  Tab section  Esc back"
                     unsaved = "With your unsaved changes. Connecting uses the saved file, so save first." \
                         if self.store.modified(self.doc) else ""
                     y, height = self.frame(f"{tilde(self.store.target)} > {name}, what ssh will do", footer,
@@ -6894,10 +6900,47 @@ class App:
                         self.message(f"Nothing matches {find}.")
                     else:
                         at = hits[(hits.index(at) + 1) % len(hits)] if at in hits else hits[0]
+                elif key in ("l", "L"):
+                    before = list(self.doc.lines)
+                    self.show_origin(origins[at], name)
+                    if self.doc.lines != before:
+                        looked = self.look_up(name, bool(alias))
+                        if not looked:
+                            return
                 elif key in ENTER or key == " ":
                     item = items[at]
                     self.confirm(item.text[0][0].strip(), [item.text[1][0].strip() or "Not set.", "", item.help],
                                  {"c": "close"})
+
+    def look_up(self, name: str, listed: bool) -> tuple[list[Item], list[Origin | None]] | None:
+        """What V shows, and the line behind each row. None with the reason on screen if ssh won't say."""
+        try:
+            found = self.effective(name)
+        except (NotChecked, ValueError) as e:  # ValueError is a NUL in the alias
+            self.message(f"Can't show what ssh would do: {e}")
+            return None
+        except Rejected as e:
+            if "jumphost loop" in e.args[0].text:
+                self.message(f"ssh won't connect to {name}, it's set to jump through itself. Set Jump through to none "
+                             f"on {name} to stop that.", bad=True)
+                return None
+            p = find_token(self.doc, e.args[0]._replace(alias=name.rpartition("@")[2]))
+            self.message(f"ssh rejects this config, so there's nothing to show. Fix {self.blame(p)[0]}", bad=True)
+            return None
+        return self.view_items(found, listed)
+    def show_origin(self, origin: Origin | None, name: str) -> None:
+        doc = None
+        if origin:
+            doc = self.doc if origin.path is None else next(
+                (s.doc for s in self.sources if s.path == origin.path), None)
+        # ssh's view read the files again, so find the same line in ours
+        line = doc.lines[origin.lineno - 1] if doc and origin.lineno <= len(doc.lines) else None
+        if not origin:
+            self.message("No line sets this, or sshcfg can't tell which one.")
+        elif not line or line.raw != origin.line.raw or line.kind != "option":
+            self.message(f"That's {self.origin_text(origin)}, which isn't part of this config.")
+        else:
+            self.show_line(doc, line, name.rpartition("@")[2], f"what ssh will do for {name}")
 
     def name_to_try(self, block: Block | None) -> str | None:
         fits = block and block.kind == "host" and host_matches(block.patterns, self.tried.rpartition("@")[2])
@@ -6942,8 +6985,8 @@ class App:
         return f"{file}, line {origin.lineno}" if short else \
             f"{file}, line {origin.lineno}" + ("" if block.kind == "preamble" else f", under Host {' '.join(block.patterns)}")
 
-    def view_items(self, found: Effective, listed: bool) -> list[Item]:
-        items, by_key = [], {}
+    def view_items(self, found: Effective, listed: bool) -> tuple[list[Item], list[Origin | None]]:
+        items, origins, by_key = [], [], {}
         for s in found.settings:
             by_key.setdefault(s.key, []).append(s)
 
@@ -6954,6 +6997,7 @@ class App:
                 tail = (tail or []) + [(f"  from {self.origin_text(origin, True)}", self.dim)]
             items.append(Item([(pad(label, LABEL - 1) + " ", 0), (value, curses.A_BOLD if strong else self.dim)],
                               head, name, help, tail))
+            origins.append(origin)
 
         def one(key):
             return by_key.get(key, [Setting(key, "", None, None)])[0]
@@ -7008,7 +7052,7 @@ class App:
             add("Everything else, same as ssh's defaults" if s.default is None else "Different from ssh's defaults",
                 field.label if field else keyword, self.view_value(s.key, s.value), keyword, help, "", s.origin,
                 s.default is not None)
-        return items
+        return items, origins
 
     @staticmethod
     def view_value(key: str, value: str) -> str:

@@ -300,19 +300,16 @@ class ScreenTests(EditCase):
         t = self.open()
         t.send("\r", "ssh rejects this")
         t.wait_for("prot")
-        t.send("y", "ssh doesn't accept this")
-        t.send("r", "What changed next")
+        t.send("n", "What changed next")
         self.assertNotIn("unsaved", t.redraw())
-        t.send("\ry", "ssh doesn't accept this")
-        t.send("a", "1 error")
+        t.send("\ry", "1 error")  # they've seen what's wrong, so it doesn't ask twice
         self.assertIn("Fix what ssh rejects", t.redraw())
 
     def test_rejected_for_one_host_only(self):
         self.backup("20260301-100000", NOW.replace("10.0.0.5", "%z"))
         t = self.open()
         t.send("\r", "ssh rejects this")
-        t.send("y", "ssh doesn't accept this")
-        t.send("a", "1 error")
+        t.send("y", "1 error")
 
     def test_delete_one(self):
         self.three()
