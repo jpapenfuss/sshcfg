@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import random
 import subprocess
@@ -45,6 +46,55 @@ class LineTests(unittest.TestCase):
         self.assertEqual(d.to_bytes(), b'Host a\n  IdentityFile k\n  IdentityFile "my key2" # x\n')
 
 
+    def test_comment_isnt_glued_to_a_first_value(self):
+        # ssh takes both of these with nothing but a comment
+        d = doc("Host # c\n  UserKnownHostsFile # c\n")
+        m.set_values(d, d.blocks()[1], "userknownhostsfile", ["/k"])
+        m.set_patterns(d, d.blocks()[1], ["a"])
+        self.assertEqual(d.to_bytes(), b"Host a # c\n  UserKnownHostsFile /k # c\n")
+
+    def test_removing_the_last_option_keeps_its_comment_off_the_next_host(self):
+        old = "Host a\n# mine\n  Port 1\n# about b\nHost b\n"
+        for remove in (lambda d, b: m.set_values(d, b, "port", []), lambda d, b: m.drop_line(d, b.options[0])):
+            for text in (old, old.replace("Host a\n", "").replace("  ", "")):
+                d = doc(text)
+                b = next(b for b in d.blocks() if b.options)
+                remove(d, b)
+                self.assertEqual(d.to_bytes().decode(), text.replace("Port 1", "").replace("  ", ""))
+                m.delete_block(d, d.blocks()[-1])
+                self.assertIn(b"# mine\n", d.to_bytes())
+
+    def test_replacing_the_last_option_adds_no_blank_line(self):
+        d = doc("Host a\n# mine\n  IdentityFile /1\nHost b\n")
+        m.set_values(d, d.blocks()[1], "identityfile", ["/2"])
+        self.assertEqual(d.to_bytes(), b"Host a\n# mine\n  IdentityFile /2\nHost b\n")
+
+    def test_odd_names_already_there_dont_block_a_rename(self):
+        d = doc("Host web git@x\n")
+        m.set_patterns(d, d.blocks()[1], ["git@x"])
+        self.assertEqual(d.to_bytes(), b"Host git@x\n")
+
+
+class ProxyTests(unittest.TestCase):
+    """ssh takes ProxyJump or ProxyCommand, whichever it sees first."""
+
+    def test_shadow(self):
+        d = doc("Host a\n  ProxyCommand x\n  ProxyJump j\nHost b\n  ProxyJump j\n  ProxyCommand x\n"
+                "Host c\n  ProxyCommand x\nHost *\n  ProxyJump k\n")
+        _, a, b, c, rest = d.blocks()
+        self.assertIs(m.find_shadow(d, a, "proxyjump", "a"), a.options[0])
+        self.assertIsNone(m.find_shadow(d, a, "proxycommand", "a"))
+        self.assertIsNone(m.find_shadow(d, b, "proxyjump", "b"))
+        self.assertIs(m.find_shadow(d, b, "proxycommand", "b"), b.options[0])
+        self.assertIs(m.find_shadow(d, c, "proxyjump", "c"), c.options[0])  # one added now would go below
+        self.assertIs(m.find_shadow(d, rest, "proxyjump", "c"), c.options[0])
+
+    def test_inherited(self):
+        d = doc("Host a\n  ProxyCommand x\nHost b\n  User x\nHost *\n  ProxyJump k\n")
+        self.assertEqual(m.inherited(d, d.blocks()[1], "proxyjump", "a"), ([], ""))
+        self.assertEqual(m.inherited(d, d.blocks()[2], "proxyjump", "b"), (["k"], "Defaults"))
+
+
 class AddOptionTests(EditCase):
     def add_other(self, t, name, value, expect=""):
         self.pick(t, "Add an option")
@@ -66,13 +116,23 @@ class AddOptionTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host a\n  CertificateFile /1\n  CertificateFile /2\n")
 
-    def test_hidden_option_keeps_one_value(self):
+    def without_keychain(self):
         # an ssh that isn't Apple's
         ssh = os.path.join(self.bin, "ssh.sh")
         with open(ssh) as f:
             script = f.read()
         write(ssh, 'case "$*" in *UseKeychain=*) echo "Bad configuration option: usekeychain" >&2; exit 255;; esac\n'
               + script)
+
+    def test_hidden_option_is_written_as_is(self):
+        self.without_keychain()
+        t = self.edit("a", "IgnoreUnknown UseKeychain\nHost a\n  Port 1\n")
+        self.add_other(t, "UseKeychain", "yes # mac only")
+        self.save(t)
+        self.assertEqual(self.text(), "IgnoreUnknown UseKeychain\nHost a\n  Port 1\n  UseKeychain yes # mac only\n")
+
+    def test_hidden_option_keeps_one_value(self):
+        self.without_keychain()
         t = self.edit("a", "IgnoreUnknown UseKeychain\nHost a\n  UseKeychain yes\n")
         self.add_other(t, "UseKeychain", "no")
         self.save(t)
@@ -91,8 +151,11 @@ VALUES = {
     "SendEnv": ["LANG", "LC_* FOO", "BAR"],
     "SetEnv": ["A=1", "B=x y", "C=#3"],
     "ProxyCommand": ['nc "%h" %p # not a comment', "none", "sh -c 'x = y'"],
+    "ProxyJump": ["j1", "u@j2:22,j3", "none"],
+    "UserKnownHostsFile": ["/h1", "/my hosts"],
 }
-IN_G = {"hostname", "user", "port", "compression", "loglevel", "identityfile", "certificatefile"}
+IN_G = {"hostname", "user", "port", "compression", "loglevel", "identityfile", "certificatefile", "proxyjump",
+        "proxycommand"}
 
 
 class Fuzz:
@@ -108,7 +171,9 @@ class Fuzz:
     def option(self):
         name = self.rng.choice(list(VALUES))
         value = self.rng.choice(VALUES[name])
-        if name in ("IdentityFile", "SetEnv") or (name in ("User", "Port", "HostName") and self.some(0, 0, 1)):
+        if name == "UserKnownHostsFile" and self.some(0, 0, 1):
+            return name + " # none yet"  # ssh takes it
+        if name in ("IdentityFile", "SetEnv", "UserKnownHostsFile") or (name in ("User", "Port", "HostName") and self.some(0, 0, 1)):
             value = f'"{value}"'
         trail = self.some("", "", "", " ", " # note", "\t# caf\udce9 \"")
         return self.some(name, name, name.lower(), name.upper()) + self.some(" ", " ", "=", " = ", "\t") + value + trail
@@ -141,14 +206,17 @@ class Fuzz:
                 lines.append(self.some("Match all", "Match user nobody", "match originalhost=c1", "Match host a,bb # x"))
                 body(3)
                 lines.extend([""] * self.some(0, 1))
-            host = self.some(name, name, f'"{name}"', f"{name} {name}.x", f"{name} *.y !z", f"{name}*", f"{name} n*", f"{name} # x")
+            host = self.some(name, name, f'"{name}"', f"{name} {name}.x", f"{name} *.y !z", f"{name}*", f"{name} n*", f"{name} # x", "# x")
             lines.append(self.some("Host ", "Host ", "host=", "  Host\t") + host)
             body(6)
         if self.some(0, 1):
             lines.extend(["", "Host *"])
             body(4)
         eol = self.some("\n", "\n", "\r\n")
-        text = "\n".join(lines).replace("\n", eol) + self.some(eol, eol, eol + eol, "", "\r")
+        text = "\n".join(lines).replace("\n", eol)
+        if self.some(0, 0, 0, 1):
+            text = "".join(l.rstrip("\r\n") + self.some("\n", "\r\n") for l in text.splitlines(True))
+        text += self.some(eol, eol, eol + eol, "", "\r")
         return text.encode("utf-8", "surrogateescape")
 
     def edit(self, d, block):
@@ -193,12 +261,15 @@ class Fuzz:
         same = [l for l in block.options if l.key == line.key]
         name = next(n for n in VALUES if n.lower() == line.key)
         value = rng.choice(VALUES[name])
-        text = m.quote_arg(value) if name in ("IdentityFile", "SetEnv") else value
+        text = m.quote_arg(value) if name in ("IdentityFile", "SetEnv", "UserKnownHostsFile") else value
         m.replace_value(d, block, name, same.index(line), text)
         after = d.lines[next(i for i, l in enumerate(self.before) if l is line)]
+        if not line.value:
+            assert after.trail == " " + line.trail, (line, after)
+            line = dataclasses.replace(line, trail=after.trail)
         assert (after.indent, after.keyword, after.sep.strip(" \t"), after.value, after.trail, after.eol) == \
             (line.indent, line.keyword, line.sep.strip(" \t"), text, line.trail, line.eol), (line, after)
-        return op, {line}, None, {}
+        return op, {self.before[d.lines.index(after)]}, None, {}
 
     @staticmethod
     def owned(d, skip):
@@ -246,10 +317,6 @@ class Fuzz:
                     assert [r.strip() for r in tail[:len(run)]] == [r.strip() for r in run], "comment stolen"
         else:
             others = [o for n, o in enumerate(owned) if n != block.index]
-            if op in ("set", "drop") and block.index + 1 < len(now):
-                # without the option between them, a comment can end up right above the next header
-                n = len(others[block.index])
-                now[block.index + 1] = now[block.index + 1][-n:]
             assert others == [o for n, o in enumerate(now) if op == "delete" or n != block.index]
 
         if op == "patterns":
@@ -274,6 +341,7 @@ class Fuzz:
             hit = block.kind == "match" or m.host_matches(block.patterns, other)
             if self.op in ("add", "copy") or not hit:
                 assert ask(self.data, other) == ask(self.out, other), f"{other} changed"
+        self.markers(ask)
         if not want or not alias:
             return
         got = ask(self.out, alias)
@@ -286,12 +354,37 @@ class Fuzz:
         beaten = {l.key for b in above if m.applies(b, alias) for l in b.options}
         for key, values in want.items():
             said = [l.split(" ", 1)[1] for l in got if l.startswith(key + " ")]
+            if key in m.RIVAL:
+                said = said or ["none"]  # -G leaves that out
             if key not in IN_G or not values:
                 continue
             if m.adds_up(key):
                 assert set(values) <= set(said), (key, values, said)
-            elif not murky and key not in beaten:
+            elif not murky and key not in beaten and m.RIVAL.get(key) not in beaten | {l.key for l in block.options}:
                 assert said == values[:1], (key, values, said)
+
+
+    def markers(self, ask):
+        """What the form says about where a value comes from, against what ssh does."""
+        d = self.check[0]
+        if any(b.kind == "match" or any(l.key == "include" for l in b.options) for b in d.blocks()):
+            return  # not taken into account
+        for alias in ("a", "bb"):
+            got = ask(self.out, alias)
+            for key in IN_G - {"identityfile", "certificatefile"}:
+                said = [l.split(" ", 1)[1] for l in got if l.startswith(key + " ")] or ["none"]
+                for b in d.blocks():
+                    if not m.applies(b, alias):
+                        continue
+                    own = m.get_values(b, key)
+                    other = m.inherited(d, b, key, alias)[0]
+                    if own:
+                        winner = m.find_shadow(d, b, key, alias)
+                        if winner:
+                            own = [m._decode(winner, m._rules(key)[0]) if winner.key == key else "none"]
+                        assert said == own[:1], (alias, key, own, said)
+                    elif not own and other:
+                        assert said == other[:1], (alias, key, other, said)
 
 
 def fuzz(seeds, ssh_every):

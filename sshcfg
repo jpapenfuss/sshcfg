@@ -57,7 +57,9 @@ class Line:
         return self.keyword.replace('"', "").lower()
 
     def with_value(self, value: str) -> Line:
-        return parse_line(self.indent + self.keyword + (self.sep or " ") + value + self.trail + self.eol)
+        # with no value before it the comment starts right here, don't glue it on
+        gap = " " if self.trail.startswith("#") else ""
+        return parse_line(self.indent + self.keyword + (self.sep or " ") + value + gap + self.trail + self.eol)
 
 
 def _scan(text: str) -> tuple[list[str], int]:
@@ -344,6 +346,22 @@ def _insert(doc: Document, at: int, raw: str) -> None:
     doc.lines.insert(at, parse_line(raw + doc.eol))
 
 
+def _indent(block: Block) -> str:
+    return re.match(r"\s*", block.options[-1].indent)[0] if block.options else "    " if block.header else ""
+
+
+def _next_top(doc: Document, block: Block) -> Line | None:
+    after = doc.blocks()[block.index + 1:]
+    return doc.lines[after[0].first] if after else None
+
+
+def _keep_apart(doc: Document, top: Line | None) -> None:
+    """With the option between them gone, a comment would pass for the next host's and go with it."""
+    i = doc.lineno(top) - 1 if top else 0
+    if i and doc.lines[i - 1].kind == "comment" and not doc.lines[i - 1].indent:
+        doc.lines.insert(i, parse_line(doc.eol))
+
+
 def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None:
     """Replace an option's values. An empty list unsets it."""
     name = FIELD[key.lower()].name if key.lower() in FIELD else key
@@ -354,8 +372,8 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
         return
     lines = [l for l in block.options if l.key == key]
     encode = quote_arg if syntax == "single" else str
-    indent = re.match(r"\s*", block.options[-1].indent)[0] if block.options else "    " if block.header else ""
-    at = block.end
+    indent = _indent(block)
+    at, top = block.end, _next_top(doc, block)
 
     if repeat == "lines":
         todo = list(values)
@@ -371,6 +389,7 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
                 at = i
         for n, value in enumerate(todo):
             _insert(doc, at + n, f"{indent}{name} {encode(value)}")
+        _keep_apart(doc, top)
         return
 
     text = " ".join(map(encode, values))
@@ -381,12 +400,20 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
     else:
         for line in lines:
             del doc.lines[doc.lineno(line) - 1]
+        _keep_apart(doc, top)
 
 
 def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> None:
-    """Rewrite the nth line of an option where it stands, value verbatim. Order can decide which one wins."""
-    line = [l for l in block.options if l.key == key.lower()][n]
-    doc.lines[doc.lineno(line) - 1] = line.with_value(value)
+    """Rewrite the nth line of an option where it stands, value verbatim. Order can decide which one wins.
+
+    One past the last adds a line.
+    """
+    lines = [l for l in block.options if l.key == key.lower()]
+    if n == len(lines):
+        name = FIELD[key.lower()].name if key.lower() in FIELD else key
+        _insert(doc, doc.lineno(lines[-1]) if lines else block.end, f"{_indent(block)}{name} {value}")
+        return
+    doc.lines[doc.lineno(lines[n]) - 1] = lines[n].with_value(value)
 
 
 # --- host blocks ---
@@ -439,6 +466,10 @@ def adds_up(key: str) -> bool:
     return key == "certificatefile" or (key in FIELD and FIELD[key].repeat == "lines")
 
 
+# whichever of these ssh sees first turns the other one off
+RIVAL = {"proxyjump": "proxycommand", "proxycommand": "proxyjump"}
+
+
 def find_shadow(doc: Document, block: Block, key: str, alias: str | None) -> Line | None:
     """Earlier line that beats this block's value for key, if any.
 
@@ -448,12 +479,15 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None) -> Lin
     if adds_up(key):
         return None
     for other in doc.blocks():
-        if other.index == block.index:
-            break
-        if applies(other, alias):
+        ours = other.index == block.index
+        if ours or applies(other, alias):
             for line in other.options:
-                if line.key == key:
+                if line.key == RIVAL.get(key) or (line.key == key and not ours):
                     return line
+                if line.key == key:
+                    break
+        if ours:
+            break
     return None
 
 
@@ -461,7 +495,12 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None) -> tuple
     """What an option gets from the rest of the file, and where. Skips Match, like find_shadow."""
     found, places = [], []
     for other in doc.blocks():
-        values = get_values(other, key) if other.index != block.index and applies(other, alias) else []
+        ours = other.index == block.index
+        if not ours and not applies(other, alias):
+            continue
+        if key in RIVAL and next((l.key for l in other.options if l.key in (key, RIVAL[key])), key) != key:
+            break  # nothing from here on counts
+        values = [] if ours else get_values(other, key)
         if values:
             found += values
             where = "top of file" if other.kind == "preamble" else "Host " + " ".join(other.patterns)
@@ -505,7 +544,9 @@ def copy_host(doc: Document, block: Block, alias: str) -> None:
 
 
 def drop_line(doc: Document, line: Line) -> None:
+    top = _next_top(doc, next(b for b in doc.blocks() if line in b.options))
     del doc.lines[doc.lineno(line) - 1]
+    _keep_apart(doc, top)
 
 
 # the user ends at the last @, and only a URL can have a slash after it
@@ -559,9 +600,9 @@ def set_patterns(doc: Document, block: Block, patterns: list[str]) -> None:
     if patterns == block.patterns:
         return  # keep their spacing and quotes
     for p in patterns:
-        error = alias_error(p) if is_concrete(p) else None
-        if p not in block.patterns:
-            error = error or _taken(doc, p)
+        if p in block.patterns:
+            continue  # may be odd, but it's not what they're changing
+        error = (alias_error(p) if is_concrete(p) else None) or _taken(doc, p)
         if error:
             raise ValueError(error)
     doc.lines[block.start] = block.header.with_value(" ".join(map(quote_arg, patterns)))
@@ -2573,8 +2614,8 @@ class App:
                 if text == "":
                     self.message(f"{name} needs a value, nothing added.")
                 return
-            old = get_values(self.block(self.doc, index), name)
-            if self.set(index, name, old + [text], alias) or not self.note:
+            count = sum(l.key == key for l in self.block(self.doc, index).options)
+            if self.set(index, name, [text], alias, count) or not self.note:
                 return
 
     # host list
