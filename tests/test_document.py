@@ -200,14 +200,18 @@ class Fuzz:
         for name in names[:rng.randrange(1, 5)]:
             lines.extend([""] * self.some(0, 1, 1, 2))
             if self.some(0, 0, 1):
-                lines.append(self.some("# own", "#Port 9", "# loose\n"))
+                lines.append(self.some("# own", "#Port 9", "# loose\n", "# own\n#Port 9\n#\n#two  words ",
+                                       "#### X\n# own", "# old\n#Host old\n#  Port 9\n# own", "#--\n# box\n#--"))
             if self.some(0, 0, 0, 1):
                 lines.append(self.some("Match all", "Match user nobody", "match originalhost=c1", "Match host a,bb # x"))
                 body(3)
                 lines.extend([""] * self.some(0, 1))
             host = self.some(name, name, f'"{name}"', f"{name} {name}.x", f"{name} *.y !z", f"{name}*", f"{name} n*", f"{name} # x", "# x")
             lines.append(self.some("Host ", "Host ", "host=", "  Host\t") + host)
-            body(6)
+            below = self.some(0, 0, 1)
+            if below:
+                lines.append(self.some("#Port 9\n  # below", "# below\n  # it", "  # below\n#Port 9", "  # below"))
+            body(self.some(1, 1, 6) if below else 6)
         if self.some(0, 1):
             lines.extend(["", "Host *"])
             body(4)
@@ -223,7 +227,7 @@ class Fuzz:
         rng = self.rng
         alias = next((p for p in block.patterns if m.is_concrete(p)), None)
         ops = ["add", "set", "set", "delete"] + ["copy", "copy"] * bool(alias)
-        ops += ["patterns"] * (block.kind == "host")
+        ops += ["patterns", "note", "note", "note"] * (block.kind == "host")
         ops += ["replace", "drop"] * bool(block.options)
         op = rng.choice(ops)
         if op == "add":
@@ -231,6 +235,7 @@ class Fuzz:
             return op, set(), "new", {}
         if op == "copy":
             want = {k: m.get_values(block, k) for k in IN_G}
+            self.note = m.get_note(d, block)
             m.copy_host(d, block, "new")
             return op, set(), "new", want
         if op == "delete":
@@ -241,6 +246,24 @@ class Fuzz:
             new = [p for p in block.patterns if self.some(0, 1)] + ["new", "#x", "*.q"]
             m.set_patterns(d, block, new)
             return op, {block.header}, "new", {}
+        if op == "note":
+            self.note = m.get_note(d, block)
+            words = " ".join(self.note).split()
+            at = rng.randrange(len(words) + 1)
+            new = self.some([], ["new"], words[:at], words[at:], words[:at] + ["caf\udce9"] + words[at:],
+                            ["Port", "9"] + ["long"] * 40 + ["Port", "9"], words + ["Port", "9"] * 30)
+            while new != words and new[:1] == ["#"]:  # gets dropped, they typed the mark too
+                new = new[1:]
+            touched = set(m.note_lines(d, block))
+            try:
+                m.set_note(d, block, " ".join(new))
+            except ValueError:
+                assert d.lines == self.before, "refused but changed"
+                return op, set(), None, {}
+            now = " ".join(m.get_note(d, d.blocks()[block.index])).split()
+            # without one, a comment in the next best place gets its turn
+            assert now == new or not new, (now, new)
+            return op, touched, None, {}
         if op == "set":
             name = rng.choice(list(VALUES))
             field = m.FIELD.get(name.lower())
@@ -282,6 +305,7 @@ class Fuzz:
         self.before = before = list(d.lines)
         block = self.rng.choice(d.blocks()[1:])
         owned = self.owned(d, set())
+        notes = [m.get_note(d, b) for b in d.blocks()]
         after_block = [l.raw for l in before[block.end:]]
         self.op, touched, alias, want = op, touched, alias, want = self.edit(d, block)
         self.out = out = d.to_bytes()
@@ -301,6 +325,19 @@ class Fuzz:
             assert not before[-1].raw.endswith("\n") and kept == old[:-1], "other lines changed"
             assert any(l.raw.rstrip("\r\n") == old[-1].rstrip("\r") and l.raw.endswith("\n") for l in d.lines), "last line lost"
 
+        # everyone else keeps their note
+        for n, b in enumerate(d.blocks()):
+            if op == "delete" and n >= block.index:
+                n += 1
+            elif op in ("add", "copy"):
+                i = next(x.index for x in d.blocks() if "new" in x.patterns)
+                if n == i:
+                    assert m.get_note(d, b) == (self.note if op == "copy" else []), "copy's note"
+                    continue
+                n -= n > i
+            if n != block.index or op in ("add", "copy"):
+                assert m.get_note(d, b) == notes[n], ("note moved", b.patterns)
+
         # comments still belong to the same blocks
         now = self.owned(d, set())
         if op in ("add", "copy"):
@@ -308,7 +345,7 @@ class Fuzz:
             copy = now.pop(i)
             assert now == owned, "comments changed owner"
             if op == "copy":
-                assert copy[1:] == [l.raw.rstrip("\r\n") for l in before[block.start + 1:block.end]]
+                assert copy[-(block.end - block.start):][1:] == [l.raw.rstrip("\r\n") for l in before[block.start + 1:block.end]]
                 tail = [l.raw for l in d.lines[d.blocks()[block.index].end:]] if i > block.index else after_block
                 run = after_block[:next((n for n, r in enumerate(after_block) if r[0] != "#"), 99)]
                 nxt = d.blocks()[i + 1:]

@@ -97,6 +97,7 @@ class FieldTests(EditCase):
     def test_help_follows_the_selection(self):
         t = self.edit("bastion")
         hidden = m.unsupported(m.FIELDS)
+        t.send("j", "> Note")
         for f in m.FIELDS:
             if f.key in hidden:
                 continue
@@ -131,6 +132,8 @@ class FieldTests(EditCase):
 
     def test_everything_is_on_one_form(self):
         t = self.edit("web1")
+        t.resize(25, 80)
+        t.wait_for("Private keys")
         screen = t.redraw()
         for text in ("Connection", "Address 10.0.0.5", "Authentication", "Private keys id_work"):
             self.assertIn(text, screen)
@@ -147,7 +150,7 @@ class FieldTests(EditCase):
         t = self.edit("web1")
         self.pick(t, "Address")
         t.wait_for("Esc cancel")
-        self.assertIn("Private keys", t.redraw())
+        self.assertIn("Keepalive misses", t.redraw())
         t.resize(30, 100)
         t.wait_for("Esc cancel")
         self.assertIn("Private keys", t.redraw())
@@ -317,6 +320,7 @@ class KeyTests(EditCase):
 
     def test_missing_key_is_flagged(self):
         t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/nope\n")
+        self.pick(t, "Private keys", "")
         t.wait_for("nope not found")
 
 

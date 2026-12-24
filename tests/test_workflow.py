@@ -483,9 +483,12 @@ class ReviewTests(EditCase):
 
     def test_keys_that_add_up_are_all_listed(self):
         t = self.edit("a", "IdentityFile /k1\nHost b\n  IdentityFile /k3\nHost a\nHost *\n  IdentityFile /k2\n")
+        self.pick(t, "Private keys", "")
         self.assertIn("k1, k2, from top of file and Defaults", t.redraw())
         t.send("\x1b", "Q quit")
         self.pick(t, "b", "e")
+        t.wait_for("> Alias")
+        self.pick(t, "Private keys", "")
         t.wait_for("+2 from top of file and Defaults")
 
     def test_defaults_sees_an_earlier_host_star(self):

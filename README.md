@@ -17,7 +17,8 @@ That file is where ssh keeps names for your servers. Once it has a host called `
  Shared settings
    Defaults (Host *)
 
- ── web1, line 2 ──────────────────────────────────────────────────────────────
+ ── web1, line 3 ──────────────────────────────────────────────────────────────
+ # billing server, ask Sam before rebooting
  HostName 10.0.0.5
  User deploy
  IdentityFile ~/.ssh/id_work
@@ -164,6 +165,20 @@ Or to `~/.zshrc`, after `compinit`:
 _sshcfg() { compadd -- ${(f)"$(sshcfg --list 2>/dev/null)"} }
 compdef _sshcfg sshcfg
 ```
+
+## Notes
+
+A comment above a host is its note:
+
+```
+# billing server, ask Sam before rebooting
+Host web1
+  HostName 10.0.0.5
+```
+
+It shows under the host list, and `Note` in the form changes it. Long ones wrap to several comment lines and only the lines whose words you change are touched. A comment behind the alias, or right below the `Host` line, counts too if there's none above. With a blank line in between it isn't the host's.
+
+Switched-off settings like `#Port 2222`, headings like `#### PROD ####` and editor lines like `# vim:` aren't notes. They're left alone, and the form says when a host has some. If it's unclear, sshcfg assumes it's a setting. Copying a host copies its note, not those.
 
 ## What it does to your file
 

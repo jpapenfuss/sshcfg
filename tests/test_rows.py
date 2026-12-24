@@ -110,6 +110,7 @@ class StatusTests(RowCase):
     def test_which_key_is_missing(self):
         keys = "  IdentityFile ~/.ssh/one\n  IdentityFile ~/.ssh/two\n"
         t = self.form("Host web1\n" + keys, 80)
+        self.pick(t, "Private keys", "")
         self.assertEqual(self.value(t, "Private keys"), "one, two  not found: one, two")
 
     def test_help_says_what_wins_for_other_options(self):

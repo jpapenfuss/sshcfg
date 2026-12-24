@@ -120,8 +120,8 @@ Edit form. One scrolling form, not nested menus. Pickers and text fields pop up 
 - HostName, User and Key columns show what the host's own block says, not values inherited from `Host *`.
 - `Enter` connects only on the host list. Inside forms it opens or edits the selected field, as in menuconfig.
 - Booleans are tri-state: `[*]` yes, `[ ]` no, `[-]` unset. Unset removes the line, which differs from writing `no`.
-- Letters work in either case. Arrows and `j`/`k` move. `/` filters on alias, hostname, user and key. Every word has to match.
-- **[call]** A filter ranks: exact alias, start of the alias, start of a word in it, anywhere in it, other columns. The first word typed decides, ties keep the list's order. Without a filter nothing gets reordered. The ranked list is flat, since an exact match in an included file has to beat a loose one in this file, and the caption says which file it's from. Shared settings stay last, `Enter` can't do anything with them.
+- Letters work in either case. Arrows and `j`/`k` move. `/` filters on alias, hostname, user, key and note. Every word has to match.
+- **[call]** A filter ranks: exact alias, start of the alias, start of a word in it, anywhere in it, other columns, the note. The first word typed decides, ties keep the list's order. Without a filter nothing gets reordered. The ranked list is flat, since an exact match in an included file has to beat a loose one in this file, and the caption says which file it's from. Shared settings stay last, `Enter` can't do anything with them.
 - **[call]** `via:` follows ssh: the first value wins, including inherited ones, and only the first hop of a `ProxyJump` uses a jump of its own. `user:` and `key:` look at the host's own block, like the columns.
 - **[call]** `O` picks the order. Shared settings keep the file's, there it means something. A new key always selects the best match, so what `Enter` connects to never depends on how fast someone types.
 - Too-small terminals get a message rather than a crash. Resizing redraws. Color is optional.
@@ -182,6 +182,18 @@ And each `list` option has a repeat rule:
 - Comment ownership: unindented comment lines directly above a header, with no blank line between, belong to that header's block. Indented comments belong to the block above. Any other comment after a block's last option belongs to no block.
 - Deleting a block removes its header, options and own comments. Comments that belong to no block stay. One blank line after the block goes with it. Confirm first and show exactly which lines go. Call out any `Include` among them, since ssh treats one after the last host as part of that host.
 - Deleting an alias that shares a block removes just that alias.
+
+### Notes
+
+**[call]** A host's note is the comment that belongs to it, no marker or special format. Notes written by hand show up and ones written here look the same.
+
+- Taken from the first of these that has one: above the header, behind the patterns on the `Host` line, directly below the header. Only `Host` blocks, all aliases of a shared one get the same note. `Defaults` shows the row only if there's a note.
+- Not notes: commented-out options and hosts, along with the comments above and inside a commented-out host. Headings (four or more `#`, decorated or boxed lines). Editor modelines and markers of tools like Ansible. When in doubt it's not a note: hiding one is a nuisance, overwriting a commented-out setting loses something. The form counts what it left out.
+- `#User bob` counts as an option if the keyword is real and the value could be one. `# Port 2222 is blocked` has too many words for `Port`, so it's a note.
+- The field joins the lines with spaces. An edit keeps every line whose words didn't change and rewraps the rest at 78 columns, in the style of the line it replaces. One that was a single long line stays one. New notes go directly above the header as `# text`.
+- What's written has to read back as the same note. A line break that would leave `Port 22` alone on a line moves, and a note that is nothing but `Port 22` is refused.
+- A copy gets the note, with a reminder to check it. Commented-out options and headings stay with the original.
+- No mark or column in the list: the preview already shows the note, and the columns need the width.
 
 ### Included files
 
