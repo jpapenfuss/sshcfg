@@ -109,7 +109,7 @@ Edit form:
 Each option also has a value syntax, which decides quoting:
 
 - **single**: one argument, quoted if it needs it
-- **multi**: several arguments, each quoted separately. `LocalForward "8080 localhost:80"` is an error
+- **multi**: several arguments, each quoted separately. `LocalForward "8080 localhost:80"` is an error. `ProxyJump` goes here too, unquoted, since ssh takes its quotes literally
 - **raw**: rest of the line as is. Never add quotes, and `#` is part of the value. `RemoteCommand`, `ProxyCommand`, `LocalCommand`, `KnownHostsCommand`
 
 And each `list` option has a repeat rule:
@@ -149,7 +149,7 @@ And each `list` option has a repeat rule:
 - New options go after the block's last option, using that block's indent (default four spaces). Quote by the option's value syntax.
 - If a single-value option repeats in a block, the first one is live, so edit that one. Unset removes all of them.
 - Comment ownership: unindented comment lines directly above a header, with no blank line between, belong to that header's block. Indented comments belong to the block above. Any other comment after a block's last option belongs to no block.
-- Deleting a block removes its header, options and own comments. Comments that belong to no block stay. Confirm first and show exactly which lines go. Call out any `Include` among them, since ssh treats one after the last host as part of that host.
+- Deleting a block removes its header, options and own comments. Comments that belong to no block stay. One blank line after the block goes with it. Confirm first and show exactly which lines go. Call out any `Include` among them, since ssh treats one after the last host as part of that host.
 - Deleting an alias that shares a block removes just that alias.
 
 ### Included files
@@ -169,8 +169,8 @@ ssh uses the first value it finds for most options.
 
 ## Saving
 
-1. On start, copy the config to a `0600` temp file in the same directory. All edits go to that copy. A missing config starts empty. If `~/.ssh` is missing too, keep the copy in the system temp directory; on first save create `~/.ssh` as `0700` and write a new temp file there to swap in.
-2. After each edit, update the copy and validate it with `ssh -G -F <copy> -- <alias>`, using the alias being edited, or a dummy name for globals and wildcard blocks. Give it a timeout, since `CanonicalizeHostname` may do DNS lookups. Show errors against the field when the line number maps to one.
+1. On start, copy the config to a `0600` temp file in the same directory. All edits go to that copy. A missing config starts empty. If `~/.ssh` is missing or not writable, keep the copy in the system temp directory; on first save create a missing `~/.ssh` as `0700` and write a new temp file there to swap in.
+2. After each edit, update the copy and validate it with `ssh -G -F <copy> -- <alias>`, using the alias being edited, or a dummy name for globals and wildcard blocks. Give it a timeout, since `CanonicalizeHostname` may do DNS lookups. A timeout means not checked, not invalid. Show errors against the field when the line number maps to one.
 3. On `S`, show a diff and confirm. Refuse to save while validation fails.
 4. If the live file changed since it was loaded, say so. Offer overwrite (the backup keeps the other version) or cancel.
 5. Copy the live file, if there is one, to `.config.bak-YYYYMMDD-HHMMSS` beside it (the prefix follows the config's name), never overwriting an existing backup. Never prune backups.
@@ -186,6 +186,7 @@ Tested on OpenSSH 10.2p1:
 
 - It catches unknown keywords and bad values with line numbers, even in blocks that don't match. Bad `%` tokens are only caught for the host that matches, hence validating against the edited alias
 - It accepts odd HostName and User values such as `-foo` or `"foo bar"`, so sshcfg rejects whitespace and a leading dash itself
+- It rejects some alias characters without a line number, so sshcfg applies the same rule when an alias is typed
 - It does not catch missing key files or shadowed values, so sshcfg checks those itself
 - It **runs** `Match exec` commands. If the config or a file it includes has one, ask once per session before validating. If declined, use only sshcfg's own checks and say so on the save screen
 
