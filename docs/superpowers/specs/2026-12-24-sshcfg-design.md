@@ -121,6 +121,9 @@ Edit form. One scrolling form, not nested menus. Pickers and text fields pop up 
 - `Enter` connects only on the host list. Inside forms it opens or edits the selected field, as in menuconfig.
 - Booleans are tri-state: `[*]` yes, `[ ]` no, `[-]` unset. Unset removes the line, which differs from writing `no`.
 - Letters work in either case. Arrows and `j`/`k` move. `/` filters on alias, hostname, user and key. Every word has to match.
+- **[call]** A filter ranks: exact alias, start of the alias, start of a word in it, anywhere in it, other columns. The first word typed decides, ties keep the list's order. Without a filter nothing gets reordered. The ranked list is flat, since an exact match in an included file has to beat a loose one in this file, and the caption says which file it's from. Shared settings stay last, `Enter` can't do anything with them.
+- **[call]** `via:` follows ssh: the first value wins, including inherited ones, and only the first hop of a `ProxyJump` uses a jump of its own. `user:` and `key:` look at the host's own block, like the columns.
+- **[call]** `O` picks the order. Shared settings keep the file's, there it means something. A new key always selects the best match, so what `Enter` connects to never depends on how fast someone types.
 - Too-small terminals get a message rather than a crash. Resizing redraws. Color is optional.
 
 ## Fields
@@ -236,6 +239,16 @@ Tested on OpenSSH 10.2p1:
 - If ssh exits 255, its own error status, wait for a keypress so the message can be read. Other codes come from the remote shell, so just return.
 - Use a no-op SIGINT handler while ssh runs, then restore the old one. Not `SIG_IGN`: ssh would inherit it and Ctrl-C couldn't stop a hanging connection.
 - With unsaved edits, ask whether to save first, since ssh reads the live file.
+
+### History
+
+**[call]** `$XDG_STATE_HOME/sshcfg/state.json` (default `~/.local/state`), `0600` in a `0700` folder. Per real config path it has alias, last use and count, plus the order of the list and whether history is on.
+
+- Written when connecting starts, since a session can last for days
+- Every write reads the file again under a lock and changes only its own entry, so two windows don't undo each other. The order changes only in the window where it was picked, others get it next time
+- A broken file counts as empty. An unwritable one means history lasts until sshcfg quits, and only `O` says so
+- Renamed hosts keep their entry and deleted ones lose it, both on save. Hosts edited by hand elsewhere leave an entry nobody sees until it's cleared
+- Root doesn't write into another user's folder, `sudo` can keep `HOME`
 
 ## Command line
 

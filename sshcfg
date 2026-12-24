@@ -6,8 +6,10 @@ import argparse
 import curses
 import difflib
 import errno
+import fcntl
 import getpass
 import glob
+import json
 import locale
 import os
 import pwd
@@ -1237,6 +1239,335 @@ class Store:
             os.unlink(self.copy)
 
 
+# --- finding hosts ---
+#
+# Filtering ranks, and what a host was last used for lives in a small file of its own. Neither ever
+# touches the config.
+
+def fold(text: str) -> str:
+    """For comparing. An accent can be its own character or not, and that looks the same."""
+    return text.lower() if text.isascii() else unicodedata.normalize("NFC", text).casefold()
+
+
+def place(name: str, word: str) -> tuple[int, int] | None:
+    """How well word fits name, 0 is best, and where. Both folded."""
+    first = at = name.find(word)
+    if at <= 0:
+        return None if at else (int(name != word), 0)
+    while at > 0:
+        if name[at - 1] in "-._":
+            return 2, at
+        at = name.find(word, at + 1)
+    return 3, first
+
+
+def span(text: str, word: str) -> tuple[int, int] | None:
+    """Where the folded word is in the original text."""
+    if text.isascii():
+        found = place(fold(text), word)
+        return (found[1], found[1] + len(word)) if found else None
+    folded, origin, start = "", [], 0  # folding can change the length, so remember what came from where
+    for i in range(1, len(text) + 1):
+        if i == len(text) or cells(text[i]):  # marks stay with their letter
+            new = fold(text[start:i])
+            folded += new
+            origin += [(start, i)] * len(new)
+            start = i
+    found = place(folded, word)
+    return (origin[found[1]][0], origin[found[1] + len(word) - 1][1]) if found else None
+
+
+def by_name(name: str) -> list:
+    """web2 before web10."""
+    parts = re.split(r"([0-9]+)", fold(name))
+    return [(len(p.lstrip("0")), p.lstrip("0")) if i % 2 else p for i, p in enumerate(parts)]
+
+
+class Finder:
+    """What filtering needs to know about the rows, worked out once per edit instead of once per key."""
+    TERMS = ("via", "user", "key")
+
+    def __init__(self, rows: list[Row]):
+        self.rows = rows
+        self.columns = {id(r): tuple(map(fold, r.text())) for r in rows}
+        self.docs: dict[int, tuple[list[Block], dict[str, list[Block]], list[Block]]] = {}
+        self.hops: dict[tuple[int, str], list[str]] = {}
+        self.layouts: dict[int, tuple[list[int], dict[int, str]]] = {}
+        self.listed: tuple = (None, [])
+
+    def reach(self, doc: Document, block: Block, alias: str | None) -> list[Block]:
+        """Same as relevant(), without trying every block for every host."""
+        if id(doc) not in self.docs:
+            blocks, named, loose = doc.blocks(), {}, []
+            for b in blocks:
+                if b.kind == "host" and all(map(is_concrete, b.patterns)):
+                    for p in set(b.patterns):
+                        named.setdefault(p, []).append(b)
+                else:
+                    loose.append(b)
+            self.docs[id(doc)] = blocks, named, loose
+        blocks, named, loose = self.docs[id(doc)]
+        if not alias:
+            return relevant(blocks, block, alias)
+        return sorted(named.get(alias, []) + [b for b in loose if applies(b, alias)], key=lambda b: b.index)
+
+    @staticmethod
+    def first_hops(blocks: list[Block]) -> list[str]:
+        for b in blocks:
+            line = next((l for l in b.options if l.key in RIVAL), None)
+            if line:
+                return hops(get_values(b, "proxyjump")[0]) if line.key == "proxyjump" else []
+        return []
+
+    def via(self, row: Row) -> list[str]:
+        """Every host on the way to this one, folded."""
+        def direct(name):
+            if (id(row.doc), name) not in self.hops:
+                self.hops[id(row.doc), name] = self.first_hops(self.reach(row.doc, row.block, name))
+            return self.hops[id(row.doc), name]
+
+        way = direct(row.alias) if row.alias else self.first_hops([row.block])
+        seen = {row.alias}
+        out = []
+        while way:
+            out += [fold(h) for h in way if h != row.alias]
+            # ssh only looks up a jump of its own for the first one
+            if way[0] in seen:
+                break
+            seen.add(way[0])
+            way = direct(way[0])
+        return out
+
+    def words(self, text: str) -> list[tuple[str, str]]:
+        """The filter as (term, word), with an empty term for plain text."""
+        split = [w.partition(":") for w in fold(text).split()]
+        return [(a, c) if b and a in self.TERMS else ("", a + b + c) for a, b, c in split]
+
+    def rank(self, row: Row, words: list[tuple[str, str]]) -> list[int] | None:
+        """Lower is better, the first word counts most. None if it doesn't match."""
+        out, columns = [], self.columns[id(row)]
+        for term, word in words:
+            if term:
+                has = self.via(row) if term == "via" else [columns[2]] if term == "user" else \
+                    [fold(v) for v in get_values(row.block, "identityfile")]
+                if not any(v and word in v for v in has):
+                    return None
+                continue
+            found = place(columns[0], word)
+            if not found and not any(word in c for c in columns[1:]):
+                return None
+            out.append(found[0] if found else 4)
+        return out
+
+    def ordered(self, order: str, used: dict[str, tuple[float, int]]) -> list[Row]:
+        """The rows as the list shows them without a filter."""
+        key = order, dict(used) if order == "recent" else {}
+        if self.listed[0] != key:
+            files = {}
+            for r in self.rows:
+                files.setdefault(r.source, len(files) + 1 if r.source else 0)
+
+            def place_in_list(r):
+                if not r.alias:
+                    return 2, 0, []  # their order means something to ssh, leave it
+                if r.alias in key[1]:
+                    return 0, -key[1][r.alias][0], []
+                return 1, files[r.source], by_name(r.alias) if order == "name" else []
+            self.listed = key, sorted(self.rows, key=place_in_list)
+        return self.listed[1]
+
+    def layout(self, names: tuple[str, ...], width: int) -> tuple[list[int], dict[int, str]]:
+        """Column widths, and every row laid out in them."""
+        if width not in self.layouts:
+            # sized for every row, so filtering doesn't move the columns
+            # a row that's only a label can run across, or a long Match squeezes every address
+            widths = column_widths([names] + [r.text() for r in self.rows if any(r.text()[1:])], width)
+            self.layouts = {width: (widths, {id(r): self.line(r.text(), widths) for r in self.rows})}
+        return self.layouts[width]
+
+    @staticmethod
+    def line(columns: tuple[str, ...], widths: list[int]) -> str:
+        return (" " * GAP).join(pad(c, n) for c, n in zip(columns, widths)) if any(columns[1:]) else columns[0]
+
+    def marked(self, row: Row, line: str, widths: list[int], words: list[tuple[str, str]], attr: int) -> Text:
+        """The row's line with what matched standing out."""
+        columns, spans = row.text(), []
+        for term, word in words:
+            if not word or term == "via":
+                continue
+            tries = [self.TERMS.index(term) + 1] if term else range(len(columns))
+            n = next((n for n in tries if word in self.columns[id(row)][n]), None)
+            found = span(columns[n], word) if n is not None else None
+            if not found:
+                continue
+            start, end = 0, len(columns[n])
+            if any(columns[1:]):
+                ascii = line.isascii()  # then cells and characters are the same thing, and that's much faster
+                start = sum(widths[:n]) + GAP * n if ascii else sum(
+                    len(pad(c, w)) + GAP for c, w in zip(columns[:n], widths))
+                if (end if ascii else cells(clean(columns[n]))) > widths[n]:
+                    end = len(fit(columns[n], widths[n] - 1))
+            if found[0] < end:
+                spans.append((start + found[0], start + min(found[1], end)))
+        out, at = [], 0
+        for a, b in sorted(spans):
+            if b > at:
+                out += [(line[at:max(a, at)], 0), (line[max(a, at):b], attr)]
+                at = b
+        return [p for p in out + [(line[at:], 0)] if p[0]] if out else line
+
+
+def ago(seconds: float) -> str:
+    for size, name in ((365 * 86400, "year"), (30 * 86400, "month"), (86400, "day"), (3600, "hour"), (60, "minute")):
+        n = int(seconds // size)
+        if n > 0:
+            return f"{n} {name}{'s' * (n > 1)} ago"
+    return "just now"
+
+
+class History:
+    """When each host was last used and how often, plus the order of the list.
+
+    Only a convenience, so nothing in here raises. What can't be read counts as empty, and what can't
+    be written lasts until sshcfg quits.
+    """
+    ORDERS = ("file", "name", "recent")
+
+    def __init__(self, config: str):
+        self.config = os.path.realpath(config)
+        base = os.environ.get("XDG_STATE_HOME", "")
+        if not os.path.isabs(base):  # the spec says to ignore those
+            base = os.path.expanduser("~/.local/state")
+        self.dir = os.path.join(base, "sshcfg")
+        self.path = os.path.join(self.dir, "state.json")
+        self.unsaved = False  # the file is behind on what we have
+        self.data = self._read()
+        self.chosen = self.data["order"]  # another window's choice shouldn't shuffle this one
+
+    @property
+    def on(self) -> bool:
+        return self.data["history"]
+
+    @property
+    def order(self) -> str:
+        return self.chosen if self.on or self.chosen != "recent" else "file"
+
+    @property
+    def hosts(self) -> dict[str, tuple[float, int]]:
+        return self.data["hosts"].get(self.config, {})
+
+    def _read(self) -> dict:
+        data = None
+        try:
+            if os.path.isfile(self.path):  # a fifo would hang
+                with open(self.path, "rb") as f:
+                    data = json.loads(f.read())
+        except (OSError, ValueError, RecursionError):
+            pass
+        data = data if isinstance(data, dict) else {}
+        saved = data.get("hosts")
+        hosts = {}
+        for config, entries in saved.items() if isinstance(saved, dict) else []:
+            good = {}
+            for alias, entry in entries.items() if isinstance(entries, dict) else []:
+                if isinstance(entry, list) and len(entry) == 2 and all(type(n) in (int, float) for n in entry) \
+                        and 0 < entry[0] < 1e11 and 0 < entry[1] < 1e11:
+                    good[alias] = entry[0], int(entry[1])
+            if good:
+                hosts[config] = good
+        order = data.get("order")
+        return {"order": order if order in self.ORDERS else "file", "history": data.get("history") is not False,
+                "hosts": hosts}
+
+    def _update(self, change) -> str:
+        """Apply change to what's in the file now, another sshcfg may have written it. Returns what went wrong."""
+        done = False
+        try:
+            above = self.dir
+            while not os.path.lexists(above):
+                above = os.path.dirname(above)
+            if os.geteuid() == 0 != os.stat(above).st_uid:
+                # sudo can keep HOME, and a file of root's in there would lock them out
+                raise OSError(errno.EPERM, "the folder belongs to another user")
+            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+            with self._locked():
+                if not self.unsaved:
+                    self.data = self._read()
+                change(self.data)
+                done = True
+                self._write(json.dumps(self.data, indent=1).encode())
+            self.unsaved = False
+            return ""
+        except OSError as e:
+            if not done:
+                change(self.data)
+            self.unsaved = True
+            return e.strerror or str(e)
+
+    @contextmanager
+    def _locked(self):
+        fd = os.open(self.dir, os.O_RDONLY)
+        try:
+            for _ in range(20):
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    time.sleep(0.01)  # and if that's not enough, losing one entry beats waiting
+            yield
+        finally:
+            os.close(fd)
+
+    def _write(self, data: bytes) -> None:
+        with signals_held():
+            fd, temp = tempfile.mkstemp(prefix=".state-", dir=self.dir)  # 0600
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(data)
+                os.replace(temp, self.path)
+            except BaseException:
+                with suppress(OSError):
+                    os.unlink(temp)
+                raise
+
+    def used(self, alias: str) -> None:
+        def change(data):
+            if data["history"]:
+                hosts = data["hosts"].setdefault(self.config, {})
+                hosts[alias] = time.time(), hosts.get(alias, (0, 0))[1] + 1
+        if self.on:
+            self._update(change)
+
+    def move(self, names: dict[str, str | None]) -> None:
+        """Saved under new names, or deleted if there's none."""
+        def change(data):
+            hosts = data["hosts"].get(self.config, {})
+            taken = {new: hosts.pop(old) for old, new in names.items() if old in hosts}
+            for new, (last, count) in taken.items():
+                if new:
+                    other = hosts.get(new, (0, 0))
+                    hosts[new] = max(last, other[0]), count + other[1]
+            if not hosts:
+                data["hosts"].pop(self.config, None)
+        if any(n in self.hosts for n in names):
+            self._update(change)
+
+    def sort(self, order: str) -> str:
+        self.chosen = order
+        return self._update(lambda data: data.update(order=order))
+
+    def clear(self) -> str:
+        return self._update(lambda data: data["hosts"].clear())
+
+    def turn(self, on: bool) -> str:
+        """Off forgets everything too."""
+        def change(data):
+            data["history"] = on
+            if not on:
+                data["hosts"].clear()
+        return self._update(change)
+
+
 # --- interface ---
 #
 # Screens and popups are a stack of Layers. Every key repaints all of them from the bottom up,
@@ -1246,6 +1577,7 @@ class Store:
 ENTER = ("\n", "\r", curses.KEY_ENTER)
 BACKSPACE = ("\b", "\x7f", curses.KEY_BACKSPACE)
 ESC, CTRL_C, CTRL_L = "\x1b", "\x03", "\x0c"
+CTRL_N, CTRL_P = "\x0e", "\x10"
 NO_HELP = "sshcfg has no description for this option. Look it up with: man ssh_config"
 NOT_CHECKED = "Not checked by ssh"
 SHARED = "Shared settings"
@@ -1428,8 +1760,10 @@ class Layer:
 
 class App:
     agreed: bool | None = None  # see validate()
+    history: History | None = None
+    found: Finder | None = None
 
-    def __init__(self, stdscr, store: Store, config_arg: str | None, agreed: bool | None = None):
+    def __init__(self, stdscr, store: Store, config_arg: str | None, agreed: bool | None = None, filter: str = ""):
         self.scr = stdscr
         self.store = store
         self.config_arg = config_arg
@@ -1437,7 +1771,9 @@ class App:
         self.checked = agreed is not False  # did ssh get to look last time
         self.doc = store.load()
         self.note, self.note_good, self.note_bad = "", False, False
-        self.filter = ""
+        self.filter = "".join(c for c in filter if c.isprintable())  # as if they'd typed it after /
+        self.history = History(store.path)
+        self.as_saved = list(self.doc.lines)
         self.errors = 0
         self.quitting = False
         self.pasting = False
@@ -1875,7 +2211,7 @@ class App:
                 continue
             self.note = ""
             moves = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page,
-                     curses.KEY_HOME: -len(items), curses.KEY_END: len(items)}
+                     curses.KEY_HOME: -len(items), curses.KEY_END: len(items), CTRL_N: 1, CTRL_P: -1}
             if not typing:
                 half = max(1, page // 2)
                 moves.update({"k": -1, "j": 1, "\x04": half, "\x15": -half, "\x06": page, "\x02": -page,
@@ -2221,6 +2557,7 @@ class App:
         try:
             if not gone and self.store.live() == self.doc.to_bytes():
                 self.store.original = self.doc.to_bytes()
+                self.carry_history()
                 self.message("The file already has these changes, nothing to save.")
                 return True
             if gone:
@@ -2249,6 +2586,7 @@ class App:
         except OSError as e:
             return self.cant_save(e)
         self.changed = None
+        self.carry_history()
         self.message(f"Saved. Backup: {tilde(backup)}" if backup else "Saved.", good=True)
         return True
 
@@ -2941,19 +3279,92 @@ class App:
 
     # host list
 
+    def finder(self) -> Finder:
+        if not self.found or self.found.rows is not self.rows:
+            self.found = Finder(self.rows)
+        return self.found
+
     def visible(self) -> list[Row]:
-        words = self.filter.lower().split()
-        # every word somewhere, in any column
-        rows = [r for r in self.rows if all(any(w in x.lower() for x in r.text()) for w in words)]
-        return sorted(rows, key=lambda r: (self.section(r) == SHARED, r.source is not None))
+        finder = self.finder()
+        rows = finder.ordered(self.history.order, self.history.hosts) if self.history else self.rows
+        words = finder.words(self.filter)
+        if not words:
+            return rows
+        ranked = [(r, rank) for r in rows for rank in [finder.rank(r, words)] if rank is not None]
+        # can't connect to the shared ones, so they never go on top. Without plain words the ranks are all empty
+        return [r for r, _ in sorted(ranked, key=lambda x: (not x[0].alias, x[1]))]
+
+    def heads(self, rows: list[Row]) -> list[str]:
+        """The section title for each row. A ranked list has none, they'd be all over the place."""
+        if any(not term for term, _ in self.finder().words(self.filter)):
+            return ["" if r.alias else SHARED for r in rows]
+        used = self.history.hosts if self.history.order == "recent" else {}
+        rest = "Other hosts" if any(r.alias in used for r in rows) else ""
+        return ["Recently used" if r.alias in used else self.section(r) or rest for r in rows]
+
+    def usage(self, row: Row) -> str:
+        last, count = self.history.hosts.get(row.alias, (0, 0)) if self.history.on else (0, 0)
+        if not count:
+            return ""
+        when = ago(time.time() - last)
+        return f", used {when}" if count == 1 else f", used {count} times, last {when}"
+
+    def carry_history(self) -> None:
+        """After a save: renamed hosts keep their history, deleted ones take it along."""
+        if not self.history:
+            return
+        before, self.as_saved = Document(self.as_saved), list(self.doc.lines)
+        have = {r.alias for r in self.rows}
+        now = {id(l): b for b in self.doc.blocks() for l in b.options + [b.header] if l}
+        names = {}
+        for b in before.blocks():
+            gone = [p for p in b.patterns if is_concrete(p) and p not in have]
+            # lines never change, so one they share means it's the same block
+            same = next((now[id(l)] for l in [b.header] + b.options if id(l) in now), None) if gone else None
+            new = [p for p in same.patterns if is_concrete(p) and p not in b.patterns] if same else []
+            names.update({old: new[i] if i < len(new) else None for i, old in enumerate(gone)})
+        self.history.move(names)
+
+    def pick_order(self) -> None:
+        """What O does: the order of the list, and the history behind it."""
+        history = self.history
+        orders = [("file", "As in the file"), ("name", "By name")] + [("recent", "Recently used first")] * history.on
+        other = [("clear", "Forget recent hosts...")] * any(history.data["hosts"].values()) + \
+            ([("off", "Turn history off...")] if history.on else [("on", "Turn history on...")])
+        keep = f"sshcfg keeps which hosts you connect to from here, when and how often, in {tilde(history.path)}. " \
+            "Nothing else, and it never leaves this machine." if history.on else \
+            "History is off, so sshcfg doesn't keep track of which hosts you use."
+        picked = self.choose("Order", [label for _, label in orders + other],
+                             [o for o, _ in orders].index(history.order), "Order", keep)
+        if picked is None:
+            return
+        what = (orders + other)[picked][0]
+        if what in ("clear", "off"):
+            title = "Forget recent hosts?" if what == "clear" else "Turn history off?"
+            lines = ["Forgets when and how often you used each host, for every config."]
+            yes = "forget them" if what == "clear" else "turn off"
+            if self.confirm(title, lines, {"y": yes, "n": "cancel"}) == "n":
+                return
+        error = history.clear() if what == "clear" else history.turn(what == "on") if what in ("on", "off") else \
+            history.sort(what)
+        done = {"file": "Sorted as in the file.", "name": "Sorted by name.",
+                "recent": "Recently used hosts go first." if history.hosts else
+                "Nothing used yet. Hosts you connect to from now on go first.",
+                "clear": "Forgot them.", "off": "History is off and forgotten. O turns it back on.",
+                "on": "History is on. Hosts you connect to from now on are remembered."}[what]
+        if error:
+            self.message(f"{done} But only until you quit, can't write {tilde(history.path)}: {error}")
+        else:
+            self.message(done, good=True)
 
     def section(self, row: Row) -> str:
         return f"From {tilde(row.source)}, read-only" if row.source else "" if row.alias else SHARED
 
     def preview(self, row: Row) -> list[Text]:
         options, extra = row.block.options, []
+        blocks = self.finder().reach(row.doc, row.block, row.alias)
         if row.alias and not row.source and not get_values(row.block, "proxyjump"):
-            via, where = inherited(self.doc, row.block, "proxyjump", row.alias)
+            via, where = inherited(self.doc, row.block, "proxyjump", row.alias, blocks)
             if via:
                 extra = [[(f"ProxyJump {via[0]}, from {where}", self.dim)]]
         room = PREVIEW - len(extra)
@@ -2962,7 +3373,8 @@ class App:
             winner = None
             if not row.source and not adds_up(l.key):
                 first = next(o for o in options if o.key == l.key)
-                winner = find_shadow(self.doc, row.block, l.key, row.alias) or (first if first is not l else None)
+                winner = find_shadow(self.doc, row.block, l.key, row.alias, blocks)
+                winner = winner or (first if first is not l else None)
             lines.append([(l.keyword + " ", self.dim), (l.value, 0), *self.ignored(winner)])
         if len(options) > room:
             lines[-1] = [(f"... {len(options) - room + 1} more, press E to see them", self.dim)]
@@ -2980,7 +3392,7 @@ class App:
             self.bracketed_paste(False)
 
     def host_list(self) -> None:
-        selected, typing, was = 0, False, None
+        selected, typing, was = 0, bool(self.filter), None
         while True:
             rows = self.visible()
             if self.focus:
@@ -2989,17 +3401,20 @@ class App:
                     rows = self.visible()
                 selected = next(i for i, r in enumerate(rows) if r is self.focus)
             names = ("Alias", "Address", "User", "Key")
-            # sized for every row, so filtering doesn't move the columns
-            # a row that's only a label can run across, or a long Match squeezes every address
-            widths = column_widths([names] + [r.text() for r in self.rows if any(r.text()[1:])],
-                                   self.scr.getmaxyx()[1] - 6)
-            table = [(" " * GAP).join(pad(c, n) for c, n in zip(cols, widths)) if any(cols[1:]) else cols[0]
-                     for cols in [names] + [r.text() for r in rows]]
+            finder, heads = self.finder(), self.heads(rows)
+            words = finder.words(self.filter)
+            widths, lines = finder.layout(names, self.scr.getmaxyx()[1] - 6)
             # looked up now, an edit can replace the lines while we're still painted under a popup
             docs = [self.doc] + [s.doc for s in self.sources]
             linenos = {id(l): n for d in docs for n, l in enumerate(d.lines, 1)}
-            captions = [f"{r.label}, line {linenos[id(r.block.header)]}" for r in rows]
-            items = [Item(text, self.section(row)) for row, text in zip(rows, table[1:])]
+            captions = [f"{r.label}, line {linenos[id(r.block.header)]}" +
+                        (f" of {tilde(r.source)}, read-only" if r.source and head != self.section(r) else "")
+                        for r, head in zip(rows, heads)]
+            # underlined, bold alone hardly shows on some terminals
+            mark = self.accent | curses.A_UNDERLINE
+            items = [Item(finder.marked(row, lines[id(row)], widths, words, mark), head)
+                     for row, head in zip(rows, heads)]
+            order = "Sorted by name" if self.history.order == "name" else ""  # recent has a section title
             changed = self.undos or self.store.modified(self.doc)
             footer = self.footer("filter") if typing else self.footer("list", when=(
                 "filtered" if self.filter else "unfiltered", *["changed"] * bool(changed)))
@@ -3011,15 +3426,18 @@ class App:
                 i = next((i for i, x in enumerate(items) if x is item), None)
                 if item and i not in previews:
                     previews[i] = self.preview(rows[i])
-                y, height = self.frame(tilde(self.store.target), footer, "", captions[i] if item else "",
+                y, height = self.frame(tilde(self.store.target), footer, "" if typing or self.filter else order,
+                                       captions[i] + self.usage(rows[i]) if item else "",
                                        previews[i] if item else "", room)
                 if typing or self.filter:
                     x = self.put(1, "Filter: ", self.accent, 1)
                     x = self.put(1, cut_start(self.filter, self.scr.getmaxyx()[1] - x - 2), 0, x)
                     if typing:
                         self.caret = 1, x
+                        if not self.filter:
+                            self.put(1, "  or via:bastion  user:root  key:id_work", self.dim, x)
                 if item:
-                    self.put(y, table[0], self.dim, 3)
+                    self.put(y, finder.line(names, widths), self.dim, 3)
                 else:
                     self.put(y + 1, empty, 0, 3)
                 return y + 1, 1, height - 1, self.scr.getmaxyx()[1] - 2
@@ -3070,6 +3488,8 @@ class App:
                             source=tilde(row.source or ""))
         elif key == "d" and row:
             self.delete(row)
+        elif key == "o":
+            self.pick_order()
         return False
 
     def connect(self, row: Row) -> None:
@@ -3082,6 +3502,7 @@ class App:
                                   {"y": "save, then connect", "n": "connect anyway", "c": "cancel"})
             if answer == "c" or (answer == "y" and not self.save()):
                 return
+        self.history.used(row.alias)  # now, a session can last for days
         self.scr.erase()
         self.scr.refresh()
         curses.endwin()

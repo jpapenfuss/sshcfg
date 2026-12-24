@@ -87,7 +87,8 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `C` | Copy a host under a new alias |
 | `D` | Delete |
 | `G` | Edit the defaults (`Host *`) |
-| `/` | Filter by alias, address, user or key |
+| `/` | Filter, see below |
+| `O` | Order: as in the file, by name or recently used first |
 | `U`, `Ctrl-Z` | Undo |
 | `S` | Save |
 | `?` | Help |
@@ -106,6 +107,21 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `Esc` | Back to the list |
 
 Until you save, the next host you edit opens at the setting you changed last. Handy for making the same change to several.
+
+## Finding a host
+
+Press `/`, type part of the name and press `Enter`. The best match is on top and selected: the exact alias first, then aliases that start with what you typed, then ones with a word that does (after `-`, `.` or `_`), then ones that have it anywhere, then matches in the address, user or key.
+
+With several words all of them have to match, and the first one decides the order. What matched is underlined. `Ctrl-N` and `Ctrl-P` move while you type, in pickers and in the form's search too. `Tab` keeps the filter so you can use the other keys.
+
+- `via:bastion` finds the hosts you reach through `bastion`, also when the jump comes from your defaults or from another jump host. `via:` alone finds everything behind a jump host.
+- `user:root` and `key:id_work` look only at the user or the keys, all of a host's keys and not just the one in the list.
+
+### Recently used
+
+sshcfg remembers which hosts you connect to from its list, so `O` can put those on top and the preview can say when you last used one. It's in `~/.local/state/sshcfg/state.json`, or under `$XDG_STATE_HOME`, and only you can read it. It holds the alias, last use and number of uses per config, plus the order you picked. Nothing goes in your ssh config.
+
+`O` also has `Forget recent hosts` and `Turn history off`, which forgets them too. Deleting the file is fine as well, but turns history back on.
 
 ## Reading the form
 
@@ -165,7 +181,7 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 ## Limits
 
 - `Match` blocks and hosts from `Include`d files are read-only.
-- The "from" and "ignored" notes don't take `Match` blocks or included files into account.
+- The "from" and "ignored" notes and `via:` don't take `Match` blocks or included files into account.
 - Renaming a host updates the `ProxyJump`s in this file, not in included ones.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
 - The smallest usable terminal is 60x10. The help text needs a few more rows than that.

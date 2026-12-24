@@ -242,6 +242,7 @@ class Tui:
         self.status = None
         self.log = os.path.join(home, "ssh.log")
         env = {**os.environ, "HOME": home, "TERM": "vt100", "FAKE_LOG": self.log, "LC_ALL": UTF8,
+               "XDG_STATE_HOME": os.path.join(home, "state"),
                "PATH": path_dir + ":/usr/bin:/bin:/usr/sbin:/sbin", **env}
         for name in ("LINES", "COLUMNS", "ESCDELAY"):
             env.pop(name, None)
