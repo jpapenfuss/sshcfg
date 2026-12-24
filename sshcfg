@@ -15,6 +15,7 @@ import os
 import pwd
 import re
 import select
+import shlex
 import shutil
 import signal
 import stat
@@ -890,6 +891,7 @@ class Source(NamedTuple):
     path: str
     doc: Document
     listed: bool  # False when ssh only reads it for some hosts
+    line: Line | None = None  # the Include that names it
 
 
 class _BadInclude(Exception):
@@ -937,9 +939,9 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
                         path = ssh_home() + path[1:]
                     path = os.path.join(ssh_dir, os.path.expanduser(path))
                     for name in sorted(glob.glob(path)):
-                        load(name, here, depth)
+                        load(name, here, depth, line)
 
-    def load(path, listed, depth):
+    def load(path, listed, depth, line):
         if depth > MAX_NESTING:
             raise _BadInclude(f"{path}: includes nested too deep")
         if not os.path.isfile(path):
@@ -950,7 +952,7 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
         except OSError as e:
             errors.append(f"{path}: {e.strerror}")
             return
-        sources.append(Source(path, included, listed))
+        sources.append(Source(path, included, listed, line))
         walk(included, listed, depth + 1)
 
     try:
@@ -1098,11 +1100,11 @@ NEEDS_CONSENT = ("the config now has Match exec, or an Include sshcfg can't foll
                  "Restart sshcfg to choose whether to check it.")
 
 
-def _ssh_g(args: list[str], commands: bool = False) -> subprocess.CompletedProcess:
+def _ssh_g(args: list[str], commands: bool = False, tty: bool = False) -> subprocess.CompletedProcess:
     # ssh hands Match exec to $SHELL and dies if it can't, so nothing runs even if a file changed after the scan
     env = None if commands else {**os.environ, "SHELL": NO_SHELL}
-    # -T or it moans about stdin not being a terminal
-    ssh = subprocess.Popen(["ssh", "-T", "-G"] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    # -T or it moans about stdin not being a terminal. It also overrides RequestTTY, tty is for when that matters
+    ssh = subprocess.Popen(["ssh"] + ([] if tty else ["-T"]) + ["-G"] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, text=True, errors="replace", env=env)
     try:
         out, err = ssh.communicate(timeout=SSH_TIMEOUT)
@@ -1130,8 +1132,12 @@ def scan_config(path: str) -> tuple[list[str], bool]:
     return errors, has_match_exec(doc, sources) or bool(notes)
 
 
-def validate(path: str, alias: str | None, agreed: bool | None = None) -> list[Problem]:
-    """The only way to ssh -G a real config. agreed is the user's answer about Match exec, None if never asked."""
+def validate(path: str, alias: str | None, agreed: bool | None = None, out: list[str] | None = None,
+             more: tuple[str, ...] = ()) -> list[Problem]:
+    """The only way to ssh -G a real config. agreed is the user's answer about Match exec, None if never asked.
+
+    out gets what ssh printed, if you want it. more is extra arguments.
+    """
     if agreed is False:
         raise NotChecked("checking is off for this session")
     try:
@@ -1143,16 +1149,19 @@ def validate(path: str, alias: str | None, agreed: bool | None = None) -> list[P
         raise NotChecked(f"can't follow an Include: {errors[0]}")
     if risky and not agreed:
         raise NotChecked(NEEDS_CONSENT)
-    return _judge(path, alias, agreed)
+    return _judge(path, alias, agreed, out, more)
 
 
-def _judge(path: str, alias: str | None, agreed: bool | None) -> list[Problem]:
+def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | None = None,
+           more: tuple[str, ...] = ()) -> list[Problem]:
     """validate() without the scan, for more hosts right after one. Unless they agreed ssh gets no shell anyway."""
     try:
-        run = _ssh_g(["-F", path, "--", alias or "sshcfg-check"], commands=bool(agreed))
+        run = _ssh_g(["-F", path, *more, "--", alias or "sshcfg-check"], commands=bool(agreed), tty=out is not None)
     except OSError as e:
         return [Problem(None, "ssh not found" if isinstance(e, FileNotFoundError) else f"can't run ssh: {e.strerror}")]
     if run.returncode == 0:
+        if out is not None:
+            out.append(run.stdout)
         return []
     if not agreed and f'Shell "{NO_SHELL}"' in run.stderr:
         raise NotChecked(NEEDS_CONSENT)
@@ -1295,6 +1304,249 @@ def check_value(key: str, value: str) -> str | None:
     if key.lower() == "preferredauthentications" and re.search(r"\s", value):
         return "can't contain spaces, ssh would skip the methods after them"
     return None
+
+
+# --- what ssh ends up with ---
+#
+# ssh -G gives the values, but not where they come from. So we walk the files ourselves for that,
+# hand ssh just the lines we think count, and only name one if ssh gets to the same value with it.
+
+class Rejected(Exception):
+    """ssh won't take the config. Carries the Problem."""
+
+
+class Origin(NamedTuple):
+    path: str | None  # None for the file we're editing
+    block: Block
+    lineno: int
+    line: Line
+
+
+class Hop(NamedTuple):
+    name: str
+    user: str
+    address: str  # empty if we couldn't ask
+    port: str
+    owner: str  # whose settings put it in the chain
+    command: str  # the proxy command it needs itself
+    circle: bool
+
+
+class Setting(NamedTuple):
+    key: str
+    value: str
+    origin: Origin | None
+    default: list[str] | None  # what ssh does by itself, None if it is just that
+
+
+class Effective(NamedTuple):
+    name: str
+    values: dict[str, list[str]]
+    settings: list[Setting]
+    hops: list[Hop]
+    lookup: Origin | None  # the line that makes ssh ask DNS for the name first
+    unread: str  # system-wide config we had to leave out
+    unsure: bool  # there's an Include only ssh can follow
+
+
+# old names ssh still takes but doesn't print
+RENAMED = {"pubkeyacceptedkeytypes": "pubkeyacceptedalgorithms", "hostbasedkeytypes": "hostbasedacceptedalgorithms",
+           "challengeresponseauthentication": "kbdinteractiveauthentication",
+           "skeyauthentication": "kbdinteractiveauthentication", "keepalive": "tcpkeepalive"}
+CANONICAL = {"canonicalizehostname": "CanonicalizeHostname=no",
+             "canonicalizepermittedcnames": "CanonicalizePermittedCNAMEs=none"}
+
+
+def system_config() -> str | None:
+    """The one ssh reads after ~/.ssh/config, and doesn't with -F."""
+    prefix = os.path.dirname(os.path.dirname(shutil.which("ssh") or ""))
+    if prefix not in ("", "/", "/usr") and os.path.isdir(os.path.join(prefix, "etc/ssh")):  # homebrew and such
+        places = [os.path.join(prefix, "etc/ssh/ssh_config")]
+    else:
+        places = ["/etc/ssh/ssh_config", "/usr/etc/ssh/ssh_config"]
+    return next((p for p in places if os.path.isfile(p)), None)
+
+
+def with_system(doc: Document, path: str, ssh_dir: str) -> Document | None:
+    """doc with the system-wide config behind it. None if we can't read that one safely."""
+    extra = Document.from_bytes(f"Host *\nInclude {quote_arg(path)}\n".encode("utf-8", "surrogateescape"))
+    sources, errors, notes = load_includes(extra, ssh_dir)
+    # nobody was asked about its Match exec. And relative paths mean another folder in there
+    if errors or notes or has_match_exec(extra, sources) or any(
+            not a.startswith("/") for s in sources for l in s.doc.lines if l.key == "include"
+            for a in split_args(l.value)):
+        return None
+    lines = list(doc.lines)
+    if lines and not lines[-1].eol.endswith("\n"):
+        lines[-1] = parse_line(lines[-1].raw.rstrip("\r\n") + "\n")
+    return Document(lines + extra.lines)
+
+
+def reach(doc: Document, sources: list[Source], name: str) -> list[tuple[Origin, bool]]:
+    """Every line that counts for name, in the order ssh reads them. False for the ones a Match decides on."""
+    pulled: dict[int, list[Source]] = {}
+    for s in sources:
+        pulled.setdefault(id(s.line), []).append(s)
+    out = []
+
+    def walk(current, path, sure):
+        linenos = {id(l): n for n, l in enumerate(current.lines, 1)}
+        for block in current.blocks():
+            if block.kind == "host" and not host_matches(block.patterns, name):
+                continue
+            certain = sure and block.kind != "match"
+            for line in block.options:
+                if line.key == "include":
+                    for s in pulled.get(id(line), []):
+                        walk(s.doc, s.path, certain)
+                else:
+                    out.append((Origin(path, block, linenos[id(line)], line), certain))
+
+    walk(doc, None, True)
+    return out
+
+
+def _read_g(text: str) -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for line in text.split("\n"):
+        key, _, value = line.partition(" ")
+        if key and key != "host":
+            out.setdefault(key.lower(), []).append(value)
+    return out
+
+
+def _origins(lines: list[tuple[Origin, bool]], values: dict[str, list[str]], name: str,
+             more: tuple[str, ...]) -> dict[str, list[Origin | None]]:
+    """Which line each value comes from, None where we can't be sure."""
+    sure, seen = {}, set()
+    for origin, certain in lines:
+        key = RENAMED.get(origin.line.key, origin.line.key)
+        group = min(key, RIVAL.get(key, key))
+        if adds_up(key):
+            if certain:
+                sure.setdefault(key, []).append(origin)
+        elif group not in seen:
+            seen.add(group)
+            if certain:
+                sure[key] = [origin]
+    args = [a for o, certain in lines if certain and o.line.key != "ignoreunknown"
+            for a in ("-o", f"{o.line.keyword} {o.line.value}")]
+    try:
+        run = _ssh_g(["-F", "/dev/null", *more, "-o", "IgnoreUnknown=*", *args, "--", name], tty=True)
+    except (OSError, ValueError, NotChecked):  # ValueError is a NUL in some value
+        return {}
+    alone = _read_g(run.stdout) if run.returncode == 0 else {}
+    found = {}
+    for key, got in values.items():
+        mine, here = sure.get(key, []), []
+        for n, value in enumerate(got):
+            if not mine or value not in alone.get(key, []) or (not adds_up(key) and alone[key] != got):
+                here.append(None)
+            elif not adds_up(key):
+                here.append(mine[0])
+            else:
+                named = [o for o in mine if value in split_args(o.line.value)]
+                # ssh rewrites forwards, so those only go by position
+                here.append(named[0] if named else mine[n] if len(mine) == len(got) and alone[key] == got else None)
+        found[key] = here
+    return found
+
+
+def jump_chain(value: str, name: str, ask) -> list[Hop]:
+    """Everything between here and name, nearest first. ask(host, args) gives a hop's own settings."""
+    chain, owner, followed = [], name, {name.rpartition("@")[2]}
+    while value and value.lower() != "none":
+        new = []
+        for n, part in enumerate(value.split(",")):
+            m = _HOP.fullmatch(part)
+            host = m[3].strip("[]") if m else ""
+            user, port = ((m[2] or "")[:-1], (m[4] or "").strip(":/")) if m else ("", "")
+            more = (("-l", user) if user else ()) + (("-p", port) if port else ())
+            if n:  # ssh only reaches the first one by its own rules, the rest go through the one before
+                more += ("-o", "ProxyJump=none")
+            got = ask(host, more) if host else {}
+            user, address, port = (got.get(k, [d])[0] for k, d in (("user", user), ("hostname", ""), ("port", port)))
+            new.append((Hop(host or part, user, address, port, owner, got.get("proxycommand", [""])[0], "loop" in got), got))
+        first, got = new[0]
+        chain = [hop for hop, _ in new] + chain
+        if first.name in followed:
+            chain[0] = first._replace(circle=True)
+            break
+        followed.add(first.name)
+        value, owner = got.get("proxyjump", [""])[0], first.name
+    return chain
+
+
+def effective(path: str, doc: Document, name: str, agreed: bool | None = None, unread: str = "") -> Effective:
+    """What ssh would do with name, by its own account. doc is what's in path. Raises Rejected or NotChecked."""
+    sources, _, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"))
+    host = name.rpartition("@")[2]
+    lines = reach(doc, sources, host)
+    # canonicalizing asks DNS, and nobody expects that from just looking
+    written = {l.key for d in [doc] + [s.doc for s in sources] for l in d.lines}
+    more = tuple(a for k, v in CANONICAL.items() if k in written or (notes and k == "canonicalizehostname")
+                 for a in ("-o", v))
+    lookup = next((o for o, _ in lines if o.line.key in CANONICAL
+                   and (split_args(o.line.value) or ["no"])[0].lower() not in ("no", "false", "none")), None)
+
+    out: list[str] = []
+    problems = validate(path, name, agreed, out, more)
+    if problems:
+        raise Rejected(problems[0])
+    values = _read_g(out[0])
+    try:
+        defaults = _read_g(_ssh_g(["-F", "/dev/null", "--", host], tty=True).stdout)
+    except OSError as e:
+        raise NotChecked(f"can't run ssh: {e.strerror}") from None
+    if more:
+        for key in CANONICAL:  # these are our own answers, the config's show up below
+            values.pop(key, None)
+            defaults.pop(key, None)
+    for key in defaults:
+        values.setdefault(key, ["none"])
+    origins = {} if notes else _origins(lines, values, name, more)
+    settings = []
+    for key, got in values.items():
+        usual = defaults.get(key, [])
+        settings += [Setting(key, v, o, None if got == usual else usual)
+                     for v, o in zip(got, origins.get(key) or [None] * len(got))]
+    # ssh -G keeps quiet about a few, like UseKeychain
+    for origin, certain in lines:
+        key = RENAMED.get(origin.line.key, origin.line.key)
+        if key not in values and not adds_up(key) and key not in RIVAL and certain and not notes \
+                and origin.line.value.lower() != "none" and all(s.key != key for s in settings):
+            settings.append(Setting(key, origin.line.value, origin, []))
+
+    stuck = False
+
+    def ask(hop, args):
+        nonlocal stuck
+        out = []
+        try:
+            problems = [] if stuck else _judge(path, hop, agreed, out, more + args)
+            if out:
+                return _read_g(out[0])
+            if any("jumphost loop" in p.text for p in problems):
+                return {"loop": []}
+        except NotChecked:
+            stuck = True  # one timeout is enough
+        return {}
+    hops = jump_chain(values.get("proxyjump", [""])[0], name, ask)
+    return Effective(name, values, settings, hops, lookup, unread, bool(notes))
+
+
+def fill_tokens(path: str, name: str, values: dict[str, list[str]]) -> str | None:
+    """A key's path as ssh will open it. None if it has a token we don't know."""
+    known = {"%": "%", "d": "~", "n": name.rpartition("@")[2], "i": str(os.getuid()),
+             **{t: values.get(k, [""])[0] for t, k in (("h", "hostname"), ("p", "port"), ("r", "user"))}}
+    with suppress(KeyError, OSError):
+        known["u"] = getpass.getuser()
+    if "\ufffd" in path or any(t not in known for t in re.findall("%(.?)", path.replace("%%", ""))):
+        return None
+    try:
+        return _expand_env(re.sub("%(.)", lambda m: known[m[1]], path))
+    except _BadInclude:
+        return None
 
 
 # --- saving ---
@@ -3614,6 +3866,8 @@ class App:
                         self.message(f"Nothing matches {find}.")
                     else:
                         at = found[(found.index(at) + 1) % len(found)] if at in found else found[0]
+                elif key in ("v", "V"):
+                    self.view(alias, block)
                 elif readonly:
                     if key in ENTER + UNDO + (" ", "x", "X", "s", "S"):
                         self.message("This one is read-only.")
@@ -3988,6 +4242,275 @@ class App:
             lines[NOTE_ROWS - 1:] = [fit(lines[NOTE_ROWS - 1], self.scr.getmaxyx()[1] - 9).rstrip() + " ..."]
         return [[("# ", self.dim), (line, 0)] for line in lines]
 
+    # what ssh would really do
+
+    tried = ""  # last name they asked about
+
+    def view(self, alias: str | None, block: Block | None = None) -> None:
+        """Everything ssh ends up with for one host. Without an alias, ask for a name to try."""
+        name = alias or self.name_to_try(block)
+        if not name:
+            return
+        try:
+            found = self.effective(name)
+        except (NotChecked, ValueError) as e:  # ValueError is a NUL in the alias
+            self.message(f"Can't show what ssh would do: {e}")
+            return
+        except Rejected as e:
+            if "jumphost loop" in e.args[0].text:
+                self.message(f"ssh won't connect to {name}, it's set to jump through itself. Set Jump through to none "
+                             f"on {name} to stop that.", bad=True)
+                return
+            p = find_token(self.doc, e.args[0]._replace(alias=name.rpartition("@")[2]))
+            self.message(f"ssh rejects this config, so there's nothing to show. Fix {self.blame(p)[0]}", bad=True)
+            return
+        items = self.view_items(found, bool(alias))
+        note = ""
+        if block and block.kind == "host" and not host_matches(block.patterns, name.rpartition("@")[2]):
+            note = f"{name} doesn't match {' '.join(block.patterns)}, so nothing from there applies."
+        at, find, typing = 0, "", False
+        with self.layer():
+            while True:
+                wide = max(20, self.scr.getmaxyx()[1] - 3)
+                rows = max(len(wrap(i.help, wide)) for i in items)
+
+                def matches():
+                    want = find.lower()
+                    names = [i for i, x in enumerate(items) if want in f"{x.text[0][0]} {x.caption}".lower()]
+                    return names + [i for i, x in enumerate(items) if i not in names
+                                    and want in f"{x.text[1][0]} {x.help}".lower()]
+
+                def paint(item):
+                    footer = "Enter done  Ctrl-U clear" if typing else \
+                        f"Enter whole value  / find{'  N next' if find else ''}  Tab section  Esc back"
+                    unsaved = "With your unsaved changes. Connecting uses the saved file, so save first." \
+                        if self.store.modified(self.doc) else ""
+                    y, height = self.frame(f"{tilde(self.store.target)} > {name}, what ssh will do", footer,
+                                           note or unsaved, item.caption, item.help, rows)
+                    if typing:
+                        width = self.scr.getmaxyx()[1]
+                        self.put(1, " " * (width - 1))
+                        x = self.put(1, "Find: ", self.accent, 1)
+                        x = self.put(1, cut_start(find, width - x - 12), 0, x)
+                        self.caret = 1, x
+                        self.put(1, "" if matches() else "  no match", self.warn, x)
+                    return y, 1, height, self.scr.getmaxyx()[1] - 2
+
+                at, key = self.menu(items, paint, at, typing)
+                if typing:
+                    if key == ESC or key in ENTER:
+                        typing = False
+                    elif self.typed(find, key) != find:
+                        find = self.typed(find, key)
+                        at = next(iter(matches()), at)
+                elif key == ESC:
+                    return
+                elif key == "/":
+                    find, typing = "", True
+                elif key in ("n", "N") and find:
+                    hits = matches()
+                    if not hits:
+                        self.message(f"Nothing matches {find}.")
+                    else:
+                        at = hits[(hits.index(at) + 1) % len(hits)] if at in hits else hits[0]
+                elif key in ENTER or key == " ":
+                    item = items[at]
+                    self.confirm(item.text[0][0].strip(), [item.text[1][0].strip() or "Not set.", "", item.help],
+                                 {"c": "close"})
+
+    def name_to_try(self, block: Block | None) -> str | None:
+        fits = block and block.kind == "host" and host_matches(block.patterns, self.tried.rpartition("@")[2])
+        name = self.tried if fits or not block or block.kind != "host" else ""
+        while True:
+            name = self.prompt("What would ssh do for this name?", name, "Host",
+                               "This isn't a single host, so type a name to try, like foo.example.com. "
+                               "You see which settings it would get. Nothing connects.")
+            if not name:
+                return None
+            if "://" in name or alias_error(name.rpartition("@")[2]):
+                self.message("Just one name, the way you'd type it after ssh.")
+                continue
+            self.tried = name
+            return name
+
+    def effective(self, name: str) -> Effective:
+        # with -F ssh skips the system-wide file, so ours have to go in one
+        system = None if self.config_arg else system_config()
+        both = with_system(self.doc, system, os.path.join(ssh_home(), ".ssh")) if system else None
+        if not both:
+            return effective(self.store.copy, self.doc, name, self.agreed, system or "")
+        try:
+            path = self.store._temp(both.to_bytes(), os.path.dirname(self.store.copy))
+        except OSError as e:
+            raise NotChecked(f"can't write a working copy: {e.strerror}") from None
+        try:
+            return effective(path, both, name, self.agreed)
+        finally:
+            with suppress(OSError):
+                os.unlink(path)
+
+    def origin_text(self, origin: Origin | None, short: bool = False) -> str:
+        if not origin:
+            return ""
+        block = origin.block
+        name = "the top of the file" if block.kind == "preamble" else "Defaults" if block.patterns == ["*"] else \
+            f"Host {' '.join(block.patterns)}"
+        if not origin.path:
+            return f"{name}, line {origin.lineno}"
+        file = tilde(origin.path)
+        return f"{file}, line {origin.lineno}" if short else \
+            f"{file}, line {origin.lineno}" + ("" if block.kind == "preamble" else f", under Host {' '.join(block.patterns)}")
+
+    def view_items(self, found: Effective, listed: bool) -> list[Item]:
+        items, by_key = [], {}
+        for s in found.settings:
+            by_key.setdefault(s.key, []).append(s)
+
+        def add(head, label, value, name, help, tail="", origin=None, strong=True):
+            if origin:
+                raw = origin.line.raw.strip()
+                help = f"From {self.origin_text(origin)}: {raw if cells(raw) <= 120 else fit(raw, 120) + '...'}  {help}"
+                tail = (tail or []) + [(f"  from {self.origin_text(origin, True)}", self.dim)]
+            items.append(Item([(pad(label, LABEL - 1) + " ", 0), (value, curses.A_BOLD if strong else self.dim)],
+                              head, name, help, tail))
+
+        def one(key):
+            return by_key.get(key, [Setting(key, "", None, None)])[0]
+
+        # the way there, in the order ssh goes about it
+        head = f"Connecting to {found.name}"
+        command = " ".join(map(shlex.quote, ssh_command(found.name, self.config_arg)))
+        add(head, "Command", command, "Command",
+            "What sshcfg runs when you press Enter on this host in the list. It works in any terminal too." if listed
+            else "What you'd type to connect. sshcfg only runs it for hosts in the list.")
+        address, user, port = one("hostname"), one("user"), one("port")
+        bare = found.name.rpartition("@")[2]
+        add(head, "Address", address.value, "HostName", FIELD["hostname"].help,
+            [("  the name itself, no address is set", self.dim)] if not address.origin and address.value == bare else "",
+            address.origin)
+        if found.lookup:
+            add(head, "Name lookup", "ssh asks DNS first", found.lookup.line.keyword,
+                "ssh may swap the name for the full one DNS gives it, and then the address and settings can differ from "
+                "what's here. sshcfg didn't look it up.", [("  not done here", self.warn)], found.lookup)
+        add(head, "User", user.value, "User", FIELD["user"].help,
+            [("  your name on this machine", self.dim)] if user.default is None else "", user.origin)
+        add(head, "Port", port.value, "Port", FIELD["port"].help,
+            [("  the default", self.dim)] if port.default is None and not port.origin else "", port.origin)
+        self.view_route(found, head, one, add)
+        self.view_keys(found, head, by_key, add)
+        if found.unread:
+            add(head, "Not included", tilde(found.unread), "",
+                "ssh reads this system-wide file after yours. It has Match exec or an Include sshcfg can't follow, so "
+                "it's left out here. Settings in your own config win over it.", [("  system-wide settings", self.warn)])
+        if found.unsure:
+            add(head, "Sources", "unknown", "Include", "The config has an Include only ssh can follow. The values are "
+                "right, but sshcfg can't tell which line they come from.")
+
+        shown = {"hostname", "user", "port", "proxyjump", "proxycommand", "identityfile", "certificatefile"}
+        rank = {f.key: n for n, f in enumerate(FIELDS)}
+        rest = sorted((s for s in found.settings if s.key not in shown),
+                      key=lambda s: (s.default is None, rank.get(s.key, len(rank)), "" if s.key in rank else s.key))
+        words = {l.key: l.keyword for d in [self.doc] + [s.doc for s in self.sources] for l in d.lines if l.keyword}
+        for s in rest:
+            field = FIELD.get(s.key)
+            help = field.help if field else NO_HELP
+            if s.key not in found.values:
+                help = f"ssh doesn't report this one, so this is just what the config says. {help}"
+            elif s.default is not None:
+                usual = ", ".join(self.view_value(s.key, v) for v in s.default) or "nothing"
+                if not field and cells(usual) <= 60:
+                    help = f"ssh's own default is {usual}. {help}"
+                if not s.origin and not found.unsure:
+                    help = "sshcfg can't tell which line this comes from. Another setting or a Match block may cause " \
+                        f"it. {help}"
+            keyword = field.name if field else words.get(s.key, s.key)
+            add("Everything else, same as ssh's defaults" if s.default is None else "Different from ssh's defaults",
+                field.label if field else keyword, self.view_value(s.key, s.value), keyword, help, "", s.origin,
+                s.default is not None)
+        return items
+
+    @staticmethod
+    def view_value(key: str, value: str) -> str:
+        """ssh's spelling, in the form's words."""
+        if key in RAW_KEYS:
+            return value
+        if key in ("connecttimeout", "serveraliveinterval", "controlpersist", "addkeystoagent") and \
+                value.isdigit() and int(value):
+            return f"{value} seconds"
+        return {"true": "yes", "false": "no"}.get(value, value)
+
+    def view_route(self, found: Effective, head: str, one, add) -> None:
+        jump, command = one("proxyjump"), one("proxycommand")
+        for n, hop in enumerate(found.hops, 1):
+            where = f"[{hop.address}]" if ":" in hop.address else hop.address
+            text = hop.name + (f"  ({hop.user}@{where}:{hop.port})" if where else "")
+            help = f"Stop {n} of {len(found.hops)} on the way there. " if len(found.hops) > 1 else ""
+            tail = []
+            if hop.circle:
+                tail = [("  goes in circles", self.bad)]
+                help += f"{hop.owner} is reached through {hop.name}, which itself leads back here. This can't connect. "
+            elif not where:
+                tail = [("  couldn't look it up", self.warn)]
+            elif hop.command:
+                help += f"ssh gets to it with its proxy command: {hop.command}  "
+            if hop.owner != found.name:
+                help += f"It's here because {hop.owner} needs it. "
+                if not tail:
+                    tail = [(f"  to reach {hop.owner}", self.dim)]
+            add(head, "Jump through" if n == 1 else "Then through", text, "ProxyJump", help + FIELD["proxyjump"].help,
+                tail, jump.origin if hop.owner == found.name else None)
+        if command.value:
+            add(head, "Proxy command", command.value, "ProxyCommand", FIELD["proxycommand"].help, "", command.origin)
+
+    def view_keys(self, found: Effective, head: str, by_key: dict[str, list[Setting]], add) -> None:
+        def value(key, default=""):
+            return found.values.get(key, [default])[0]
+
+        help = FIELD["identityfile"].help
+        methods = value("preferredauthentications")
+        why = f"{FIELD['pubkeyauthentication'].label} is off" if value("pubkeyauthentication") in ("no", "false") else \
+            f"{FIELD['preferredauthentications'].label} leaves out publickey" \
+            if methods and "publickey" not in methods.split(",") else ""
+        if why:
+            add(head, "Keys", f"none tried, {why}", "IdentityFile", f"ssh won't log in with a key here. {help}")
+            return
+
+        def state(path):
+            real = fill_tokens(path, found.name, found.values)
+            if real is None or not key_missing(real):
+                return ""
+            if not key_missing(real + ".pub"):
+                return [("  only the .pub is here", self.warn)]
+            return [("  not found", self.bad)]
+
+        only = value("identitiesonly") in ("yes", "true")
+        socket = value("identityagent") or os.environ.get("SSH_AUTH_SOCK", "")
+        if socket and socket.lower() != "none":
+            gone = socket.startswith(("/", "~")) and key_missing(socket)
+            add(head, "Keys in your agent", "first, but only the ones below" if only else "first, all of them",
+                "IdentityAgent", "Keys ssh-agent or your password manager holds go before the files, the ones listed "
+                "below ahead of the rest. sshcfg doesn't look at which it has. " + FIELD["identityagent"].help,
+                [("  no agent there", self.warn)] if gone else "")
+        for s in by_key.get("certificatefile", []):
+            add(head, "Certificate", s.value, "CertificateFile", "Goes together with its key, and before plain ones.",
+                state(s.value), s.origin)
+        keys = [s for s in by_key.get("identityfile", []) if s.value.lower() != "none"]
+        standard = bool(keys) and keys[0].default is None and not keys[0].origin
+        if standard:
+            names = ", ".join(s.value for s in keys)
+            help = f"No key is set, so ssh tries its standard names: {names}. {help}"
+            keys = [s for s in keys if not key_missing(s.value)]
+        for n, s in enumerate(keys, 1):
+            tail = state(s.value)
+            if tail and tail[0][1] == self.warn:
+                about = "ssh can use this one if your agent holds the private part. "
+            else:
+                about = "ssh skips it, the file isn't there. " if tail else ""
+            add(head, f"Key {n}", s.value, "IdentityFile", about + help,
+                tail or ([("  standard name", self.dim)] if standard else ""), s.origin)
+        if not keys:
+            add(head, "Key files", "none, no standard key exists" if standard else "none", "IdentityFile", help)
+
     # host list
 
     def finder(self) -> Finder:
@@ -4193,6 +4716,8 @@ class App:
             self.copy(row)
         elif key == "a":
             self.add()
+        elif key == "v":
+            self.view(row and row.alias, row and row.block)
         elif key == "g":
             self.edit_block(self.doc, None, None)
         elif key == "e" and row:

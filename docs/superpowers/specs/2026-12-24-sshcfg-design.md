@@ -274,6 +274,18 @@ Tested on OpenSSH 10.2p1:
 - Renamed hosts keep their entry and deleted ones lose it, both on save. Hosts edited by hand elsewhere leave an entry nobody sees until it's cleared
 - Root doesn't write into another user's folder, `sudo` can keep `HOME`
 
+## What ssh ends up with
+
+**[call]** `V` in the list or a form shows the result of `ssh -G` on the working copy. The form's notes are a static guess, this is ssh's own answer. For rows that aren't a single host it asks for a name.
+
+- It goes through `validate`, so the `Match exec` rules hold here too. A config ssh rejects has no answer, so there's only a message.
+- `ssh -G` doesn't say where a value comes from. sshcfg walks the files in ssh's order to find the line, then runs `ssh -G -F /dev/null` with just the lines it found as `-o` options. A line gets named only if ssh gets the same value from it, which also covers ssh's own spellings, like 120 for 2m. Past a `Match` that sets the same option there's no claim.
+- Without `-F`, ssh also reads the system-wide config. The view checks a temp copy with an `Include` of that file at the end. If the file has `Match exec` or an `Include` sshcfg can't follow, it's left out and the view says so: nobody was asked about those.
+- If the config canonicalizes names, the view turns that off for its own runs and says so. Looking shouldn't cause DNS traffic.
+- ssh reaches the first jump host by that host's own settings, its own jump included, and the others through the one before. The chain follows that, and flags one that leads back to itself.
+- `-T` overrides `RequestTTY`, so these runs leave it out.
+- It never asks the agent what it holds, that can pop up a password manager.
+
 ## Command line
 
 **[call]** `sshcfg [-F file] [filter ...]`, or `--list [--long]`, `--check`, `--version`, `--help`. `-F` picks another config, works with all of them and is passed on to `ssh`.

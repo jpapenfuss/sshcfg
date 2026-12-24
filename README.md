@@ -88,6 +88,7 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `C` | Copy a host under a new alias |
 | `D` | Delete |
 | `G` | Edit the defaults (`Host *`) |
+| `V` | See what ssh will really do for this host |
 | `/` | Filter, see below |
 | `O` | Order: as in the file, by name or recently used first |
 | `B` | Look through the backups |
@@ -103,6 +104,7 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `X` | Unset it |
 | `/`, then `N` | Find a setting by name or description, next match |
 | `Tab` | Next section |
+| `V` | See what ssh will really do for this host |
 | `U`, `Ctrl-Z` | Undo, back to when you opened the form |
 | `S` | Save |
 | `?` | Help |
@@ -194,6 +196,29 @@ It shows under the host list, and `Note` in the form changes it. Long ones wrap 
 
 Switched-off settings like `#Port 2222`, headings like `#### PROD ####` and editor lines like `# vim:` aren't notes. They're left alone, and the form says when a host has some. If it's unclear, sshcfg assumes it's a setting. Copying a host copies its note, not those.
 
+## What ssh will really do
+
+`V` shows what ssh ends up with for a host, unsaved changes included. It asks ssh itself, so it counts everything: defaults, included files, `Match` blocks and, unless you use `-F`, the system-wide `/etc/ssh/ssh_config`.
+
+```
+ Connecting to db1
+   Command                 ssh -- db1
+   Address                 10.0.0.9  from ~/work, line 2
+   User                    admin  from ~/work, line 3
+   Port                    22  the default
+   Jump through            bastion  (ops@bastion.example.com:22)
+   Keys in your agent      first, all of them
+   Key 1                   ~/.ssh/id_work  not found
+
+ Different from ssh's defaults
+   Compress traffic        yes  from Defaults, line 23
+```
+
+- On `Defaults` or a wildcard like `*.example.com` it asks for a name to try. That works for any name, also one that isn't in the config.
+- `from` names the line a value comes from. If a `Match` block could have set it, or one setting changes another, there's no `from`.
+- Nothing connects and nothing gets looked up. If `CanonicalizeHostname` is on, ssh asks DNS for the full name first, and the view says so.
+- It needs a config ssh accepts, and permission to check it if there's a `Match exec`.
+
 ## What it does to your file
 
 - **Edits in place.** Only the lines you change are touched. Comments, order, indentation and options it doesn't know stay as they are.
@@ -210,7 +235,7 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 ## Limits
 
 - `Match` blocks and hosts from `Include`d files are read-only.
-- The "from" and "ignored" notes and `via:` don't take `Match` blocks or included files into account.
+- The "from" and "ignored" notes in the form and `via:` don't take `Match` blocks or included files into account. `V` does.
 - Renaming a host updates the `ProxyJump`s in this file, not in included ones.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
 - The smallest usable terminal is 60x10. The help text needs a few more rows than that.

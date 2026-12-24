@@ -1,0 +1,389 @@
+import os
+import re
+import tempfile
+import unittest
+from unittest import mock
+
+from helpers import doc, fake_ssh, load, write
+from test_edit import EditCase
+
+m = load()
+
+
+class EffectiveTests(unittest.TestCase):
+    """What ssh says, and which line gets the credit."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+        self.marker = os.path.join(self.dir, "marker")
+
+    def file(self, name, text):
+        return write(os.path.join(self.dir, name), text)
+
+    def ask(self, text, name="a", agreed=None):
+        return m.effective(self.file("c", text), doc(text), name, agreed)
+
+    def origin(self, found, key, value=None):
+        """(file, line) that gets the credit, None without a claim."""
+        o = next(s for s in found.settings if s.key == key and value in (None, s.value)).origin
+        return o and (o.path and os.path.basename(o.path), o.lineno)
+
+    def test_first_line_wins(self):
+        found = self.ask("User top\nHost a\n  User u\n  Port 7\nHost *\n  Port 8\n  Compression yes\n")
+        self.assertEqual((found.values["user"], found.values["port"]), (["top"], ["7"]))
+        self.assertEqual([self.origin(found, k) for k in ("user", "port", "compression", "loglevel")],
+                         [(None, 1), (None, 4), (None, 7), None])
+
+    def test_defaults_are_marked(self):
+        found = self.ask("Host a\n  Compression yes\n  ForwardAgent no\n")
+        default = {s.key: s.default for s in found.settings}
+        self.assertEqual((default["compression"], default["forwardagent"]), (["no"], None))
+
+    def test_included_files_in_order(self):
+        inner = self.file("inner", "Host a\n  User inner\n")
+        inc = self.file("inc", f"Host b\n  Port 1\nHost a\n  Port 2\n  Include {inner}\n")
+        found = self.ask(f"Include {inc}\nHost a\n  Port 3\n  User late\n  Compression yes\n")
+        self.assertEqual([self.origin(found, k) for k in ("port", "user", "compression")],
+                         [("inc", 4), ("inner", 2), (None, 5)])
+
+    def test_include_under_another_host(self):
+        inc = self.file("inc", "Port 2\n")
+        found = self.ask(f"Host b\n  Include {inc}\nHost a\n  Port 3\n")
+        self.assertEqual((found.values["port"], self.origin(found, "port")), (["3"], (None, 4)))
+
+    def test_rewritten_values_keep_their_line(self):
+        found = self.ask("Host a\n  HostName %h.x\n  ConnectTimeout 2m\n  HostKeyAlgorithms +ssh-rsa\n"
+                         "  ControlPath /tmp/%C\n  SetEnv A=1 \"B=2 3\"\n  ChallengeResponseAuthentication no\n")
+        self.assertEqual(found.values["hostname"], ["a.x"])
+        for n, key in enumerate(("hostname", "connecttimeout", "hostkeyalgorithms", "controlpath", "setenv",
+                                 "kbdinteractiveauthentication"), 2):
+            self.assertEqual(self.origin(found, key), (None, n), key)
+
+    def test_options_that_add_up(self):
+        found = self.ask("Host a\n  IdentityFile \"/k/my key\"\n  LocalForward 8080 localhost:80\n  SendEnv LANG FOO\n"
+                         "Host *\n  IdentityFile /k/b\n  LocalForward 8081 localhost:81\n  SendEnv BAR\n")
+        self.assertEqual([self.origin(found, "identityfile", v) for v in found.values["identityfile"]],
+                         [(None, 2), (None, 6)])
+        self.assertEqual([self.origin(found, "localforward", v) for v in found.values["localforward"]],
+                         [(None, 3), (None, 7)])
+        self.assertEqual([self.origin(found, "sendenv", v) for v in ("LANG", "FOO", "BAR")],
+                         [(None, 4), (None, 4), (None, 8)])
+
+    def test_no_claim_past_a_match(self):
+        found = self.ask("Match user nobody-here\n  Port 1\nHost a\n  Port 2\n  Compression yes\n")
+        self.assertEqual(found.values["port"], ["2"])
+        self.assertIsNone(self.origin(found, "port"))
+        self.assertEqual(self.origin(found, "compression"), (None, 5))
+        # same value in both, so ssh's answer can't tell them apart
+        self.assertIsNone(self.origin(self.ask("Match user nobody-here\n  Port 2\nHost a\n  Port 2\n"), "port"))
+
+    def test_no_claim_for_side_effects(self):
+        # changing the known hosts file turns this one off
+        found = self.ask("Host a\n  UserKnownHostsFile /tmp/x\n")
+        self.assertIsNone(self.origin(found, "updatehostkeys"))
+
+    def test_request_tty_is_the_configs(self):
+        self.assertEqual(self.ask("Host a\n  RequestTTY yes\n").values["requesttty"], ["true"])
+
+    def test_unknown_options_dont_cost_the_rest(self):
+        found = self.ask("IgnoreUnknown Foo\nHost a\n  Foo x\n  Port 2\n")
+        self.assertEqual(self.origin(found, "port"), (None, 4))
+        self.assertNotIn("foo", found.values)
+        self.assertEqual(self.origin(found, "foo"), (None, 3))
+
+    def test_user_in_the_name(self):
+        found = self.ask("Host a\n  User u\n  Port 2\n", "joe@a")
+        self.assertEqual(found.values["user"], ["joe"])
+        self.assertIsNone(self.origin(found, "user"))
+        self.assertIsNotNone(next(s for s in found.settings if s.key == "user").default)
+        self.assertEqual(self.origin(found, "port"), (None, 3))
+
+    def test_rejected(self):
+        with self.assertRaises(m.Rejected) as e:
+            self.ask("Host b\n  Port x\n")
+        self.assertEqual(e.exception.args[0].line, 2)
+
+    def test_consent(self):
+        text = f'Match exec "touch {self.marker}"\n  Port 2\n'
+        for agreed in (None, False):
+            with self.assertRaises(m.NotChecked):
+                self.ask(text, agreed=agreed)
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertEqual(self.ask(text, agreed=True).values["port"], ["2"])
+        self.assertTrue(os.path.exists(self.marker))
+
+    def test_no_dns(self):
+        text = "Host a\n  ProxyJump b\nHost *\n  CanonicalizeHostname always\n  CanonicalDomains x.invalid\n"
+        with mock.patch.object(m, "_ssh_g", wraps=m._ssh_g) as ssh:
+            found = self.ask(text)
+        for call in ssh.call_args_list:
+            args = call[0][0]
+            if "/dev/null" not in args or "Port" in args:
+                self.assertIn("CanonicalizeHostname=no", args)
+        self.assertEqual(found.lookup.lineno, 4)
+        # shows what the config says, not our override
+        self.assertEqual([s.value for s in found.settings if s.key == "canonicalizehostname"], ["always"])
+        self.assertIsNone(self.ask("Host a\n  CanonicalizeHostname no\n").lookup)
+
+    def test_unfollowed_include_claims_nothing(self):
+        found = self.ask("Include %h.conf\nHost a\n  Port 2\n", agreed=True)
+        self.assertTrue(found.unsure)
+        self.assertEqual(found.values["port"], ["2"])
+        self.assertFalse([s for s in found.settings if s.origin])
+
+    def chain(self, text, name="a"):
+        return [(h.name, h.owner, h.circle) for h in self.ask(text, name).hops]
+
+    def test_jump_chain(self):
+        text = ("Host a\n  ProxyJump me@b:2200,c\nHost b\n  HostName b.x\n  ProxyJump d\n"
+                "Host c\n  ProxyJump nope\nHost d\n  User u\n  ProxyCommand nc %h %p\n")
+        # c is reached through b, whatever c's own block says
+        self.assertEqual(self.chain(text), [("d", "b", False), ("b", "a", False), ("c", "a", False)])
+        d, b, _ = self.ask(text).hops
+        self.assertEqual((b.user, b.address, b.port), ("me", "b.x", "2200"))
+        self.assertEqual((d.user, d.command), ("u", "nc %h %p"))
+        self.assertEqual(self.chain("Host a\n  ProxyJump none\nHost *\n  ProxyJump b\n"), [])
+
+    def test_jumps_through_itself(self):
+        # the usual slip: a bastion set for every host, itself included
+        text = "Host *\n  ProxyJump b\n"
+        self.assertEqual(self.chain(text), [("b", "a", True)])
+        with self.assertRaises(m.Rejected) as e:
+            self.ask(text, "b")
+        self.assertIn("jumphost loop", e.exception.args[0].text)
+        # c is reached through b, so its own jump doesn't matter
+        self.assertEqual(self.chain("Host a\n  ProxyJump b,c\nHost c\n  ProxyJump c\n"),
+                         [("b", "a", False), ("c", "a", False)])
+
+    def test_jumps_in_circles(self):
+        self.assertEqual(self.chain("Host a\n  ProxyJump b\nHost b\n  ProxyJump a\n"),
+                         [("a", "b", True), ("b", "a", False)])
+
+    def test_hung_hop_costs_one_timeout(self):
+        asked = []
+
+        def ask(text, agreed=None):
+            real = m._judge
+
+            def judge(path, alias, *args):
+                if alias == "a":
+                    return real(path, alias, *args)
+                asked.append(alias)
+                raise m.NotChecked("slow")
+            with mock.patch.object(m, "_judge", judge):
+                return self.ask(text)
+        found = ask("Host a\n  ProxyJump b,c,d\n")
+        self.assertEqual([(h.name, h.address) for h in found.hops], [("b", ""), ("c", ""), ("d", "")])
+        self.assertEqual(asked, ["b"])
+
+    def test_system_wide_file(self):
+        extra = self.file("extra", "Host *\n  ForwardAgent yes\n")
+        path = self.file("sys conf", f"Include {extra}\nHost *\n  Port 9\n  Compression yes\n")
+        mine = doc("Host a\n  Port 2")  # no newline at the end
+        both = m.with_system(mine, path, self.dir)
+        self.assertEqual(mine.to_bytes(), b"Host a\n  Port 2")
+        found = m.effective(self.file("c", both.to_bytes()), both, "a")
+        self.assertEqual(found.values["port"], ["2"])
+        self.assertEqual([self.origin(found, k) for k in ("port", "compression", "forwardagent")],
+                         [(None, 2), ("sys conf", 4), ("extra", 2)])
+
+    def test_system_wide_file_only_without_an_f(self):
+        path = self.file("sys", "Host *\n  Port 9\n")
+        app = m.App.__new__(m.App)
+        app.store = m.Store(self.file("c", "Host a\n  User u\n"))
+        self.addCleanup(app.store.close)
+        app.doc = app.store.load()
+        before = os.listdir(self.dir)
+        with mock.patch.object(m, "system_config", return_value=path):
+            for arg, port in ((None, "9"), ("c", "22")):
+                app.config_arg = arg
+                self.assertEqual(app.effective("a").values["port"], [port])
+            app.config_arg = None
+            self.file("sys", "Match exec true\n  Port 9\n")
+            found = app.effective("a")
+        self.assertEqual((found.values["port"], found.unread), (["22"], path))
+        self.assertEqual(os.listdir(self.dir), before)
+
+    def test_system_wide_file_we_cant_read_safely(self):
+        for text in (f'Match exec "touch {self.marker}"\n', "Include %h\n", "Include conf.d/*\n"):
+            self.assertIsNone(m.with_system(doc("Host a\n"), self.file("sys", text), self.dir), text)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_key_tokens(self):
+        values = {"hostname": ["h.x"], "port": ["22"], "user": ["u"]}
+        for path, want in (("~/.ssh/%n-%h-%p-%r", "~/.ssh/a-h.x-22-u"), ("%d/k%%", "~/k%"), ("/%C", None),
+                           ("/${NOPE_X}", None), ("/plain", "/plain"), ("/\ufffd", None)):
+            self.assertEqual(m.fill_tokens(path, "me@a", values), want, path)
+
+
+BASE = """\
+Host web1
+  HostName 10.0.0.5
+  User deploy
+  Port 2222
+  IdentityFile ~/.ssh/id_work
+  IdentityFile ~/.ssh/id_gone
+  ProxyJump bastion
+
+Host bastion
+  HostName b.example.com
+
+Host *.x
+  User u
+
+Host *
+  Compression yes
+"""
+
+
+class ViewTests(EditCase):
+    SEEN = "what ssh will do"
+
+    def open(self, text=BASE, host="web1", **env):
+        t = self.start(text, **env)
+        self.pick(t, host, "V")
+        return t
+
+    def row(self, t, label):
+        t.redraw()
+        return next((" ".join(l[2:].split()) for l in t.lines() if l[3:].startswith(label)), None)
+
+    def test_summary(self):
+        write(os.path.join(self.ssh_dir, "id_work"), "x")
+        t = self.start(BASE, SSH_AUTH_SOCK="")
+        t.resize(40, 110)
+        t.send("V", self.SEEN)
+        self.assertRegex(self.row(t, "Command"), rf"^>? ?Command ssh -F {re.escape(self.config[:20])}")
+        self.assertEqual(self.row(t, "Address"), "Address 10.0.0.5 from Host web1, line 2")
+        self.assertEqual(self.row(t, "User"), "User deploy from Host web1, line 3")
+        self.assertEqual(self.row(t, "Port"), "Port 2222 from Host web1, line 4")
+        self.assertIn("bastion (", self.row(t, "Jump through"))
+        self.assertIn("@b.example.com:22)", self.row(t, "Jump through"))
+        self.assertEqual(self.row(t, "Key 1"), "Key 1 ~/.ssh/id_work from Host web1, line 5")
+        self.assertEqual(self.row(t, "Key 2"), "Key 2 ~/.ssh/id_gone not found from Host web1, line 6")
+        self.assertEqual(self.row(t, "Compress"), "Compress traffic yes from Defaults, line 16")
+        self.assertIsNone(self.row(t, "Keys in your agent"))
+        self.assertEqual(t.connects(), [])
+
+    def test_whole_command(self):
+        t = self.open()
+        t.wait_for(self.SEEN)
+        t.send("\r", "C close")
+        inside = "".join(l.strip()[1:-1].strip() for l in t.lines() if l.strip()[:1] in "│|" and l.strip())
+        self.assertIn(f"-F{self.config}--web1", inside.replace(" ", ""))
+        t.send("\x1b", "Tab section")
+
+    def test_back_to_the_same_row(self):
+        t = self.open(host="bastion")
+        t.wait_for(self.SEEN)
+        t.send("\x1b", "Q quit")
+        self.assertIn("> bastion", t.redraw())
+        t.send("e", "Esc back")
+        self.pick(t, "Compress traffic")  # sets it, so there's something unsaved
+        before = t.redraw()
+        t.send("v", self.SEEN)
+        self.assertIn("unsaved changes. Connecting uses the saved file", t.screen())
+        self.assertIn("from Host bastion, line 11", self.row(t, "Compress") or t.screen())
+        t.send("\x1b", "Enter change")
+        self.assertEqual(t.redraw().replace(" U brings it back.", ""), before)
+        self.assertEqual(self.text(), BASE)
+        self.assertEqual(len(self.temps()), 1)
+
+    def test_included_host(self):
+        inc = write(os.path.join(self.home, "work"), "Host db1\n  HostName 10.0.0.9\n")
+        t = self.open(f"Include {inc}\n" + BASE, "db1")
+        t.wait_for(self.SEEN)
+        self.assertEqual(self.row(t, "Address"), "Address 10.0.0.9 from ~/work, line 2")
+        t.send("\x1b", "Q quit")
+        t.send("e", "Read-only")
+        t.send("v", self.SEEN)
+
+    def test_wildcard_asks_for_a_name(self):
+        t = self.open(host="*.x")
+        t.wait_for("What would ssh do for this name?")
+        self.type(t, "two words")
+        t.wait_for("Just one name")
+        self.type(t, "foo.x")
+        t.wait_for("> foo.x, " + self.SEEN)
+        self.assertEqual(self.row(t, "User"), "User u from Host *.x, line 13")
+        self.assertEqual(self.row(t, "Address"), "Address foo.x the name itself, no address is set")
+        t.send("\x1b", "Q quit")
+        t.send("v\r", "> foo.x, " + self.SEEN)  # remembers it
+        t.send("\x1b", "Q quit")
+        t.send("v", "What would ssh")
+        self.type(t, "foo.y")
+        t.wait_for("foo.y doesn't match *.x")
+        t.send("\x1b", "Q quit")
+        t.send("v", "What would ssh")
+        t.send("\x1b", "Q quit")
+        self.assertIn("> *.x", t.redraw())
+
+    def test_empty_config(self):
+        t = self.start("", "No hosts yet")
+        t.send("v", "What would ssh")
+        self.type(t, "foo")
+        t.wait_for("> foo, " + self.SEEN)
+
+    def test_accepted_error(self):
+        t = self.edit("web1", BASE)
+        self.pick(t, "Port")
+        self.type(t, "x")
+        t.send("a", "can't save")
+        t.send("v", "ssh rejects this config")
+        self.assertIn("Port on web1 (line 4)", t.redraw())
+        self.assertNotIn(self.SEEN, t.screen())
+
+    def test_jumps_through_itself(self):
+        t = self.open("Host b\n  Compression yes\nHost *\n  ProxyJump b\n", "b")
+        t.wait_for("it's set to jump through itself")
+
+    def test_unchecked(self):
+        marker = os.path.join(self.home, "marker")
+        t = self.start(BASE + f'Match exec "touch {marker}"\n', "[y/N]")
+        t.send("n\r", "Q quit")
+        t.send("v", "Can't show what ssh would do")
+        self.assertIn("checking is off", t.redraw())
+        self.assertFalse(os.path.exists(marker))
+
+    def test_hung_ssh(self):
+        slow = f'[ -e {self.home}/slow ] && exec sleep 30\nexec /usr/bin/ssh "$@"\n'
+        fake_ssh(self.bin, slow)
+        t = self.start(BASE)
+        write(os.path.join(self.home, "slow"), "")
+        t.send("v")
+        t.wait_for("took too long", 12)
+        self.assertIn("> web1", t.redraw())
+
+    def test_find(self):
+        t = self.open()
+        t.wait_for(self.SEEN)
+        t.send("/loglev\r", "> loglevel")
+        t.send("/zzz", "no match")
+        t.send("\r\x1b", "Q quit")
+
+    def test_keys_off(self):
+        t = self.open("Host web1\n  PubkeyAuthentication no\n")
+        t.wait_for("none tried, Public key login is off")
+
+    def test_agent(self):
+        t = self.open("Host web1\n  IdentityAgent /nope/sock\n  IdentitiesOnly yes\n")
+        t.wait_for("first, but only the ones below no agent there")
+
+    def test_pub_only(self):
+        write(os.path.join(self.ssh_dir, "id_work.pub"), "x")
+        self.open("Host web1\n  IdentityFile ~/.ssh/id_work\n").wait_for("only the .pub is here")
+
+    def test_small_ascii_screen(self):
+        t = self.start(BASE.replace("10.0.0.5", "x" * 200), LC_ALL="C")
+        t.resize(10, 60)
+        t.send("v", self.SEEN)
+        t.send("j")
+        self.assertRegex(self.row(t, "Address"), r"x{20,}~")
+        self.assertIn("Esc back", t.screen())
+        self.assertTrue(all(l.isascii() for l in t.lines()))
+
+
+if __name__ == "__main__":
+    unittest.main()
