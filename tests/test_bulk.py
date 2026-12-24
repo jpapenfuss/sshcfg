@@ -1,0 +1,406 @@
+import os
+import unittest
+
+from helpers import load, write
+from test_edit import EditCase
+
+m = load()
+
+HOSTS = """\
+Host web1
+  HostName 10.0.0.1
+  User deploy
+
+Host web2
+  HostName 10.0.0.2
+  User admin # why
+
+Host web3
+  HostName 10.0.0.3
+
+Host db1 db
+  HostName 10.0.0.9
+  User admin
+
+Host *.lab
+  User lab
+
+Host *
+  Compression yes
+"""
+
+
+class BulkCase(EditCase):
+    def saved(self, t):
+        self.save(t)
+        return self.text()
+
+    def stars(self, t):
+        t.redraw()
+        return [l[3:].split()[0] for l in t.lines() if l[:1] == "*"]
+
+    def back(self, t, expect):
+        """Esc on its own, or the next letter counts as Alt."""
+        t.send("\x1b", expect)
+        t.pump(0.1)
+
+    def marked(self, keys, text=HOSTS, **env):
+        t = self.start(text, **env)
+        t.wait_for("Shared settings")
+        t.send(keys)
+        return t
+
+
+class MarkTests(BulkCase):
+    def test_space_marks_and_moves_down(self):
+        t = self.marked(" ")
+        t.wait_for("1 marked")
+        self.assertTrue(any(l.startswith("*  web1") for l in t.lines()), t.lines())
+        self.assertIn("> web2", t.redraw())
+        t.send("k", "> web1")
+        self.assertTrue(any(l.startswith("*> web1") for l in t.lines()), t.lines())
+        t.send(" ")
+        t.until(lambda: "1 marked" not in t.screen(), "still marked")
+
+    def test_star_marks_what_the_filter_shows(self):
+        t = self.marked("/web\t*")
+        t.wait_for("3 marked")
+        t.send("\x15/db1\t*", "4 marked, 3 hidden")
+        t.send("*", "3 marked, 3 hidden")
+
+    def test_star_fills_up_then_clears(self):
+        t = self.marked(" *")
+        t.wait_for("5 marked")
+        t.send("*", "Unmarked 5 hosts")
+        self.assertNotIn("5 marked", t.redraw())
+
+    def test_esc_clears_marks_then_filter(self):
+        t = self.marked("/web\t*")
+        t.wait_for("3 marked")
+        t.send("\x1b", "Unmarked 3 hosts")
+        self.assertIn("Filter: web", t.redraw())
+        t.send("\x1b")
+        t.until(lambda: "Filter:" not in t.screen(), "still filtered")
+
+    def test_only_our_own_hosts(self):
+        inc = write(os.path.join(self.home, "work"), "Host far\n  User x\n")
+        t = self.marked("*", f"Include {inc}\n\n" + HOSTS)
+        t.wait_for("5 marked")
+        self.assertIn("1 from other files", t.screen())
+        self.pick(t, "far", " ")
+        t.wait_for("edit it there")
+        self.pick(t, "*.lab", " ")
+        t.wait_for("Only single hosts")
+        self.assertIn("5 marked", t.redraw())
+
+    def test_enter_connects_to_the_highlighted_one(self):
+        t = self.marked("  ")
+        t.wait_for("2 marked")
+        t.send("\r")
+        t.until(lambda: t.connects() == [f"-F {self.config} -- web3"], "no connect")
+
+    def test_mark_follows_a_rename(self):
+        t = self.marked(" ke")
+        t.wait_for("Alias")
+        self.pick(t, "Alias")
+        self.type(t, "www")
+        t.wait_for("> Alias www")
+        t.send("\x1b")
+        t.wait_for("1 marked")
+        self.assertTrue(any("www" in l for l in t.lines() if l.startswith("*")), t.lines())
+        t.send("u", "Undid")
+        self.assertEqual(self.stars(t), ["web1"])
+
+    def test_mark_goes_with_a_removed_alias_and_comes_back(self):
+        t = self.marked("jjj ")
+        self.pick(t, "db1", "e")
+        t.wait_for("Alias")
+        self.pick(t, "Alias")
+        self.type(t, "db")
+        t.wait_for("> Alias db")
+        self.back(t, "A add")
+        self.assertEqual(self.stars(t), [])
+        t.send("u", "Undid")
+        self.assertEqual(self.stars(t), ["db1"])
+
+    def test_marks_survive_a_save(self):
+        t = self.marked("  e")
+        self.pick(t, "Port")
+        self.type(t, "22")
+        t.wait_for("on 2 hosts")
+        self.back(t, "Space mark")
+        t.send("s", "Save these changes?")
+        t.send("y", "Saved")
+        self.assertEqual(self.stars(t), ["web1", "web2"])
+
+    def test_space_in_the_filter_is_text(self):
+        t = self.marked("/web 10")
+        t.wait_for("Filter: web 10")
+        self.assertNotIn("marked", t.redraw())
+
+    def test_small_and_plain(self):
+        t = self.marked("*", LC_ALL="C")
+        t.resize(10, 60)
+        t.wait_for("5 marked")
+        self.assertTrue(any(l.startswith("*") for l in t.lines()), t.lines())
+        t.send("e", "5 marked hosts")
+        self.back(t, "Space mark")
+        t.send("d", "Delete 5 hosts?")
+
+
+class ChangeTests(BulkCase):
+    def test_user_on_three(self):
+        t = self.marked("   e")
+        t.wait_for("3 marked hosts")
+        self.assertIn("> User", t.redraw())
+        self.assertIn("deploy on 1, admin on 1, unset on 1", t.screen())
+        self.assertIn("deploy: web1.", t.screen())
+        self.assertIn("web1, web2, web3", t.lines()[1])
+        t.send("\r", "Someone else...")
+        self.pick(t, "Someone else")
+        t.wait_for("Enter accept")
+        self.type(t, "ops")
+        t.wait_for("Set User to ops on 3 hosts. U undoes it.")
+        self.assertIn("> User ops", t.redraw())
+        want = HOSTS.replace("User deploy", "User ops").replace("User admin # why", "User ops # why")
+        want = want.replace("10.0.0.3\n", "10.0.0.3\n  User ops\n")
+        self.assertEqual(self.saved(t), want)
+
+    def test_one_undo(self):
+        t = self.marked("   e")
+        self.pick(t, "Port")
+        self.type(t, "22")
+        t.wait_for("Set Port to 22 on 3 hosts")
+        self.back(t, "Space mark")
+        t.send("u", "Undid: Port on 3 hosts")
+        self.assertIn("3 marked", t.redraw())
+        t.send("s", "Nothing to save")
+
+    def test_unset(self):
+        t = self.marked("   e")
+        self.pick(t, "User", "x")
+        t.wait_for("Unset User on 2 hosts. U undoes it. 1 already had it that way.")
+        t.send("x", "None of them set")
+        want = HOSTS.replace("  User deploy\n", "").replace("  User admin # why\n", "")
+        self.assertEqual(self.saved(t), want)
+
+    def test_nothing_to_change(self):
+        t = self.marked("*e")
+        self.pick(t, "Compress traffic [-] yes, from Defaults", " ")
+        t.wait_for("Set Compress traffic to no on 5 hosts")
+        self.pick(t, "Port")
+        self.type(t, "22")
+        t.wait_for("Set Port to 22 on 5 hosts")
+        t.send("\r", "Enter accept")
+        t.send("\r", "All 5 already have that, nothing changed.")
+
+    def test_all_different(self):
+        t = self.marked("jjj    kkkk e", HOSTS.replace("Host db1 db", "Host db1\n\nHost db"))
+        self.assertIn("Address 10.0.0.2 on 1, unset on 1, 10.0.0.9 on 1", t.redraw())
+        t = self.marked("*", HOSTS.replace("Host db1 db", "Host db"))
+        t.send("e", "Address all different")
+
+    def test_bad_value(self):
+        t = self.marked("  e")
+        self.pick(t, "Port")
+        self.type(t, "nope")
+        t.wait_for("ssh doesn't accept this")
+        t.send("r", "Enter accept")
+        self.back(t, "Tab section")
+        self.pick(t, "Address")
+        self.type(t, "a b")
+        t.wait_for("can't contain spaces")
+        self.back(t, "Tab section")
+        self.back(t, "Space mark")
+        t.send("s", "Nothing to save")
+
+    def test_shared_block_says_so(self):
+        t = self.marked("jjj e")
+        # one mark is just that host, whatever is highlighted
+        t.wait_for("Shared by: db1, db")
+        self.back(t, "1 marked")
+        self.assertIn("> db1", t.redraw())
+        self.pick(t, "web1", " ")
+        t.wait_for("2 marked")
+        t.send("e", "Change 2 hosts?")
+        self.assertIn("db shares its settings with db1, so it changes too", t.screen())
+        t.send("n")
+        t.until(lambda: "Change 2 hosts?" not in t.screen(), "still asking")
+        t.send("ey", "2 marked hosts")
+        self.pick(t, "Port")
+        self.type(t, "22")
+        t.wait_for("Set Port to 22 on 2 hosts, and on db, which shares their settings")
+
+    def test_hidden_ones_are_named(self):
+        t = self.marked("  /web3\t e")
+        t.wait_for("Change 3 hosts?")
+        self.assertIn("The filter hides 2 of them: web1, web2", t.screen())
+
+    def test_ignored_after_the_change(self):
+        text = "Host web*\n  Port 9\n\nHost web1\n\nHost db1\n\nHost *\n"
+        t = self.marked("*e", text)
+        t.wait_for("2 marked hosts")
+        self.pick(t, "Port")
+        t.wait_for("on web1 an earlier line already sets this")
+        self.type(t, "22")
+        t.wait_for("Set Port to 22 on 2 hosts. U undoes it. On web1 ssh ignores it")
+        self.assertIn("22 ignored on 1", t.redraw())
+
+    def test_jump_skips_the_bastion(self):
+        t = self.marked("*e", HOSTS.replace("Host db1 db\n", "Host gate\n"))
+        self.pick(t, "Jump through")
+        t.wait_for("Somewhere else")
+        self.pick(t, "( ) gate")
+        t.wait_for("Set Jump through to gate on 3 hosts. U undoes it. Left out gate, it can't jump through itself.")
+        self.assertEqual(self.saved(t).count("ProxyJump gate"), 3)
+
+    def test_one_left_that_already_has_it(self):
+        t = self.marked("*e", "Host gate\n\nHost a\n  ProxyJump gate\n\nHost *\n")
+        self.pick(t, "Jump through")
+        self.pick(t, "( ) gate")
+        t.wait_for("a already has that, nothing changed.")
+
+    def test_bad_token_shows_even_if_the_first_host_ignores_it(self):
+        text = "Host a*\n  HostName ok\n\nHost a1\n\nHost b1\n\nHost *\n"
+        t = self.marked("*e", text)
+        self.pick(t, "Address")
+        self.type(t, "%z")
+        t.wait_for("ssh doesn't accept this")
+
+
+class AddingTests(BulkCase):
+    TEXT = """\
+Host a
+  LocalForward 1 h:1
+
+Host b
+  LocalForward 2 h:2
+  LogLevel INFO
+
+Host c
+
+Host *
+"""
+
+    def forward(self, answer):
+        t = self.marked("*e", self.TEXT)
+        t.wait_for("3 marked hosts")
+        self.pick(t, "Local forwards")
+        t.wait_for("don't all have the same")
+        t.send("\r", "Enter accept")
+        self.type(t, "3 h:3")
+        t.wait_for("Add or replace?")
+        self.assertIn("a: 1 h:1", t.screen())
+        t.send(answer)
+        return t
+
+    def test_add(self):
+        t = self.forward("a")
+        t.wait_for("Added 3 h:3 to Local forwards on 3 hosts")
+        t.send("\x1b")
+        text = self.saved(t)
+        self.assertEqual(text.count("LocalForward 3 h:3"), 3)
+        self.assertIn("LocalForward 1 h:1", text)
+
+    def test_replace(self):
+        t = self.forward("r")
+        t.wait_for("Set Local forwards to 3 h:3 on 3 hosts")
+        # all the same now, so the list can edit and remove
+        self.pick(t, "3 h:3", "d")
+        t.wait_for("Removed 3 h:3 from Local forwards on 3 hosts")
+        t.send("\x1b")
+        self.assertNotIn("LocalForward", self.saved(t))
+
+    def test_cancel(self):
+        t = self.forward("c")
+        for expect in ("Esc done", "Tab section", "Space mark"):
+            self.back(t, expect)
+        t.send("s", "Nothing to save")
+
+    def test_edit_one_line_everywhere(self):
+        t = self.marked("*e", "Host a\n  SendEnv X\n  SendEnv Y\n\nHost b\n  SendEnv X\n  SendEnv Y\n\nHost *\n")
+        self.pick(t, "Send variables")
+        t.send("\r", "Enter accept")
+        self.type(t, "Z")
+        t.wait_for("on 2 hosts")
+        t.send("\x1b")
+        self.assertEqual(self.saved(t).count("SendEnv Z\n  SendEnv Y\n"), 2)
+
+    def test_keys_are_one_undo(self):
+        write(os.path.join(self.ssh_dir, "id_new"), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        t = self.marked("*e", self.TEXT)
+        self.pick(t, "Private keys")
+        t.wait_for("id_new")
+        t.send("\r", "Only offer the chosen keys?")
+        t.send("y", "U undoes both")
+        self.assertIn("Only offer these keys [*] yes", t.redraw())
+        self.back(t, "Space mark")
+        t.send("u", "Undid: Private keys on 3 hosts")
+        t.send("s", "Nothing to save")
+
+    def test_other_options(self):
+        t = self.marked("*e", self.TEXT)
+        self.pick(t, "LogLevel")
+        self.assertIn("INFO on 1", t.redraw().replace("unset on 2, ", ""))
+        self.type(t, "ERROR")
+        t.wait_for("Set LogLevel to ERROR on 3 hosts")
+        self.assertIn("> LogLevel ERROR", t.redraw())
+        t.send("\r", "Enter accept")
+        self.type(t, "DEBUG")
+        t.wait_for("Set LogLevel to DEBUG on 3 hosts")
+        self.assertEqual(self.saved(t).count("LogLevel DEBUG"), 3)
+
+
+class DeleteTests(BulkCase):
+    def test_several(self):
+        t = self.marked("  d")
+        t.wait_for("Delete 2 hosts?")
+        self.assertIn("web1, web2", t.screen())
+        t.send("y", "Deleted 2 hosts: web1, web2. U brings them back.")
+        self.assertNotIn("marked", t.redraw())
+        t.send("u", "Undid: deleting 2 hosts")
+        self.assertIn("2 marked", t.redraw())
+        t.send("dy", "Deleted 2 hosts")
+        self.assertEqual(self.saved(t), HOSTS[HOSTS.index("Host web3"):])
+
+    def test_cancel(self):
+        t = self.marked("  d")
+        t.wait_for("Delete 2 hosts?")
+        t.send("\x1b", "2 marked")
+        t.send("s", "Nothing to save")
+
+    def test_shared_block_keeps_the_rest(self):
+        t = self.marked("jj  ")
+        t.wait_for("2 marked")
+        t.send("d", "The settings of db1 stay for db.")
+        t.send("y", "Deleted 2 hosts")
+        self.assertEqual(self.saved(t), HOSTS.replace("Host web3\n  HostName 10.0.0.3\n\n", "").replace("db1 db", "db"))
+
+    def test_both_names_of_a_block(self):
+        t = self.marked("/db\t*")
+        t.wait_for("2 marked")
+        t.send("d", "Delete 2 hosts?")
+        t.send("y", "Deleted 2 hosts")
+        self.assertNotIn("10.0.0.9", self.saved(t))
+
+    def test_jump_hosts(self):
+        text = HOSTS.replace("10.0.0.3\n", "10.0.0.3\n  ProxyJump web1\n").replace(
+            "10.0.0.2\n", "10.0.0.2\n  ProxyJump web1\n")
+        t = self.marked("  d", text)
+        t.wait_for("web3 jumps through web1 and will stop working.")
+
+    def test_hidden_ones_are_named(self):
+        t = self.marked("  /web3\t d")
+        t.wait_for("The filter hides 2 of them: web1, web2")
+
+    def test_an_undone_delete_does_not_mix_into_new_marks(self):
+        t = self.marked("  dy")
+        t.wait_for("Deleted 2 hosts")
+        self.pick(t, "web3", " ")
+        t.wait_for("1 marked")
+        t.send("u", "Undid")
+        self.assertEqual(self.stars(t), ["web3"])
+
+
+if __name__ == "__main__":
+    unittest.main()

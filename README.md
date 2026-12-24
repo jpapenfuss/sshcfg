@@ -104,6 +104,10 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `I` | Find hosts in your shell history |
 | `C` | Copy a host under a new alias |
 | `D` | Delete |
+| `Space` | Mark or unmark the host and move down |
+| `*` | Mark every host the filter shows, or unmark them if they all are |
+| `E`, `D` with hosts marked | Change a setting on all of them, delete them |
+| `Esc` | Unmark everything, then clear the filter |
 | `G` | Edit the defaults (`Host *`) |
 | `V` | See what ssh will really do for this host |
 | `/` | Filter, see below |
@@ -164,6 +168,18 @@ Dates come from the file names. If your clock was wrong when you saved, so is th
 On the list, undo and redo select the host they changed. A new change clears what you could redo.
 
 `H` lists every change since the last save with its diff, newest first. `B` goes back to before the selected one, after asking, and that undoes the newer ones too. Undone changes stay in the list until you change something else.
+
+## Changing several hosts
+
+1. Mark them with `Space`, or filter with `/`, press `Tab`, then `*`. Marked hosts have a `*` in front, and the count is above the list. Marks stay when the filter changes, so you can collect hosts from several searches.
+2. Press `E`. It's the normal form, on `User` to start with. Where the hosts differ it says how many have what, like `deploy on 7, admin on 3`, and the help at the bottom names them.
+3. Change what you want. Each change goes to all the marked hosts and is one step to undo.
+
+If they have different keys, forwards or variables, it asks whether to add yours or replace theirs. A jump host is left out when you send the others through it.
+
+It asks before you start if a marked host shares its settings with one you didn't mark, since that one changes too, or if the filter hides some of them. `D` asks once, with every line that goes.
+
+Marks stay until `Esc`, so you can change something else next. `Enter` still connects to the highlighted host only. With one host marked, `E` and `D` work on that one. Hosts from other files, wildcards and the defaults can't be marked.
 
 ## Reading the form
 

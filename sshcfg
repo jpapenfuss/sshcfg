@@ -945,6 +945,43 @@ def set_note(doc: Document, block: Block, text: str) -> None:
     raise ValueError("That looks like a switched-off setting or a heading, not a note. Try other words.")
 
 
+# --- several hosts at once ---
+
+Targets = Tuple[Tuple[int, str], ...]  # block index and alias of each marked host
+
+
+@dataclass(eq=False)
+class MarkedBlock(Block):
+    """Stands in for a block in the form. Its options are the ones every marked host has the same of."""
+    each: list[tuple[str, Block]]
+    near: dict[str, list[Block]]  # relevant() by alias
+    rows: dict[str, tuple[Text, Text, str]]  # what the form shows, once it's worked out
+
+    def others(self, alias: str, block: Block) -> list[Block]:
+        return [b for b in self.near[alias] if b.index == block.index or applies(b, alias)]
+
+    def shadowed(self, doc: Document, key: str) -> list[str]:
+        """Hosts where an earlier line beats what their own block says, or would say."""
+        return [a for a, b in self.each if find_shadow(doc, b, key, a, self.others(a, b))]
+
+
+def common_options(blocks: list[Block]) -> list[Line]:
+    """The first block's lines, for the options that are the same in all of them."""
+    def differs(key):
+        want = get_values(blocks[0], key)
+        return any(get_values(b, key) != want for b in blocks[1:])
+    skip = {k for k in {l.key for l in blocks[0].options} if differs(k)}
+    return [l for l in blocks[0].options if l.key not in skip]
+
+
+def few(names: list[str], most: int = 3) -> str:
+    return ", ".join(names[:most]) + (f" and {len(names) - most} more" if len(names) > most else "")
+
+
+def count_hosts(n: int) -> str:
+    return f"{n} host{'s' * (n != 1)}"
+
+
 # --- included files ---
 
 MAX_NESTING = 16  # same as ssh
@@ -2880,6 +2917,7 @@ class Item(NamedTuple):
     caption: str = ""  # for the rule at the bottom
     help: str | list[Text] = ""  # a list is shown line by line, a string gets wrapped
     tail: Text = ""  # status, stays visible when the text gets cut
+    mark: str = ""  # goes left of the row, so marking one doesn't shift anything
 
 
 class Bind(NamedTuple):
@@ -2901,25 +2939,43 @@ KEYS = [
     Bind("list", "Hosts", "A", "Add a host", "add"),
     Bind("list", "Hosts", "C", "Copy it under a new alias", "copy", spare=True),
     Bind("list", "Hosts", "D", "Delete it", "delete"),
+    Bind("list", "Hosts", "V", "What ssh will really do for it"),
+    Bind("list", "Hosts", "I", "Find hosts to add in your shell history"),
     Bind("list", "Hosts", "G", "Edit the defaults, for hosts that don't set their own", "defaults", "unfiltered", True),
-    Bind("list", "Find a host", "/", "Filter by alias, address, user or key", "filter"),
+    Bind("list", "Find a host", "/", "Filter by alias, address, user, key or note", "filter"),
+    Bind("list", "Find a host", "O", "Pick the order, and what's kept about recent hosts"),
     Bind("list", "Find a host", "Esc", "Show all hosts again", "show all", "filtered"),
     Bind("filter", "While typing a filter", "Enter", "Connect to the highlighted host", "connect"),
     Bind("filter", "While typing a filter", "Tab", "Keep the filter, the other keys work again", "keep filter"),
     Bind("filter", "While typing a filter", "Esc", "Show all hosts again", "clear"),
     Bind("filter", "While typing a filter", "Ctrl-W, Ctrl-U", "Erase a word, everything"),
+    Bind("list", "Several hosts at once", "Space", "Mark or unmark it and move down"),
+    Bind("list", "Several hosts at once", "*", "Mark everything shown, or unmark it"),
+    Bind("marked", "Several hosts at once", "Enter", "Connect to the highlighted one only", "connect"),
+    Bind("marked", "Several hosts at once", "Space", "Mark or unmark it and move down", "mark"),
+    Bind("marked", "Several hosts at once", "*", "Mark everything shown, or unmark it", "all"),
+    Bind("marked", "Several hosts at once", "E", "Change a setting on all marked ones", "change marked"),
+    Bind("marked", "Several hosts at once", "D", "Delete all marked ones", "delete marked"),
+    Bind("marked", "Several hosts at once", "/", "Filter, the marks stay", "filter"),
+    Bind("marked", "Several hosts at once", "Esc", "Unmark all", "unmark"),
     Bind("list", "Undo and save", "U, Ctrl-Z", "Undo the last change", "undo", "changed"),
+    Bind("list", "Undo and save", "Ctrl-R", "Redo what you undid"),
+    Bind("list", "Undo and save", "H", "Changes since the last save, go back to any of them"),
+    Bind("list", "Undo and save", "B", "Backups, bring back all or one host"),
     Bind("list", "Undo and save", "S", "Show what changed, then save", "save", "changed"),
     Bind("list", "Undo and save", "Q", "Leave sshcfg, asks about unsaved changes", "quit"),
     Bind("edit", "Change a setting", "Enter, Space", "Change it. Yes/no settings just flip", "change"),
     Bind("edit", "Change a setting", "X", "Unset it, so the default counts again", "unset"),
     Bind("edit", "Change a setting", "U, Ctrl-Z", "Undo, back to when you opened this form", "undo"),
+    Bind("edit", "Change a setting", "Ctrl-R", "Redo what you undid in this form"),
     Bind("form", "Find a setting", "/", "Find by name or description", "find"),
     Bind("form", "Find a setting", "N", "Next match, after /", "next", "found"),
     Bind("find", "While typing after /", "Enter, Esc", "Stay on the match, the other keys work again", "done"),
     Bind("find", "While typing after /", "Ctrl-U", "Erase everything", "clear"),
     Bind("find", "While typing after /", "Ctrl-W", "Erase a word"),
     Bind("form", "Find a setting", "Tab, Shift-Tab", "Next section, previous one", "section"),
+    Bind("form", "Where a value comes from", "L", "Go to the line that sets or overrides this one"),
+    Bind("form", "Where a value comes from", "V", "What ssh will really do for this host"),
     Bind("edit", "Save and go back", "S", "Show what changed, then save", "save"),
     Bind("form", "Save and go back", "Esc", "Back to the list", "back"),
     Bind("any", "Move around", "Up, Down, k, j", "One row"),
@@ -2966,6 +3022,8 @@ class App:
     found: Finder | None = None
     redos: list[Undone] = []  # what undo took back, a new list whenever an edit clears it
     saved = 0  # how many undos there were at the last save
+    marks: set[tuple[Line, str]] = frozenset()  # header and alias. The deleted ones stay, undo needs them
+    last_marked: tuple[Targets, list[Line], MarkedBlock] | None = None
 
     def __init__(self, stdscr, store: Store, config_arg: str | None, agreed: bool | None = None, filter: str = ""):
         self.scr = stdscr
@@ -2993,6 +3051,7 @@ class App:
         self.painting = None
         self.problems: list[Problem] = []  # ones the user chose to keep
         self.hidden = unsupported(FIELDS)
+        self.marks = set()
         self.refresh_rows()
         curses.raw()  # ctrl-c arrives as a key, and ssh still gets the real thing
         self.cursor(0)
@@ -3027,6 +3086,8 @@ class App:
         old, self.rows = self.rows, host_rows(self.doc, self.sources)
         if self.focus:
             self.focus = self.follow(self.focus, old)
+        if self.marks:
+            self.follow_marks(old)
 
     def follow(self, row: Row, old: list[Row]) -> Row | None:
         """Find row again after an edit. None if it's gone."""
@@ -3245,6 +3306,8 @@ class App:
             self.put(y, pad("> " + "".join(clean(t) for t, _ in text), width), curses.A_REVERSE, x, width)
         else:
             self.put(y, text, 0, x + 2, width - 2)
+        if item.mark:
+            self.put(y, item.mark, self.accent, x - 1, 1)
 
     def hints(self, footer: str, width: int) -> list[Text]:
         """Turns "Enter select  Esc back" into rows with the keys standing out."""
@@ -4488,9 +4551,387 @@ class App:
             text += f" Couldn't delete {failed[0]}" + (f", and {len(failed) - 1} more" if failed[1:] else "")
         self.message(text, good=not failed)
 
-    # forms. index None is the Host * block, which may not exist yet
+    # several hosts at once. They go through the normal form and pickers, with Targets for an index
 
-    def block(self, doc: Document, index: int | None) -> Block:
+    @staticmethod
+    def mark_of(row: Row) -> tuple[Line, str]:
+        # undo puts the same Line back, so a deleted host comes back marked
+        return row.block.header, row.label
+
+    def is_marked(self, row: Row) -> bool:
+        return bool(row.alias) and not row.source and self.mark_of(row) in self.marks
+
+    def marked(self) -> list[Row]:
+        # an alias can be on its line twice
+        return list({self.mark_of(r): r for r in self.rows if self.is_marked(r)}.values()) if self.marks else []
+
+    def follow_marks(self, old: list[Row]) -> None:
+        """Keep renamed hosts marked. An alias that's gone keeps its mark in case undo brings it back."""
+        now = {self.mark_of(r) for r in self.rows if r.alias and not r.source}
+        lost = self.marks - now
+        if not lost:
+            return
+
+        def names(rows):
+            out = {}
+            for r in rows:
+                if r.alias and not r.source:
+                    out.setdefault(r.block.index, []).append(r)
+            return out
+        before, after = names(old), names(self.rows)
+        moved = len({r.block.index for r in old if not r.source}) != len(
+            {r.block.index for r in self.rows if not r.source})
+        for index, was in before.items():
+            here = after.get(index, [])
+            for r in was if not moved else []:
+                if self.mark_of(r) not in lost:
+                    continue
+                same = [n for n in here if n.label == r.label]
+                new = [n for n in here if n.label not in {w.label for w in was}]
+                gone = {w.label for w in was} - {n.label for n in here}
+                if same or (len(new) == 1 and gone == {r.label}):
+                    self.marks.remove(self.mark_of(r))
+                    self.marks.add(self.mark_of((same or new)[0]))
+
+    def toggle_mark(self, row: Row) -> bool:
+        if row.source:
+            self.message(f"{row.label} is in {tilde(row.source)}, edit it there.")
+            return False
+        if not row.alias:
+            self.message(f"Only single hosts can be marked, not {row.label}.")
+            return False
+        if not self.marked():
+            self.marks.clear()  # or undoing an old delete would mix those in
+        self.marks ^= {self.mark_of(row)}
+        return True
+
+    def mark_all(self, rows: list[Row]) -> None:
+        ours = {self.mark_of(r) for r in rows if r.alias and not r.source}
+        if not ours:
+            self.message("No hosts here to mark.")
+        elif ours <= self.marks:
+            self.marks -= ours
+            self.message(f"Unmarked {count_hosts(len(ours))}.", good=True)
+        else:
+            if not self.marked():
+                self.marks.clear()
+            self.marks |= ours
+            far = sum(bool(r.source) for r in rows)
+            self.message(f"Marked {count_hosts(len(ours))}." + (
+                f" Not the {far} from other files, those are read-only." if far else ""), good=True)
+
+    def unmark(self, rows: list[Row]) -> None:
+        self.marks.clear()
+        self.message(f"Unmarked {count_hosts(len(rows))}.", good=True)
+
+    def count_text(self, marked: list[Row], shown: list[Row]) -> str:
+        if not marked:
+            return ""
+        away = len(self.out_of_sight(marked, shown))
+        return f"{len(marked)} marked{f', {away} hidden' if away else ''}  "
+
+    @staticmethod
+    def out_of_sight(marked: list[Row], shown: list[Row]) -> list[str]:
+        seen = {id(r) for r in shown}
+        return [r.label for r in marked if id(r) not in seen]
+
+    def hidden_text(self, marked: list[Row]) -> list[Text]:
+        away = self.out_of_sight(marked, self.visible())
+        return [[(f"The filter hides {len(away)} of them: {few(away, 10)}", self.warn)]] if away else []
+
+    @staticmethod
+    def sharers(targets: Targets, blocks: list[Block]) -> list[tuple[str, str]]:
+        """Names nobody marked in the marked hosts' blocks, each with a marked one it shares with."""
+        names = {}
+        for index, alias in targets:
+            names.setdefault(index, []).append(alias)
+        return [(p, mine[0]) for index, mine in names.items() for p in blocks[index].patterns
+                if p not in mine and not p.startswith("!")]
+
+    def edit_marked(self) -> None:
+        rows = self.marked()
+        targets = tuple((r.block.index, r.label) for r in rows)
+        lines, extra = self.hidden_text(rows), self.sharers(targets, self.doc.blocks())
+        if len(extra) == 1:
+            lines.append([("{} shares its settings with {}, so it changes too.".format(*extra[0]), self.warn)])
+        elif extra:
+            lines.append([(f"These share settings with marked hosts, so they change too: "
+                           f"{few([p for p, _ in extra], 10)}", self.warn)])
+        if lines and self.confirm(f"Change {count_hosts(len(rows))}?", lines, {"y": "go on", "n": "cancel"}) == "n":
+            return
+        # past Address, that's the one thing hosts never have in common
+        self.edit_block(self.doc, targets, None, at=0 if self.changed else 1)
+
+    def marked_block(self, targets: Targets) -> MarkedBlock:
+        # the form asks on every key, and hundreds of hosts take a while
+        if self.last_marked and self.last_marked[:2] == (targets, self.doc.lines):
+            return self.last_marked[2]
+        blocks = self.doc.blocks()
+        each = [(alias, blocks[i]) for i, alias in targets]
+        # going over every block for every host is slow in big configs, so find the ones that could matter first
+        wide, named = [], {}
+        for b in blocks:
+            if b.kind == "preamble" or any(not is_concrete(p) for p in b.patterns):
+                wide.append(b)
+            for p in b.patterns:
+                named.setdefault(p, []).append(b)
+        near = {a: sorted({b.index: b for b in wide + named[a]}.values(), key=lambda b: b.index) for a, _ in each}
+        first = each[0][1]
+        block = MarkedBlock(first.index, "marked", parse_line("Host"), first.first, first.start, first.end,
+                            common_options([b for _, b in each]), each, near, {})
+        self.last_marked = targets, list(self.doc.lines), block
+        return block
+
+    def marked_title(self, targets: Targets) -> tuple[str, str]:
+        extra = [p for p, _ in self.sharers(targets, self.doc.blocks())]
+        return f"{len(targets)} marked hosts", (f"Also changes {few(extra)}. " if extra else "") + \
+            ", ".join(a for _, a in targets)
+
+    def marked_others(self, block: MarkedBlock) -> list[Field]:
+        """Options without a widget that only some of the hosts have, or not all the same."""
+        same, out = {l.key for l in block.options}, {}
+        for _, b in block.each:
+            for l in b.options:
+                if l.key not in same and l.key != "include" and (l.key not in FIELD or l.key in self.hidden):
+                    name = l.keyword.replace('"', "")
+                    out.setdefault(l.key, FIELD.get(l.key) or Field(
+                        l.key, name, "Other options", name, "text", "multi", "lines", (), False, NO_HELP))
+        return list(out.values())
+
+    def marked_row(self, block: MarkedBlock, field: Field) -> tuple[Text, Text, str]:
+        """field_row for several: one value if they agree, otherwise how many have which."""
+        if field.key not in block.rows:
+            block.rows[field.key] = self.compare_marked(block, field)
+        text, tail, help = block.rows[field.key]
+        rejected = {p.line for p in self.problems if p.line}
+        if rejected and any(l.key == field.key and self.doc.lineno(l) in rejected
+                            for _, b in block.each for l in b.options):
+            tail = [("  ssh rejects this", self.bad)]
+        return text, tail, help
+
+    def compare_marked(self, block: MarkedBlock, field: Field) -> tuple[Text, Text, str]:
+        def show(values):
+            return ", ".join(os.path.basename(v) if field.type == "keys" else v for v in values)
+
+        groups, beaten, missing = {}, [], {}
+        for alias, b in block.each:
+            values, text = get_values(b, field.key), ""
+            if values:
+                text = show(values)
+                if find_shadow(self.doc, b, field.key, alias, block.others(alias, b)):
+                    beaten.append(alias)
+                if field.type == "keys":
+                    missing.update((v, 1) for v in values if v not in missing and key_missing(v))
+            else:
+                theirs, where = inherited(self.doc, b, field.key, alias, block.others(alias, b))
+                text = f"{show(theirs)}, from {where}" if theirs else ""
+            groups.setdefault((bool(values), text), []).append(alias)
+        tail, why = [(f"  not found: {show(missing)}", self.bad)] if missing else [], ""
+        if beaten:
+            tail = [(f"  ignored on {len(beaten)}", self.warn)]
+            why = f"On {self.which(beaten, block.each)} an earlier line already sets this, so ssh ignores theirs. "
+        if len(groups) == 1:
+            own, text = next(iter(groups))
+            box = {"yes": "[*] ", "no": "[ ] "}.get(text, "") if own else "[-] "
+            return [((box if field.type == "bool" else "") + text, curses.A_BOLD if own else self.dim)], tail, \
+                why + field.help
+        ranked = sorted(groups.items(), key=lambda g: -len(g[1]))
+        text = ", ".join(f"{t if own else f'({t})' if t else 'unset'} on {len(names)}" for (own, t), names in ranked)
+        if len(ranked) == len(block.each) > 3:
+            text = "all different"
+        who = " ".join(f"{fit(t, 40) if own else f'({fit(t, 40)})' if t else 'unset'}: {few(names)}."
+                       for (own, t), names in ranked[:4])
+        if len(ranked) > 4:
+            who += f" And {len(ranked) - 4} more."
+        return text, tail, f"{who} {why}{field.help}"
+
+    @staticmethod
+    def which(names: list[str], everyone: list) -> str:
+        return "all of them" if len(names) == len(everyone) else few(names)
+
+    def warn_marked(self, targets: Targets, key: str) -> None:
+        block = self.block(self.doc, targets)
+        if key in FIELD and FIELD[key].type in ("list", "keys"):
+            if not get_values(block, key) and any(get_values(b, key) for _, b in block.each):
+                self.message(f"They don't all have the same {FIELD[key].label}. "
+                             "Pick or enter one, then choose if it's added to theirs or replaces them.")
+                return
+        beaten = block.shadowed(self.doc, key)
+        if beaten:
+            self.message(f"Heads up: on {self.which(beaten, block.each)} an earlier line already sets this, "
+                         "and ssh uses the first.")
+
+    def unset_marked(self, targets: Targets, key: str) -> bool:
+        block = self.block(self.doc, targets)
+        if any(l.key == key for _, b in block.each for l in b.options):
+            return self.set_marked(targets, {key: []})
+        self.message("None of them set this themselves, there's nothing to unset.")
+        return False
+
+    def set_marked(self, targets: Targets, options: dict[str, list[str]], nth: int | None = None) -> bool:
+        """set_all for the marked hosts, as one undo step. nth only counts if they all have the same lines."""
+        block = self.block(self.doc, targets)
+
+        def label(key):
+            if key.lower() in FIELD:
+                return FIELD[key.lower()].label
+            return next((l.keyword.replace('"', "") for _, b in block.each for l in b.options
+                         if l.key == key.lower()), key)
+
+        # new lines get spelled like the ones that are there
+        options = {k if k.lower() in FIELD else label(k): v for k, v in options.items()}
+        for key, values in options.items():
+            error = next(filter(None, (check_value(key, v) for v in values)), None)
+            if error:
+                self.message(f"{label(key)} {error}")
+                return False
+        todo, left_out = block.each, []
+        for hop in hops((options.get("proxyjump") or ["none"])[0]):
+            left_out += [a for a, b in todo if hop in b.patterns]
+            todo = [(a, b) for a, b in todo if hop not in b.patterns]
+        if not todo:
+            self.message(f"{few(left_out)} can't jump through {'itself' if len(left_out) == 1 else 'themselves'}.")
+            return False
+
+        key, values = next(iter(options.items()))
+        same, adding = get_values(block, key), False
+        if nth is not None and nth >= len(same):
+            nth, adding = None, adds_up(key.lower()) and bool(same)
+        lists = adds_up(key.lower()) or (key.lower() in FIELD and FIELD[key.lower()].type == "list")
+        theirs = [(a, get_values(b, key)) for a, b in todo if set(get_values(b, key)) - set(values)]
+        if lists and values and not same and theirs:
+            lines = [f"{count_hosts(len(theirs))} already {'has' if len(theirs) == 1 else 'have'} other {label(key)}:"]
+            lines += [f"{a}: {', '.join(v)}" for a, v in theirs]
+            answer = self.confirm("Add or replace?", lines,
+                                  {"a": "add to theirs", "r": "replace theirs", "c": "cancel"})
+            if answer == "c":
+                return False
+            adding = answer == "a"
+
+        def result(b, key, values):
+            own = get_values(b, key)
+            if adding:
+                return own + [v for v in values if v not in own]
+            return own[:nth] + values + own[nth + 1:] if nth is not None else values
+
+        # ones that already have it don't count, but a line ssh ignores still goes when they unset it
+        hit = [(a, b) for a, b in todo if any(
+            result(b, k, v) != get_values(b, k) or (not v and any(l.key == k.lower() for l in b.options))
+            for k, v in options.items())]
+        if not hit:
+            who = f"{todo[0][0]} already has" if len(todo) == 1 else \
+                f"{'Both' if len(todo) == 2 else f'All {len(todo)}'} already have"
+            self.message(f"{who} that, nothing changed.")
+            return True
+
+        def change():
+            # bottom up, so the blocks still to come stay where they are
+            for index in sorted({b.index for _, b in hit}, reverse=True):
+                for k, v in options.items():
+                    b = self.doc.blocks()[index]
+                    if nth is not None:
+                        replace_value(self.doc, b, k, nth, v[0])
+                    else:
+                        set_values(self.doc, b, k, result(b, k, v))
+
+        def brief(values):
+            text = ", ".join(os.path.basename(v) if key == "identityfile" else v for v in values)
+            return text if cells(text) <= 40 else fit(text, 40) + "..."
+        name, dropped = label(key), [v for v in same if v not in values]
+        if not any(options.values()) and not (lists and len(same) == 1):
+            what = f"Unset {name}"
+        elif adding:
+            what = f"Added {brief(values)} to {name}"
+        elif nth is None and dropped and set(values) < set(same):
+            what = f"Removed {brief(dropped)} from {name}"
+        else:
+            *most, last = [f"{label(k)} to {brief(v)}" for k, v in options.items()]
+            what = f"Set {', '.join(most)} and {last}" if most else f"Set {last}"
+        *most, last = map(label, options)
+        # ssh only expands % for the host it's asked about, so ask about one that will use this
+        beaten = [a for a, b in todo if any(options.values()) and any(
+            find_shadow(self.doc, b, k, a, block.others(a, b)) for k in options)]
+        asked = next((a for a, _ in hit if a not in beaten), hit[0][0])
+        self.message("")  # whatever is there after this came from the check
+        names = f"{', '.join(most)} and {last}" if most else last
+        if not self.apply(change, asked, f"{names} on {count_hosts(len(hit))}"):
+            return False
+
+        trouble = self.note
+        self.message("")
+        if options.get("proxyjump"):
+            self.check_jump(options["proxyjump"][0])
+            trouble = " ".join(filter(None, (trouble, self.note)))
+        with_them = [p for p, _ in self.sharers(tuple((b.index, a) for a, b in hit), self.doc.blocks())
+                     if p not in {a for _, a in targets}]
+        text = f"{what} on {count_hosts(len(hit))}"
+        if with_them:
+            text += f", and on {few(with_them)}, which share{'s' * (len(with_them) == 1)} their settings"
+        text += "."
+        if len(self.undos) > self.floor:
+            text += " U undoes it."
+        if len(hit) < len(todo):
+            text += f" {len(todo) - len(hit)} already had it that way."
+        if left_out:
+            text += f" Left out {few(left_out)}, " + (
+                "it can't jump through itself." if len(left_out) == 1 else "they can't jump through themselves.")
+        if beaten:
+            text += f" On {self.which(beaten, block.each)} ssh ignores it, an earlier line already sets it."
+        self.message(f"{text} {trouble}".strip(), good=not (beaten or trouble))
+        return True
+
+    def one_undo(self, done: int) -> None:
+        """Picking keys can turn on Only offer these keys too, that's still one change."""
+        if len(self.undos) > done + 1:
+            del self.undos[done + 1:]
+            self.message(f"Changed {self.undos[done][2]} and turned on Only offer these keys. U undoes both.",
+                         good=True)
+
+    def delete_marked(self, row: Row | None) -> None:
+        rows, blocks = self.marked(), self.doc.blocks()
+        doomed = {}
+        for r in rows:
+            doomed.setdefault(r.block.index, []).append(r.label)
+        # other aliases may need a block, then only the names go
+        rest = {i: [p for p in blocks[i].patterns if p not in names] for i, names in doomed.items()}
+        keep = {i for i, left in rest.items() if any(not p.startswith("!") for p in left)}
+        left = {b.index: rest.get(b.index, b.patterns) for b in blocks if b.index not in doomed or b.index in keep}
+        exact = {p for patterns in left.values() for p in patterns}
+        gone = {r.label for r in rows if r.label not in exact
+                and not host_matches(left.get(r.block.index, []), r.label)}
+        lines, through = [], {h for b in blocks for v in get_values(b, "proxyjump") for h in hops(v)}
+        for alias in [r.label for r in rows if r.label in gone]:
+            behind = [b for b in jumpers(self.doc, alias) if b.index in left] if alias in through else []
+            if behind:
+                will = "may" if any(p != ["*"] and host_matches(p, alias) for p in left.values()) else "will"
+                lines.append([(f"{self.who_jumps(behind)} {alias} and {will} stop working.", self.warn)])
+        lines += self.hidden_text(rows)
+        names = [r.label for r in rows]
+        lines += [", ".join(names)]
+        lines += [f"The settings of {', '.join(doomed[i])} stay for {' '.join(rest[i])}." for i in sorted(keep)]
+        cut = [l for i in doomed if i not in keep for l in delete_lines(self.doc, blocks[i])]
+        if any(l.key == "include" for l in cut):
+            lines.append([("This also removes an Include.", self.warn)])
+        if cut:
+            lines += ["", "These lines go:"] + [l.raw.rstrip("\r\n") for l in cut]
+
+        def change():
+            for i in sorted(doomed, reverse=True):  # bottom up, so the rest stay where they are
+                if i in keep:
+                    set_patterns(self.doc, blocks[i], rest[i])
+                else:
+                    delete_block(self.doc, blocks[i])
+        was = row if row and self.is_marked(row) else None
+        them = count_hosts(len(rows))
+        if self.confirm(f"Delete {them}?", lines, {"y": "delete", "n": "cancel"}) == "y" and self.apply(
+                change, None, f"deleting {them}", was):
+            self.message(f"Deleted {them}: {few(names)}. U brings them back.", good=True)
+
+    # forms. index None is the Host * block, which may not exist yet. Targets are the marked hosts
+
+    def block(self, doc: Document, index: int | Targets | None) -> Block:
+        if isinstance(index, tuple):
+            return self.marked_block(index)
         if index is not None:
             return doc.blocks()[index]
         # last one, like ssh_config suggests: general defaults go at the end
@@ -4503,6 +4944,8 @@ class App:
 
     def set_all(self, index: int | None, options: dict[str, list[str]], alias: str | None,
                 nth: int | None = None) -> bool:
+        if isinstance(index, tuple):
+            return self.set_marked(index, options, nth)
         if index is None and not any(options.values()) and self.block(self.doc, None).start is None:
             return True  # don't create Host * just to unset something in it
 
@@ -4539,6 +4982,9 @@ class App:
 
     def remove(self, index: int | None, key: str, nth: int, alias: str | None) -> bool:
         """Drop the nth line of an option. By position, two can hold the same value."""
+        if isinstance(index, tuple):
+            values = get_values(self.block(self.doc, index), key)
+            return self.set_marked(index, {key: values[:nth] + values[nth + 1:]})
         line = [l for l in self.block(self.doc, index).options if l.key == key][nth]
         name = FIELD[key].label if key in FIELD else line.keyword
         return self.apply(lambda: drop_line(self.doc, line), alias, f"{name} on {self.where(index, alias)}")
@@ -4551,6 +4997,8 @@ class App:
 
     def unset(self, index: int | None, field: Field, alias: str | None) -> bool:
         """False, with the reason on screen, if there's nothing here to unset."""
+        if isinstance(index, tuple):
+            return self.unset_marked(index, field.key)
         block = self.block(self.doc, index)
         if get_values(block, field.key):
             lines = sum(l.key == field.key for l in block.options)
@@ -4617,6 +5065,8 @@ class App:
             self.floor, self.ceiling = kept
 
     def warn_shadow(self, index: int | None, key: str, alias: str | None) -> None:
+        if isinstance(index, tuple):
+            return self.warn_marked(index, key)
         line = find_shadow(self.doc, self.block(self.doc, index), key, alias)
         if line:
             self.message(self.shadow_text(line, key))
@@ -4627,6 +5077,8 @@ class App:
     def field_row(self, block: Block, field: Field, alias: str | None, ours: bool,
                   blocks: list[Block]) -> tuple[Text, Text, str]:
         """Value, status and help. Without ours the block is from another file, so there's nothing to compare to."""
+        if isinstance(block, MarkedBlock):
+            return self.marked_row(block, field)
         def show(values):
             return ", ".join(os.path.basename(v) if field.type == "keys" else v for v in values)
 
@@ -4721,6 +5173,8 @@ class App:
                     row(*self.note_row(doc, block, index, alias))
                     if len(block.patterns) > 1:
                         sub = f"Shared by: {', '.join(block.patterns)}. Changes here apply to all of them."
+                if isinstance(block, MarkedBlock):
+                    title, sub = self.marked_title(index)
                 if readonly:
                     sub = "Read-only" if ours else \
                         f"Read-only, from {source}. Settings from other files aren't shown."
@@ -4740,6 +5194,10 @@ class App:
                             *[lambda: self.message("Include lines are read-only.")] * 2)
                     elif line.key not in FIELD or line.key in self.hidden:
                         raw_row(line, index, alias)
+                for f in self.marked_others(block) if isinstance(block, MarkedBlock) else []:
+                    text, tail, help = self.field_row(block, f, None, ours, blocks)
+                    row(f.label, text, f.name, help, lambda f=f: self.edit_text(index, f, "", None),
+                        lambda f=f: self.unset(index, f, None), tail)
                 if not readonly:
                     row("Add an option...", "", "Other options",
                         "Any ssh_config option by name. The full list is in: man ssh_config",
@@ -4921,6 +5379,7 @@ class App:
             order = ["no", "yes"] if other == ["yes"] else ["yes", "no"]
             following = {order[0]: [order[1]], order[1]: []}.get(current, [order[0]])
             if self.set(index, field.key, following, alias) and field.key == "identitiesonly" and following == ["yes"] \
+                    and not isinstance(index, tuple) \
                     and not get_values(block, "identityfile") + inherited(self.doc, block, "identityfile", alias)[0]:
                 self.message("No key chosen yet, so ssh only tries the standard ones like ~/.ssh/id_ed25519. "
                              "Pick yours under Private keys.")
@@ -4932,7 +5391,10 @@ class App:
         elif field.type == "user":
             self.pick_user(index, field, current, alias)
         elif field.type == "keys":
+            done = len(self.undos)
             self.pick_keys(index, field, alias)
+            if isinstance(index, tuple):
+                self.one_undo(done)
         elif field.type == "list":
             self.edit_list(index, field, alias)
         elif field.key == "proxyjump":
@@ -5622,11 +6084,16 @@ class App:
                         for r, head in zip(rows, heads)]
             # underlined, bold alone hardly shows on some terminals
             mark = self.accent | curses.A_UNDERLINE
-            items = [Item(finder.marked(row, lines[id(row)], widths, words, mark), head)
-                     for row, head in zip(rows, heads)]
+            marked, items = self.marked(), []
+            for row, head in zip(rows, heads):
+                text, on = finder.marked(row, lines[id(row)], widths, words, mark), self.is_marked(row)
+                if on:
+                    parts = [(text, 0)] if isinstance(text, str) else text
+                    text = [(part, attr | curses.A_BOLD) for part, attr in parts]
+                items.append(Item(text, head, mark="*" * on))
             order = "Sorted by name" if self.history.order == "name" else ""  # recent has a section title
             changed = self.undos or self.store.modified(self.doc)
-            footer = self.footer("filter") if typing else self.footer("list", when=(
+            footer = self.footer("filter") if typing else self.footer("marked" if marked else "list", when=(
                 "filtered" if self.filter else "unfiltered", *["changed"] * bool(changed)))
             empty = "Nothing matches." if self.filter else "No hosts yet. A adds one, I finds some in shell history."
             previews = {}  # same reason, and only for rows they get to
@@ -5640,8 +6107,9 @@ class App:
                 y, height = self.frame(tilde(self.store.target), footer, "" if typing or self.filter else order,
                                        captions[i] + self.usage(rows[i]) if item else "",
                                        previews[i] if item else "", room)
+                x = self.put(1, self.count_text(marked, rows), self.accent, 1)
                 if typing or self.filter:
-                    x = self.put(1, "Filter: ", self.accent, 1)
+                    x = self.put(1, "Filter: ", self.accent, x)
                     x = self.put(1, cut_start(self.filter, self.scr.getmaxyx()[1] - x - 2), 0, x)
                     if typing:
                         self.caret = 1, x
@@ -5664,6 +6132,8 @@ class App:
                 typing = False
                 if row:
                     self.connect(row)
+            elif key == ESC and marked and not typing:
+                self.unmark(marked)
             elif key == ESC:
                 self.filter, typing = "", False
                 if not row and was:  # nothing matched, so back to where they were
@@ -5677,6 +6147,11 @@ class App:
                 self.filter, typing, was = "", True, row or was
             elif key == "?":
                 self.show_help("list", "filter")
+            elif key == " " and row:
+                if self.toggle_mark(row):
+                    self.focus = rows[min(selected + 1, len(rows) - 1)]
+            elif key == "*":
+                self.mark_all(rows)
             elif isinstance(key, str) and self.command(key.lower(), row):
                 return
 
@@ -5702,11 +6177,14 @@ class App:
             self.history()
         elif key == "g":
             self.edit_block(self.doc, None, None)
+        elif key in ("d", "e") and len(self.marked()) > 1:
+            self.edit_marked() if key == "e" else self.delete_marked(row)
         elif key == "e" and row:
+            self.focus = row = next(iter(self.marked()), row)
             self.edit_block(row.doc, row.block.index, row.alias, bool(row.source) or row.block.kind == "match",
                             source=tilde(row.source or ""))
         elif key == "d" and row:
-            self.delete(row)
+            self.delete(next(iter(self.marked()), row))
         elif key == "o":
             self.pick_order()
         elif key == "b":

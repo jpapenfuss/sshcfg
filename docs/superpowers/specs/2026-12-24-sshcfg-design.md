@@ -159,6 +159,21 @@ And each `list` option has a repeat rule:
 - At startup, probe the installed `ssh` for each option in the table, with `-F /dev/null` so the real config isn't read, and hide what it rejects. `UseKeychain` is Apple-only, for example. If a hidden option is already in the file, show it under Other.
 - The user picker lists `User` values already in the config plus the local username, plus "type a new one".
 
+### Several hosts at once
+
+**[call]** `Space` and `*` mark hosts, `E` and `D` then work on the marked ones.
+
+- Only single hosts in this file can be marked. A wildcard or `Host *` in the mix would change hosts nobody picked.
+- `E` opens the normal form on a stand-in block that holds what all of them have in common, so find and the pickers work as usual. Rows where they differ count the values, the help names the hosts.
+- One change is one undo step, checked once. ssh only expands `%` tokens for the host it's asked about, so it's asked about one that really uses the new value.
+- Options that add up, and lists: ask whether to add or replace when the hosts differ. Everything else is replaced.
+- Aliases that share a block with a marked host, and marked hosts the filter hides, are named before anything changes.
+- A host is never made to jump through itself, it's left out and the message says so.
+- The message says what changed on how many hosts, how many already had it, and where an earlier line makes ssh ignore it.
+- Deleting removes only the marked aliases from a shared block. It names the hosts that jump through a deleted one, unless they go too.
+- A mark is the header line plus the alias. Undo restores the same line, so a deleted host comes back marked. Marks follow a rename, survive a save, and are gone after `Esc`.
+- With one host marked, `E` and `D` are the ordinary ones for that host.
+
 ### Jump hosts
 
 **[call]** `ProxyJump` gets a picker of known aliases, ones already used as jumps first.
