@@ -77,6 +77,12 @@ class BlockTests(unittest.TestCase):
         for bad in ([], ["a;b"]):
             with self.assertRaises(ValueError): m.set_patterns(d, d.blocks()[1], bad)
 
+    def test_set_patterns_refuses_a_taken_name(self):
+        d = doc("Host a\nHost b b2\nHost b\n")
+        with self.assertRaisesRegex(ValueError, "line 1"):
+            m.set_patterns(d, d.blocks()[2], ["a"])
+        m.set_patterns(d, d.blocks()[2], ["b"])  # was already a duplicate, not ours to judge
+
 
 if __name__ == "__main__":
     unittest.main()

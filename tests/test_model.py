@@ -33,6 +33,11 @@ class LineTests(unittest.TestCase):
             self.assertEqual((l.key, l.value), ("user", "x"), raw)
         self.assertEqual([b.kind for b in doc("Host a\n=Host b\n").blocks()], ["preamble", "host", "host"])
 
+    def test_quotes_inside_keyword(self):
+        for raw in ('Us"er" x\n', 'Us"er"x\n'):
+            self.assertEqual((m.parse_line(raw).key, m.parse_line(raw).value), ("user", "x"), raw)
+        self.assertEqual(doc('Ho"st" b\n').blocks()[1].patterns, ["b"])
+
     def test_with_value_leaves_original_alone(self):
         l = m.parse_line("Port 22\r\n")
         self.assertEqual(l.with_value("23").raw, "Port 23\r\n")

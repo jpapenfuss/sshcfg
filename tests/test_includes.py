@@ -73,6 +73,15 @@ class IncludeTests(unittest.TestCase):
             self.assertTrue(m.has_match_exec(doc(text + "\n"), []), text)
         self.assertFalse(m.has_match_exec(doc("# Match exec x\nHost a\n"), []))
 
+    def test_quoted_include_keyword(self):
+        self.file("x")
+        self.assertEqual(self.names('Incl"ude" x\n'), ["x"])
+
+    def test_scan_continues_after_an_error(self):
+        self.file("x", "Match exec y\n")
+        sources, errors, _ = m.load_includes(doc("Include ${NOPE_X}/a\nInclude x\n"), self.dir)
+        self.assertEqual((len(errors), len(sources)), (1, 1))
+
     def test_unsure_globs_are_notes(self):
         # python and ssh glob these differently
         for pattern in ("x[[:digit:]]", "x[^a]", "a\\\\\\\\*b"):

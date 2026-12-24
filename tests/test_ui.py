@@ -202,6 +202,17 @@ class StartupTests(UiCase):
         self.assertTrue(os.path.exists(self.marker))
         self.assertNotIn("Not checked", t.screen())
 
+    def test_broken_include_never_reaches_ssh(self):
+        # we can't rule out a Match exec in a file we couldn't read
+        t = self.start(self.exec_config() + "Include ${NOPE_X}/a\n", "NOPE_X")
+        self.refused(t)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_errors_cannot_drive_the_terminal(self):
+        t = self.start("Host a\n  Bad\x1b]0;pwn\x07 1\n", "line 2")
+        self.assertNotIn(b"\x1b]0;", t.out)
+        self.refused(t)
+
     def test_bad_config_never_opens_after_consent(self):
         t = self.start(self.exec_config() + "  Prot 1\n", "[y/N]")
         t.send("y\r", "line 3")

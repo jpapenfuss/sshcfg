@@ -31,7 +31,7 @@ RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand"
 
 _WS = " \t\r\f\v"
 # ssh skips one stray = or "" before the keyword
-_LINE = re.compile(r'([ \t\r\f\v]*(?:(?:=|"")[ \t\r\f\v]*)?)("[^"\n]*"|[^\s="]+)([ \t\r\f\v]*=?[ \t\r\f\v]*)(.*)', re.S)
+_LINE = re.compile(r'([ \t\r\f\v]*(?:(?:=|"")[ \t\r\f\v]*)?)("[^"\n]*"|[^\s="]+(?:"[^"\n]*")?)([ \t\r\f\v]*=?[ \t\r\f\v]*)(.*)', re.S)
 
 
 @dataclass(eq=False)  # identical lines are still different lines
@@ -47,7 +47,7 @@ class Line:
 
     @property
     def key(self) -> str:
-        return self.keyword.strip('"').lower()
+        return self.keyword.replace('"', "").lower()
 
     def with_value(self, value: str) -> Line:
         return parse_line(self.indent + self.keyword + (self.sep or " ") + value + self.trail + self.eol)
@@ -108,7 +108,7 @@ def parse_line(raw: str) -> Line:
     if stripped.startswith("#") or not match:
         return Line(raw, "comment" if stripped.startswith("#") else "option", indent, eol=eol)
     indent, keyword, sep, rest = match.groups()
-    key = keyword.strip('"').lower()
+    key = keyword.replace('"', "").lower()
     end = len(rest.rstrip(_WS)) if key in RAW_KEYS else _scan(rest)[1]
     kind = "header" if key in ("host", "match") else "option"
     return Line(raw, kind, indent, keyword, sep, rest[:end], rest[end:], eol)
@@ -376,20 +376,27 @@ def _insert_header(doc: Document, at: int, raw: str) -> None:
 
 
 def add_host(doc: Document, alias: str) -> Block:
-    error = alias_error(alias)
-    for block in doc.blocks():
-        if alias in block.patterns:
-            error = f"{alias} is already on line {doc.lineno(block.header)}"
+    error = alias_error(alias) or _taken(doc, alias)
     if error:
         raise ValueError(error)
     _insert_header(doc, insert_index(doc, alias), f"Host {alias}")
     return next(b for b in doc.blocks() if alias in b.patterns)
 
 
+def _taken(doc: Document, alias: str) -> str | None:
+    for block in doc.blocks():
+        if alias in block.patterns:
+            return f"{alias} is already on line {doc.lineno(block.header)}"
+    return None
+
+
 def set_patterns(doc: Document, block: Block, patterns: list[str]) -> None:
     if not patterns:
         raise ValueError("a host needs at least one name")
-    for error in (alias_error(p) for p in patterns if is_concrete(p)):
+    for p in patterns:
+        error = alias_error(p) if is_concrete(p) else None
+        if p not in block.patterns:
+            error = error or _taken(doc, p)
         if error:
             raise ValueError(error)
     doc.lines[block.start] = block.header.with_value(" ".join(map(quote_arg, patterns)))
@@ -459,7 +466,11 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
                         # tokens, or globs python and ssh disagree on
                         notes.append(f"{arg}: unresolved, only ssh knows which file this is")
                         continue
-                    path = _expand_env(arg)
+                    try:
+                        path = _expand_env(arg)
+                    except _BadInclude as e:
+                        errors.append(str(e))
+                        continue
                     if path.startswith("~/"):
                         path = ssh_home() + path[1:]
                     path = os.path.join(ssh_dir, os.path.expanduser(path))
@@ -812,6 +823,9 @@ class App:
         self.note = ""
         self.filter = ""
         self.errors = 0
+        self.quitting = False
+        self.problems: list[Problem] = []  # ones the user chose to keep
+        self.hidden = unsupported(FIELDS)
         self.refresh_rows()
         curses.raw()  # ctrl-c arrives as a key, and ssh still gets the real thing
         self.cursor(0)
@@ -848,6 +862,12 @@ class App:
                 raise SystemExit(1)
             return curses.KEY_RESIZE
         self.errors = 0
+        if key == CTRL_C:
+            if self.quitting:
+                return ESC
+            if self.quit():
+                raise SystemExit(0)
+            return curses.KEY_RESIZE
         return key
 
     def put(self, y: int, text: str, attr: int = 0, x: int = 0) -> None:
@@ -907,6 +927,507 @@ class App:
                 return selected, key
             selected += moves[key]
 
+    def prompt(self, title: str, label: str, initial: str = "", help: str = "") -> str | None:
+        """One-line editor. None if the user backs out."""
+        text, at, full = initial, len(initial), True
+        try:
+            while True:
+                if full:
+                    self.scr.clear()
+                body = self.frame(title, "Enter accept  Ctrl-U clear  Esc cancel")
+                if body:
+                    self.cursor(1)
+                    width = self.scr.getmaxyx()[1] - 4
+                    self.put(2, " " + label, curses.A_BOLD)
+                    start = max(0, at - width + 1)
+                    self.put(3, "  " + text[start:start + width])
+                    for i, line in enumerate(textwrap.wrap(help, width)[:body[1] - 4]):
+                        self.put(5 + i, "  " + line)
+                    self.scr.move(3, min(width + 2, 2 + len(fit(text[start:at], width))))
+                self.scr.refresh()
+                key = self.key()
+                full = key in (curses.KEY_RESIZE, CTRL_L)
+                if full:
+                    continue
+                if key in ENTER:
+                    return text.strip()
+                if key == ESC:
+                    return None
+                if key in BACKSPACE:
+                    if at:
+                        text, at = text[:at - 1] + text[at:], at - 1
+                elif key == curses.KEY_DC:
+                    text = text[:at] + text[at + 1:]
+                elif key == "\x15":
+                    text, at = "", 0
+                elif key == curses.KEY_LEFT:
+                    at = max(0, at - 1)
+                elif key == curses.KEY_RIGHT:
+                    at = min(len(text), at + 1)
+                elif key in (curses.KEY_HOME, "\x01"):
+                    at = 0
+                elif key in (curses.KEY_END, "\x05"):
+                    at = len(text)
+                elif isinstance(key, str) and key.isprintable():
+                    text, at = text[:at] + key + text[at:], at + 1
+        finally:
+            self.note = ""
+            self.cursor(0)
+
+    def choose(self, title: str, options: list[str], current: int | None = None, header: str = "") -> int | None:
+        # the ... rows open something, they aren't values
+        items = [("    " if o.endswith("...") else "(X) " if i == current else "( ) ") + o
+                 for i, o in enumerate(options)]
+        at = current or 0
+        while True:
+            at, key = self.menu(title, items, "Enter select  Esc back", at, header)
+            if key in ENTER or key == " ":
+                return at
+            if key == ESC:
+                return None
+
+    def confirm(self, title: str, lines: list[str], keys: str) -> str:
+        """Wait for one of keys. Esc means the last one."""
+        top, full = 0, True
+        while True:
+            if full:
+                self.scr.clear()
+            body = self.frame(title, "Press " + " / ".join(keys.upper()) + "   Up/Down scroll")
+            page = 1
+            if body:
+                y, page = body
+                top = max(0, min(top, len(lines) - page))
+                for i, line in enumerate(lines[top:top + page]):
+                    self.put(y + i, "  " + line)
+            self.scr.refresh()
+            key = self.key()
+            full = key in (curses.KEY_RESIZE, CTRL_L)
+            if key == ESC:
+                key = keys[-1]
+            if isinstance(key, str) and key.lower() in keys:
+                self.note = ""
+                return key.lower()
+            top += {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page,
+                    curses.KEY_NPAGE: page}.get(key, 0)
+
+    # changing things
+
+    def apply(self, change, alias: str | None) -> bool:
+        """Run an edit, let ssh judge it, and undo it if the user says so."""
+        before = list(self.doc.lines)
+        try:
+            change()
+            self.store.write(self.doc)
+        except (ValueError, OSError) as e:
+            self.doc.lines[:] = before
+            self.message(str(e))
+            return False
+        problems = []
+        if self.checked:
+            try:
+                problems = validate(self.store.copy, alias)
+            except NotChecked as e:
+                self.message(str(e))
+        known = {p.text for p in self.problems}
+        if any(p.text not in known for p in problems):
+            lines = [f"line {p.line}: {p.text}" if p.line else p.text for p in problems]
+            lines += ["", "k  keep it and fix it later, it can't be saved like this", "r  revert the change"]
+            if self.confirm("ssh doesn't accept this", lines, "kr") == "r":
+                self.doc.lines[:] = before
+                self.store.write(self.doc)
+                return False
+        self.problems = problems
+        self.refresh_rows()
+        return True
+
+    def save(self) -> bool:
+        if not self.store.modified(self.doc):
+            self.message("Nothing to save.")
+            return True
+        lines = []
+        try:
+            self.store.write(self.doc)
+            problems = check_config(self.store.copy, self.doc) if self.checked else []
+            if problems:
+                p = problems[0]
+                self.message("Can't save, ssh rejects this: " + (f"line {p.line}: " if p.line else "") + p.text)
+                return False
+        except NotChecked as e:
+            lines = [f"{NOT_CHECKED}: {e}", ""]
+        except OSError as e:
+            self.message(f"Can't save: {e.strerror}")
+            return False
+        try:
+            if self.store.changed_on_disk() and self.confirm("The config changed on disk", [
+                    "Something else edited it since you opened it.", "",
+                    "o  overwrite it, the backup keeps the other version", "c  cancel"], "oc") == "c":
+                return False
+            if self.confirm("Save these changes?", lines + self.store.diff(self.doc), "yn") == "n":
+                return False
+            backup = self.store.save(self.doc)
+        except OSError as e:
+            self.message(f"Can't save: {e.strerror}")
+            return False
+        self.message(f"Saved. Backup: {tilde(backup)}" if backup else "Saved.")
+        return True
+
+    def quit(self) -> bool:
+        if not self.store.modified(self.doc):
+            return True
+        self.quitting = True
+        try:
+            answer = self.confirm("Unsaved changes", ["s  save and quit", "d  discard them", "c  cancel"], "sdc")
+            return answer == "d" or (answer == "s" and self.save())
+        finally:
+            self.quitting = False
+
+    def add(self) -> None:
+        name = ""
+        while True:
+            name = self.prompt("New host", "Name to type after ssh", name)
+            if not name:
+                return
+            if self.apply(lambda: add_host(self.doc, name), name):
+                index = next(b.index for b in self.doc.blocks() if name in b.patterns)
+                self.edit_block(self.doc, index, name)
+                return
+
+    def delete(self, row: Row) -> None:
+        if row.source:
+            self.message(f"{row.label} is in {tilde(row.source)}, edit it there.")
+            return
+        if row.block.kind == "match":
+            self.message("Match blocks are read-only.")
+            return
+        index, names = row.block.index, row.block.patterns
+        if row.alias and len(names) > 1:
+            rest = [n for n in names if n != row.alias]
+            if self.confirm(f"Remove {row.alias}?", [f"Its settings stay for: {' '.join(rest)}"], "yn") == "y":
+                self.apply(lambda: set_patterns(self.doc, self.doc.blocks()[index], rest), None)
+            return
+        lines = [l.raw.rstrip("\r\n") for l in delete_lines(self.doc, row.block)]
+        if any(l.key == "include" for l in row.block.options):
+            lines = ["This also removes an Include.", ""] + lines
+        if self.confirm(f"Delete {row.label}?", lines, "yn") == "y":
+            self.apply(lambda: delete_block(self.doc, self.doc.blocks()[index]), None)
+
+    # forms. index None is the Host * block, which may not exist yet
+
+    def block(self, doc: Document, index: int | None) -> Block:
+        if index is not None:
+            return doc.blocks()[index]
+        found = [b for b in doc.blocks() if b.patterns == ["*"]]
+        return found[-1] if found else Block(-1, "host", parse_line("Host *"), 0, None, 0, [])
+
+    def set(self, index: int | None, key: str, values: list[str], alias: str | None) -> bool:
+        def change():
+            for v in values:
+                error = check_value(key, v)
+                if error:
+                    raise ValueError(f"{key} {error}")
+            block = defaults_block(self.doc) if index is None else self.doc.blocks()[index]
+            set_values(self.doc, block, key, values)
+        ok = self.apply(change, alias)
+        if ok and values:
+            self.warn_shadow(index, key, alias)
+        return ok
+
+    def warn_shadow(self, index: int | None, key: str, alias: str | None) -> None:
+        if index is None or alias is None:
+            return
+        line = find_shadow(self.doc, self.doc.blocks()[index], key, alias)
+        if line:
+            self.message(f"line {self.doc.lineno(line)} already sets {line.keyword} {line.value} for {alias}, "
+                         "and ssh uses the first one it finds.")
+
+    def shown(self, block: Block, group: str) -> list[Field]:
+        return [f for f in FIELDS if f.group == group and f.key not in self.hidden]
+
+    def others(self, block: Block) -> list[Line]:
+        return [l for l in block.options if l.key != "include" and (l.key not in FIELD or l.key in self.hidden)]
+
+    def edit_block(self, doc: Document, index: int | None, alias: str | None, readonly: bool = False) -> None:
+        at = 0
+        while True:
+            block = self.block(doc, index)
+            items, actions = [], []
+
+            def item(text, action):
+                items.append(text)
+                actions.append(action)
+
+            title = " ".join(block.patterns) or f"Match {block.header.value}"
+            header = ""
+            if block.patterns == ["*"]:
+                title = "Defaults (Host *)"
+                top = [l for l in doc.blocks()[0].options if l.key != "include"]
+                if index is None and top:
+                    item(f"Top of file (overrides hosts)  ({len(top)} set)  --->", self.edit_top)
+            elif block.kind == "host":
+                item(f"Host names: {title}", lambda: self.edit_patterns(index))
+                if len(block.patterns) > 1:
+                    header = "Shared by: " + ", ".join(block.patterns)
+            for group in GROUPS:
+                count = len({l.key for l in block.options} & {f.key for f in self.shown(block, group)})
+                item(f"{group}{f'  ({count} set)' if count else ''}  --->",
+                     lambda group=group: self.edit_group(doc, index, group, alias, readonly))
+            count = len(self.others(block))
+            item(f"Other{f'  ({count} set)' if count else ''}  --->",
+                 lambda: self.edit_other(doc, index, alias, readonly))
+            for line in block.options:
+                if line.key == "include":
+                    item(f"Include {line.value}", lambda: self.message("Include lines are read-only."))
+
+            at, key = self.menu(title + ("  [ro]" if readonly else ""), items, "Enter select  Esc back", at, header)
+            if key == ESC:
+                return
+            if key in ENTER or key == " ":
+                if readonly and items[at].startswith("Host names"):
+                    self.message("This one is read-only.")
+                else:
+                    actions[at]()
+                    if index is not None and not readonly and block.kind == "host":
+                        names = doc.blocks()[index].patterns
+                        if alias not in names:
+                            alias = next((n for n in names if is_concrete(n)), None)
+
+    def edit_patterns(self, index: int) -> None:
+        text = self.block(self.doc, index).header.value
+        while True:
+            text = self.prompt("Host names", "Names or patterns, separated by spaces", text,
+                               "Every name here shares these settings. * and ? are wildcards, !name excludes one.")
+            if text is None:
+                return
+            names = split_args(text)
+            alias = next((n for n in names if is_concrete(n)), None)
+            if self.apply(lambda: set_patterns(self.doc, self.doc.blocks()[index], names), alias):
+                return
+
+    def edit_top(self) -> None:
+        """Options above the first Host. Existing ones only, they beat every host below."""
+        at = 0
+        while True:
+            lines = [l for l in self.doc.blocks()[0].options if l.key != "include"]
+            if not lines:
+                return
+            at, key = self.menu("Top of file (overrides hosts)", [f"{l.keyword} {l.value}" for l in lines],
+                                "Enter edit  U unset  Esc back", at)
+            if key == ESC:
+                return
+            line = lines[at]
+            if key in ("u", "U"):
+                self.drop(0, line, None)
+            elif key in ENTER:
+                if line.key in FIELD:
+                    self.edit_field(0, FIELD[line.key], None)
+                else:
+                    self.edit_line(0, line, None)
+
+    def value_text(self, block: Block, field: Field) -> str:
+        values = get_values(block, field.key)
+        if not values:
+            return "(unset)"
+        if field.type == "keys":
+            missing = [os.path.basename(v) for v in values if key_missing(v)]
+            text = ", ".join(os.path.basename(v) for v in values)
+            return f"(not found: {', '.join(missing)})" if missing else f"({text})"
+        return f"({', '.join(values)})"
+
+    def field_text(self, block: Block, field: Field) -> str:
+        values = get_values(block, field.key)
+        mark, value = "", self.value_text(block, field)
+        if field.type == "bool":
+            mark = {"yes": "[*] ", "no": "[ ] "}.get(values[0] if values else "", "[-] ")
+            value = "" if not values or values[0] in ("yes", "no") else value
+        width = max(20, self.scr.getmaxyx()[1] - 58)
+        return columns([(mark + field.label, 25), (value, width), (field.name, 24)])
+
+    def edit_group(self, doc: Document, index: int | None, group: str, alias: str | None, readonly: bool) -> None:
+        at = 0
+        while True:
+            block = self.block(doc, index)
+            fields = self.shown(block, group)
+            title = "Defaults (Host *)" if block.patterns == ["*"] else " ".join(block.patterns) or "Match"
+            footer = "? help  Esc back" if readonly else "Enter select  Space toggle  U unset  ? help  Esc back"
+            at, key = self.menu(f"{title} > {group}", [self.field_text(block, f) for f in fields], footer, at)
+            field = fields[at]
+            if key == ESC:
+                return
+            if key == "?":
+                self.confirm(field.name, textwrap.wrap(field.help, 56) + ["", "c  close"], "c")
+            elif key in ENTER or key in (" ", "u", "U"):
+                if readonly:
+                    self.message("This one is read-only.")
+                elif key in ("u", "U"):
+                    self.set(index, field.key, [], alias)
+                else:
+                    self.edit_field(index, field, alias)
+
+    def edit_field(self, index: int | None, field: Field, alias: str | None) -> None:
+        values = get_values(self.block(self.doc, index), field.key)
+        current = values[0] if values else ""
+        self.warn_shadow(index, field.key, alias)
+        if field.type == "bool":
+            following = {"yes": ["no"], "no": []}.get(current, ["yes"])
+            self.set(index, field.key, following, alias)
+        elif field.type == "enum":
+            options = list(field.choices)
+            extra = ["Something else..."] if field.custom else []
+            if current and current not in options:
+                options.insert(0, current)
+            picked = self.choose(field.label, options + extra + ["(unset)"],
+                                 options.index(current) if current else len(options + extra), field.name)
+            if picked is None:
+                return
+            if picked < len(options):
+                self.set(index, field.key, [options[picked]], alias)
+            elif picked < len(options + extra):
+                self.edit_text(index, field, current, alias)
+            else:
+                self.set(index, field.key, [], alias)
+        elif field.type == "user":
+            self.pick_user(index, field, current, alias)
+        elif field.type == "keys":
+            self.pick_keys(index, field, alias)
+        elif field.type == "list":
+            self.edit_list(index, field, alias)
+        else:
+            self.edit_text(index, field, current, alias)
+
+    def edit_text(self, index: int | None, field: Field, text: str, alias: str | None) -> None:
+        while True:
+            text = self.prompt(field.label, field.name, text, field.help)
+            if text is None or self.set(index, field.key, [text] if text else [], alias):
+                return
+
+    def pick_user(self, index: int | None, field: Field, current: str, alias: str | None) -> None:
+        users = known_users(self.doc, self.sources)
+        if current and current not in users:
+            users.insert(0, current)
+        picked = self.choose("User", users + ["Someone else...", "(unset)"],
+                             users.index(current) if current else len(users) + 1)
+        if picked is None:
+            return
+        if picked < len(users):
+            self.set(index, field.key, [users[picked]], alias)
+        elif picked == len(users):
+            self.edit_text(index, field, "", alias)
+        else:
+            self.set(index, field.key, [], alias)
+
+    def pick_keys(self, index: int | None, field: Field, alias: str | None) -> None:
+        old = get_values(self.block(self.doc, index), field.key)
+        found = find_keys(os.path.expanduser("~/.ssh"))
+        # existing values keep their own spelling, even when we know the key
+        rows = []
+        for value in old:
+            known = next((k for k in found if k.path == os.path.expanduser(value)), None)
+            if known:
+                found.remove(known)
+            info = known.info if known else "not found" if key_missing(value) else ""
+            rows.append([known.name if known else value, value, info, True])
+        rows += [[k.name, tilde(k.path), k.info, False] for k in found]
+        at = 0
+        while True:
+            items = [f"[{'*' if on else ' '}] {name}  {info}" for name, _, info, on in rows]
+            at, key = self.menu(field.label, items + ["Enter a path..."],
+                                "Space toggle  Enter done  Esc cancel", at, field.name)
+            if key == ESC:
+                return
+            if at == len(rows) and (key in ENTER or key == " "):
+                path = self.prompt(field.label, "Path to a private key", "~/.ssh/")
+                if path:
+                    rows.append([path, path, "not found" if key_missing(path) else "", True])
+            elif key == " ":
+                rows[at][3] = not rows[at][3]
+            elif key in ENTER:
+                break
+        values = [value for _, value, _, on in rows if on]
+        if not self.set(index, field.key, values, alias) or old or not values:
+            return
+        only = FIELD["identitiesonly"]
+        if not get_values(self.block(self.doc, index), only.key) and self.confirm(
+                "Only offer the chosen keys?",
+                ["Picking a key doesn't stop ssh from trying others the agent holds.",
+                 "Too many wrong ones and the server hangs up.", "", "y  set IdentitiesOnly yes", "n  leave it"],
+                "yn") == "y":
+            self.set(index, only.key, ["yes"], alias)
+
+    def edit_list(self, index: int | None, field: Field, alias: str | None) -> None:
+        at = 0
+        while True:
+            values = get_values(self.block(self.doc, index), field.key)
+            at, key = self.menu(field.label, values + ["Add..."], "Enter edit  D remove  Esc back", at, field.name)
+            if key == ESC:
+                return
+            if key in ("d", "D") and at < len(values):
+                self.set(index, field.key, values[:at] + values[at + 1:], alias)
+            elif key in ENTER:
+                text = values[at] if at < len(values) else ""
+                while True:
+                    text = self.prompt(field.label, field.name, text, field.help)
+                    if not text or self.set(index, field.key, values[:at] + [text] + values[at + 1:], alias):
+                        break
+
+    # options we have no widget for
+
+    def _same(self, index: int | None, line: Line) -> tuple[str, list[str], int]:
+        block = self.block(self.doc, index)
+        lines = [l for l in block.options if l.key == line.key]
+        return line.keyword.replace('"', ""), get_values(block, line.key), lines.index(line)
+
+    def drop(self, index: int | None, line: Line, alias: str | None) -> None:
+        name, values, n = self._same(index, line)
+        self.set(index, name, values[:n] + values[n + 1:] if _rules(line.key)[1] == "lines" else [], alias)
+
+    def edit_line(self, index: int | None, line: Line, alias: str | None) -> None:
+        name, values, n = self._same(index, line)
+        text = line.value
+        while True:
+            text = self.prompt("Other option", name, text, "Written to the config as is.")
+            if not text or self.set(index, name, values[:n] + [text] + values[n + 1:], alias):
+                return
+
+    def edit_other(self, doc: Document, index: int | None, alias: str | None, readonly: bool) -> None:
+        at = 0
+        while True:
+            lines = self.others(self.block(doc, index))
+            items = [f"{l.keyword} {l.value}" for l in lines]
+            at, key = self.menu("Other options", items + ([] if readonly else ["Add an option..."]),
+                                "Esc back" if readonly else "Enter edit  U unset  Esc back", at,
+                                empty="Nothing here.")
+            if key == ESC:
+                return
+            if readonly:
+                self.message("This one is read-only.")
+            elif at < len(lines) and key in ("u", "U"):
+                self.drop(index, lines[at], alias)
+            elif at < len(lines) and key in ENTER:
+                self.edit_line(index, lines[at], alias)
+            elif at == len(lines) and key in ENTER:
+                self.add_other(index, alias)
+
+    def add_other(self, index: int | None, alias: str | None) -> None:
+        name = ""
+        while True:
+            name = self.prompt("New option", "Option name", name, "Any ssh_config keyword, like CertificateFile.")
+            if not name:
+                return
+            if re.fullmatch(r"[A-Za-z0-9]+", name) and name.lower() not in ("host", "match", "include"):
+                break
+            self.message(f"can't add {name} here")
+        if name.lower() in FIELD and name.lower() not in self.hidden:
+            self.edit_field(index, FIELD[name.lower()], alias)
+            return
+        text = ""
+        while True:
+            text = self.prompt("New option", name, text, "Written to the config as is.")
+            if not text:
+                return
+            old = get_values(self.block(self.doc, index), name)
+            if self.set(index, name, old + [text], alias) or not self.note:
+                return
+
     # host list
 
     def visible(self) -> list[Row]:
@@ -945,9 +1466,6 @@ class App:
                     self.connect(row)
             elif key == ESC:
                 self.filter, typing = "", False
-            elif key == CTRL_C:
-                if self.quit():
-                    return
             elif typing:
                 if key == "\t":
                     typing = False
@@ -961,19 +1479,33 @@ class App:
             elif isinstance(key, str) and self.command(key.lower(), row):
                 return
 
-    FOOTER = "Enter connect  / filter  Q quit"
+    FOOTER = "Enter connect  E edit  A add  D delete  G globals  / filter  S save  Q quit"
 
     def command(self, key: str, row: Row | None) -> bool:
         """Returns True to leave the program."""
-        return key == "q" and self.quit()
-
-    def quit(self) -> bool:
-        return True
+        if key == "q":
+            return self.quit()
+        if key == "s":
+            self.save()
+        elif key == "a":
+            self.add()
+        elif key == "g":
+            self.edit_block(self.doc, None, None)
+        elif key == "e" and row:
+            self.edit_block(row.doc, row.block.index, row.alias, bool(row.source) or row.block.kind == "match")
+        elif key == "d" and row:
+            self.delete(row)
+        return False
 
     def connect(self, row: Row) -> None:
         if not row.alias:
             self.message(f"{row.label}: can't connect, it isn't a single host")
             return
+        if self.store.modified(self.doc):
+            answer = self.confirm("Save first?", ["ssh reads the saved file, not your unsaved changes.", "",
+                                                  "y  save, then connect", "n  connect with the saved file", "c  cancel"], "ync")
+            if answer == "c" or (answer == "y" and not self.save()):
+                return
         self.scr.erase()
         self.scr.refresh()
         curses.endwin()
@@ -1005,7 +1537,7 @@ class App:
 # --- startup ---
 
 def fail(text: str) -> int:
-    print(f"sshcfg: {text}", file=sys.stderr)
+    print(f"sshcfg: {clean(text)}", file=sys.stderr)
     return 1
 
 
@@ -1037,10 +1569,10 @@ def main(argv=None) -> int:
                 data = f.read()
         doc = Document.from_bytes(data)
         sources, errors, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"))
-        if has_match_exec(doc, sources) or notes:
-            checked = ask_match_exec()
         problems = [Problem(None, e) for e in errors]
-        if checked:
+        if not errors and (has_match_exec(doc, sources) or notes):
+            checked = ask_match_exec()
+        if checked and not errors:
             try:
                 problems = check_config(path, doc) if exists else []
             except NotChecked:
@@ -1053,7 +1585,7 @@ def main(argv=None) -> int:
     if problems:
         fail(f"ssh rejects {path}, fix it in an editor first:")
         for p in problems:
-            print(f"  line {p.line}: {p.text}" if p.line else f"  {p.text}", file=sys.stderr)
+            print("  " + clean(f"line {p.line}: {p.text}" if p.line else p.text), file=sys.stderr)
         return 1
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         return fail("needs a terminal")
