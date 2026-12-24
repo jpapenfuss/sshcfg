@@ -21,3 +21,12 @@ def load():
 
 def doc(text):
     return load().Document.from_bytes(text.encode())
+
+
+def write(path, text, mode=0o600):
+    """ssh rejects group-writable includes, so don't trust the umask."""
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(text.encode() if isinstance(text, str) else text)
+    os.chmod(path, mode)
+    return path

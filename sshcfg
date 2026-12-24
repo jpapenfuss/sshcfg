@@ -2,6 +2,8 @@
 """Manage ~/.ssh/config from the terminal."""
 from __future__ import annotations
 
+import glob
+import os
 import re
 from dataclasses import dataclass
 from typing import NamedTuple
@@ -392,3 +394,106 @@ def defaults_block(doc: Document) -> Block:
     if not any(b.patterns == ["*"] for b in doc.blocks()):
         _insert_header(doc, len(doc.lines), "Host *")
     return [b for b in doc.blocks() if b.patterns == ["*"]][-1]
+
+
+# --- included files ---
+
+MAX_NESTING = 16  # same as ssh
+
+
+class Source(NamedTuple):
+    path: str
+    doc: Document
+    listed: bool  # False when ssh only reads it for some hosts
+
+
+class _BadInclude(Exception):
+    pass
+
+
+def _expand_env(path: str) -> str:
+    def value(match):
+        if match[1] not in os.environ:
+            raise _BadInclude(f"{path}: {match[1]} is not set")
+        return os.environ[match[1]]
+    return re.sub(r"\$\{([^}]*)\}", value, path)
+
+
+def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str], list[str]]:
+    """Included files in ssh's order, errors that sink the config, and harmless notes."""
+    sources, errors, notes = [], [], []
+
+    def walk(current, listed, depth):
+        for block in current.blocks():
+            here = listed and (block.kind == "preamble" or block.patterns == ["*"])
+            for line in block.options:
+                if line.key != "include":
+                    continue
+                for arg in split_args(line.value):
+                    if "%" in arg:
+                        notes.append(f"{arg}: unresolved, depends on the host")
+                        continue
+                    path = os.path.join(ssh_dir, os.path.expanduser(_expand_env(arg)))
+                    for name in sorted(glob.glob(path)):
+                        load(name, here, depth)
+
+    def load(path, listed, depth):
+        if depth > MAX_NESTING:
+            raise _BadInclude(f"{path}: includes nested too deep")
+        if not os.path.isfile(path):
+            return
+        try:
+            with open(path, "rb") as f:
+                included = Document.from_bytes(f.read())
+        except OSError as e:
+            errors.append(f"{path}: {e.strerror}")
+            return
+        sources.append(Source(path, included, listed))
+        walk(included, listed, depth + 1)
+
+    try:
+        walk(doc, True, 1)
+    except _BadInclude as e:
+        errors.append(str(e))
+    return sources, errors, notes
+
+
+def has_match_exec(doc: Document, sources: list[Source]) -> bool:
+    for d in [doc] + [s.doc for s in sources]:
+        for block in d.blocks():
+            if block.kind == "match":
+                for arg in split_args(block.header.value):
+                    if re.match(r"!?exec(=|$)", arg.lower()):
+                        return True
+    return False
+
+
+class Row(NamedTuple):
+    alias: str | None  # None when there's nothing to connect to
+    label: str
+    block: Block
+    source: str | None
+    hostname: str
+    user: str
+    key: str
+    doc: Document
+
+
+def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
+    rows = []
+
+    def add(alias, label, block, source, d):
+        first = {k: (get_values(block, k) or [""])[0] for k in ("hostname", "user", "identityfile")}
+        rows.append(Row(alias, label, block, source, first["hostname"], first["user"],
+                        os.path.basename(first["identityfile"]), d))
+
+    for path, d in [(None, doc)] + [(s.path, s.doc) for s in sources if s.listed]:
+        for block in d.blocks():
+            names = [p for p in block.patterns if is_concrete(p)]
+            for name in names:
+                add(name, name, block, path, d)
+            if path or names or block.kind == "preamble":
+                continue
+            label = "Defaults (Host *)" if block.patterns == ["*"] else " ".join(block.patterns)
+            add(None, label or f"Match {block.header.value}", block, None, d)
+    return rows
