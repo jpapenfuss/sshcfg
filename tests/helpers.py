@@ -241,6 +241,7 @@ class Tui:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             try:
+                signal.signal(signal.SIGINT, signal.SIG_DFL)  # background jobs start out ignoring it
                 fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
                 os.execve(sys.executable, [sys.executable, SCRIPT, "-F", config], env)
             finally:

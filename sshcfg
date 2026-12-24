@@ -2716,10 +2716,10 @@ def fail(text: str) -> int:
 
 
 def ask_match_exec() -> bool:
-    print("This config has Match exec, or an Include sshcfg can't follow.\n"
-          "Checking it with ssh runs any Match exec commands in it.")
     if sys.stdin.isatty():
         termios.tcflush(0, termios.TCIFLUSH)  # nothing typed before the question counts as a yes
+    print("This config has Match exec, or an Include sshcfg can't follow.\n"
+          "Checking it with ssh runs any Match exec commands in it.")
     return input("Check it? [y/N] ").strip().lower() in ("y", "yes")
 
 
