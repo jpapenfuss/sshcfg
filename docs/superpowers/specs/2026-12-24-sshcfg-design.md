@@ -1,0 +1,214 @@
+# sshcfg design
+
+Status: approved 2026-12-24, then corrected after a sanity check against OpenSSH 10.2p1. Items marked **[call]** are the designer's, not the user's.
+
+## Intent
+
+A TUI for managing `~/.ssh/config`. Three reasons it exists, in the user's terms:
+
+1. Simplify managing the file.
+2. Reduce syntax and configuration errors.
+3. Give a UI for selecting hosts, users and keys.
+
+Inspired by [sshs](https://github.com/quantumsheep/sshs), which only picks and connects. Option reference: https://man.openbsd.org/ssh_config.5
+
+End goal: manage the whole ssh config environment. v1 focuses on `~/.ssh/config` itself. Users who split their config across files are not the main audience, so keep `Include` support light.
+
+## Goals
+
+- Browse and filter hosts, connect to them, add/edit/delete them
+- Edit global settings
+- Associate private keys with hosts
+- Cover common options with typed widgets, everything else with a generic field
+- Never put a broken config in place
+
+## Non-goals (v1)
+
+- Editing `Match` blocks or `Include`d files: shown read-only. Editing included files is a later goal, so don't bake in a one-file assumption where avoiding it is free
+- Generating, deleting or copying keys
+- Managing `known_hosts`, `authorized_keys` or the agent
+- Reordering blocks
+- Windows
+
+## Anti-goals
+
+- Reformatting or losing anything the user wrote by hand
+- Handling secrets. sshcfg never asks for, reads or stores a password or passphrase
+
+## Constraints
+
+- Python 3, everything in the single executable `./sshcfg`
+- Portable across macOS and mainstream Linux, using stdlib `curses`
+- **[call]** Python 3.9+, stdlib only
+- **[call]** Tests live outside the tool, in `tests/`, on stdlib `unittest`. The shipped tool is still one file
+
+## Approaches
+
+- **A. Edit in place (picked).** Keep every original line, change only what was edited. Comments, order and unknown options survive. More parser work.
+- **B. Parse and regenerate.** Simpler code, uniform output, but reformats hand-written files and can lose or detach comments.
+- **C. Own hosts in a separate `Include`d file.** Dropped: can't edit the hosts the user already has.
+
+A wins because losing hand-written content or changing block order can change what ssh does.
+
+## What the user decided
+
+- Approach A
+- menuconfig-style UI: checkboxes, select boxes, and text fields where appropriate
+- Always operate on a temp copy, make date-suffixed backups, swap atomically
+- `E` edits, `Enter` connects
+- Hosts from `Include`d files appear as read-only rows for now
+- The UI never prompts for passwords. It runs `ssh`, whose own prompts handle key passphrases and passwords
+
+## Screens
+
+Sketches show intent, not exact layout.
+
+Host list:
+
+```
+ sshcfg  ~/.ssh/config                              [modified]
+ ----------------------------------------------------------------
+   Host          HostName              User      Key
+ > web1          10.0.0.5              deploy    id_ed25519
+   bastion       bastion.example.com   jacob     id_rsa
+   Defaults (Host *)
+   db1           10.0.0.9              admin     id_rsa    [ro] config.d/work
+   Match user git                                          [ro]
+ ----------------------------------------------------------------
+ Enter connect  E edit  A add  D delete  G globals  / filter
+ S save  Q quit
+```
+
+Edit form:
+
+```
+ web1 > Authentication
+ ----------------------------------------------------------------
+   Identity files          (1 selected)  --->
+   [*] Only offer these keys              IdentitiesOnly
+   Forward agent           (unset)  --->  ForwardAgent
+   Add keys to agent       (unset)  --->  AddKeysToAgent
+ ----------------------------------------------------------------
+ Enter select  Space toggle  U unset  ? help  Esc back
+```
+
+**[call]** Behavior:
+
+- One row per concrete alias. `Host web web1` gives two rows; editing either says the block is shared. Wildcard-only blocks get one row and can't be connected to.
+- An alias that appears in several blocks gets one row per block. Each row edits its own block.
+- HostName, User and Key columns show what the host's own block says, not values inherited from `Host *`.
+- `Enter` connects only on the host list. Inside forms it opens or edits the selected field, as in menuconfig.
+- Booleans are tri-state: `[*]` yes, `[ ]` no, `[-]` unset. Unset removes the line, which differs from writing `no`.
+- Letters work in either case. Arrows and `j`/`k` move. `/` filters on alias, hostname and user.
+- Too-small terminals get a message rather than a crash. Resizing redraws. Color is optional.
+
+## Fields
+
+**[call]** A table in the script maps each option to a group, label, type, choices and one-line help. Types: `bool`, `enum`, `int`, `text`, `user`, `keys`, `list`.
+
+Each option also has a value syntax, which decides quoting:
+
+- **single**: one argument, quoted if it needs it
+- **multi**: several arguments, each quoted separately. `LocalForward "8080 localhost:80"` is an error
+- **raw**: rest of the line as is. Never add quotes, and `#` is part of the value. `RemoteCommand`, `ProxyCommand`, `LocalCommand`, `KnownHostsCommand`
+
+And each `list` option has a repeat rule:
+
+- **repeats**: one line per item, all count. `IdentityFile`, `LocalForward`, `RemoteForward`, `DynamicForward`, `SendEnv`
+- **one line**: all items on a single line, because only the first line counts. `SetEnv`, `UserKnownHostsFile`. Treat these as single-value options for the first-wins, unset and shadowing rules
+
+| Group | Options |
+|---|---|
+| Connection | HostName, User, Port, ProxyJump, AddressFamily, Compression, ConnectTimeout, ServerAliveInterval, ServerAliveCountMax |
+| Authentication | IdentityFile, IdentitiesOnly, AddKeysToAgent, ForwardAgent, UseKeychain, PubkeyAuthentication, PasswordAuthentication, PreferredAuthentications |
+| Host keys | StrictHostKeyChecking, UserKnownHostsFile, HashKnownHosts |
+| Forwarding | LocalForward, RemoteForward, DynamicForward |
+| Session | RequestTTY, RemoteCommand, SendEnv, SetEnv, ControlMaster, ControlPath, ControlPersist |
+| Other | Any option not listed above, as keyword plus raw value |
+
+- Host names (the patterns on the `Host` line) are editable at the top of the form.
+- Enums that also take free text (AddKeysToAgent, ForwardAgent, ControlPersist) offer the choices plus "custom". `PubkeyAuthentication` is an enum too: it has more values than yes and no.
+- At startup, probe the installed `ssh` for each option in the table, with `-F /dev/null` so the real config isn't read, and hide what it rejects. `UseKeychain` is Apple-only, for example. If a hidden option is already in the file, show it under Other.
+- The user picker lists `User` values already in the config plus the local username, plus "type a new one".
+
+### Keys
+
+- Candidates: regular files in `~/.ssh` whose first line is a private key header. Read only that line.
+- Show the file name, and type and fingerprint from `ssh-keygen -lf` on the `.pub` when there is one.
+- Multi-select, plus "enter a path" for keys elsewhere. Write paths under home as `~/...`.
+- `IdentityFile` entries accumulate, so picking a key doesn't stop ssh offering others. On a host's first key, offer to set `IdentitiesOnly yes`.
+- Warn, don't block, when an `IdentityFile` doesn't exist. Skip the check for values holding `%` tokens or `${}`.
+
+## File model
+
+**[call]** The document is an ordered list of lines with original text and line endings. Blocks are views over it: the preamble before the first header, then each `Host` or `Match` block.
+
+- Load then save with no edits is byte-identical. This includes CRLF, tabs, missing final newline and non-UTF-8 bytes.
+- Parse as OpenSSH does: case-insensitive keywords, `Key value` and `Key=value`, quoted arguments, trailing `#` comments. Raw options are the exception, see Fields.
+- Changing a value rewrites only the value. Indent, keyword case, separator and trailing comment stay.
+- New options go after the block's last option, using that block's indent (default four spaces). Quote by the option's value syntax.
+- If a single-value option repeats in a block, the first one is live, so edit that one. Unset removes all of them.
+- Comment ownership: unindented comment lines directly above a header, with no blank line between, belong to that header's block. Indented comments belong to the block above. Any other comment after a block's last option belongs to no block.
+- Deleting a block removes its header, options and own comments. Comments that belong to no block stay. Confirm first and show exactly which lines go. Call out any `Include` among them, since ssh treats one after the last host as part of that host.
+- Deleting an alias that shares a block removes just that alias.
+
+### Included files
+
+- Follow `Include` as ssh does: `~`, globs in lexical order, relative paths from `~/.ssh`, nesting up to 16 deep. Skip missing files. Report unreadable ones and too-deep nesting as errors, since ssh refuses the whole config over them. Expand `${VAR}`; show paths with `%` tokens as unresolved.
+- Their hosts are rows tagged `[ro]` with the source file. Filter and `Enter` work; `E` opens the form read-only; `D` says which file to edit.
+- **[call]** List hosts only from `Include` lines in the preamble or under `Host *`. Under any other block, ssh applies the included file only when that block matches, so listing its hosts would mislead. Show those lines read-only in the block's form instead.
+- `User` values from included files feed the user picker.
+
+### Order matters
+
+ssh uses the first value it finds for most options.
+
+- Insert a new host before the first block that would match its alias, or before the first `Match`, whichever is earlier. Go above that block's own comments. Otherwise append.
+- Globals edit the `Host *` block, created at the end of the file if missing. Existing preamble options are listed on the same screen as "Top of file (overrides hosts)" and are editable, but new ones don't go there.
+- Warn when an earlier matching block already sets a single-value option the user is editing. Name the line. This is a static check across `Host` blocks and the preamble; it ignores `Match` and `Include`.
+
+## Saving
+
+1. On start, copy the config to a `0600` temp file in the same directory. All edits go to that copy. A missing config starts empty. If `~/.ssh` is missing too, keep the copy in the system temp directory; on first save create `~/.ssh` as `0700` and write a new temp file there to swap in.
+2. After each edit, update the copy and validate it with `ssh -G -F <copy> -- <alias>`, using the alias being edited, or a dummy name for globals and wildcard blocks. Give it a timeout, since `CanonicalizeHostname` may do DNS lookups. Show errors against the field when the line number maps to one.
+3. On `S`, show a diff and confirm. Refuse to save while validation fails.
+4. If the live file changed since it was loaded, say so. Offer overwrite (the backup keeps the other version) or cancel.
+5. Copy the live file, if there is one, to `.config.bak-YYYYMMDD-HHMMSS` beside it (the prefix follows the config's name), never overwriting an existing backup. Never prune backups.
+6. fsync, set `0600`, `os.replace` onto the live path, start a fresh copy.
+
+If the config is a symlink, resolve it and replace the target, so dotfile setups keep their link. Backups and temp files go beside the target. Both names start with a dot: `*` in an `Include` skips dotfiles, so an old backup can't be read as live config.
+
+Remove the temp copy on exit, including on exceptions. Quitting with unsaved edits asks: save, discard or cancel.
+
+### Limits of `ssh -G`
+
+Tested on OpenSSH 10.2p1:
+
+- It catches unknown keywords and bad values with line numbers, even in blocks that don't match. Bad `%` tokens are only caught for the host that matches, hence validating against the edited alias
+- It accepts odd HostName and User values such as `-foo` or `"foo bar"`, so sshcfg rejects whitespace and a leading dash itself
+- It does not catch missing key files or shadowed values, so sshcfg checks those itself
+- It **runs** `Match exec` commands. If the config or a file it includes has one, ask once per session before validating. If declined, use only sshcfg's own checks and say so on the save screen
+
+If the file was already invalid when opened, show the error and line. Invalid options in `Host` blocks can be fixed under Other. Errors in read-only parts have to be fixed in an editor.
+
+## Connecting
+
+- Leave curses, run `ssh -- <alias>` with the terminal inherited, then return to the list. **[call]** Returning matches sshs's default.
+- If ssh exits 255, its own error status, wait for a keypress so the message can be read. Other codes come from the remote shell, so just return.
+- Use a no-op SIGINT handler while ssh runs, then restore the old one. Not `SIG_IGN`: ssh would inherit it and Ctrl-C couldn't stop a hanging connection.
+- With unsaved edits, ask whether to save first, since ssh reads the live file.
+
+## Command line
+
+**[call]** `sshcfg [-F file]`. `-F` picks another config and is passed on to `ssh`. No other flags in v1.
+
+## Testing
+
+- Unit: byte-identical round trip over a fixture set, each edit touching only the expected lines, insertion position, shadow detection, key discovery, include expansion
+- Integration: save flow in a temp directory (backup, permissions, symlink, changed-underneath, failed validation leaves live file alone), against real `ssh -G`
+- UI: drive the program in a pty with `-F` on a fixture and a fake `ssh` on `PATH` for connecting
+- Tests never touch the real `~/.ssh`
+
+## Left to the builder
+
+Internal structure, exact layout and colors, help text, message wording.
