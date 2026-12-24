@@ -106,6 +106,7 @@ Edit form. One scrolling form, not nested menus. Pickers and text fields pop up 
 - **[call]** An unset option shows what it inherits from another `Host` block or the top of the file. A set one says when an earlier line makes ssh ignore it, or that ssh rejects it. Options that add up show how many more come from elsewhere. These ignore `Match` and `Include`, like the warning below.
 - **[call]** Colors come from the terminal's own palette, and `NO_COLOR` turns them off. Line drawing falls back to ASCII outside UTF-8.
 - **[call]** `Tab` jumps between sections. `S` saves from the form too. `/` finds an option by label, ssh name or help text, `N` goes to the next match.
+- **[call]** A form opens at the setting changed last, if this block has it, until a save. Making one change to many hosts is the most common chore.
 - **[call]** `U` or `Ctrl-Z` undoes the last edit, `X` unsets. A form can't undo past the point where it was opened, its block may not have existed yet.
 - **[call]** `C` copies a host under a new alias, right below the original unless an earlier block would beat it there.
 - **[call]** Pasting puts the first line in the current field. Outside a field it does nothing, so pasted text never runs as commands. Unknown escape sequences are ignored too.

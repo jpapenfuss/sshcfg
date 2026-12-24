@@ -103,11 +103,13 @@ The footer shows what works where. Letters work in either case, and arrows or `j
 | `S` | Save |
 | `Esc` | Back to the list |
 
+Until you save, the next host you edit opens at the setting you changed last. Handy for making the same change to several.
+
 ## Reading the form
 
 - `[*]` is yes, `[ ]` is no and `[-]` isn't set here. Not set isn't the same as no: ssh falls back to your defaults, then to its own.
 - `yes, from Defaults` means this host inherits the value.
-- `ignored, see line 2` means an earlier line already sets this. ssh uses the first value it finds, so yours does nothing. `ProxyJump` and `ProxyCommand` count as one setting here.
+- `ignored, see line 2` means an earlier line already sets this. ssh uses the first value it finds, so yours does nothing. `ProxyJump` and `ProxyCommand` count as one setting here. The preview under the host list marks these too.
 - `ssh rejects this` has to be fixed before you can save.
 
 ## What it does to your file
