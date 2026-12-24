@@ -302,11 +302,27 @@ Switched-off settings like `#Port 2222`, headings like `#### PROD ####` and edit
 ## What it does to your file
 
 - **Edits in place.** Only the lines you change are touched. Comments, order, indentation and options it doesn't know stay as they are.
-- **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first. Only `kill -9` or a crash of the machine leaves that copy behind, as `.config.sshcfg-*`. It's safe to delete.
+- **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first.
 - **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `B` lists them, see [Backups](#backups). They're never cleaned up on their own.
 - **Saves are atomic.** The new file is swapped in whole. If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version.
 - **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error so you can fix the file by hand.
 - **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the first few bytes, to recognize them.
+
+### If it gets killed
+
+Close the window, lose the connection or crash with unsaved edits, and the temp copy stays, as `.config.sshcfg-*` and `.config.sshcfg.base-*` next to the config (in the system's temp folder if `~/.ssh` isn't writable). The next time you open that config, sshcfg asks what to do with them: continue, view the changes, throw them away, or not now. Continuing is one step, so `U` takes it all back.
+
+If the config changed in the meantime, your edits go on top of the new version. If both changed the same host, it warns that continuing undoes the other change. Quitting normally leaves nothing behind.
+
+### If something else edits the config
+
+You can open the same config in two windows, sshcfg just mentions it. When the file changes on disk, it says so at your next key or when you come back from ssh:
+
+- Without unsaved edits you can load the new version. Undo starts over from there.
+- With unsaved edits to other hosts you can keep both. `S` still shows the result before saving it.
+- If both changed the same host, or ssh rejects the result, they can't be combined. You can carry on, and `S` asks before it overwrites. The backup keeps the other version.
+
+In a form you only get a message. Go back to the list to deal with it.
 
 ### Match exec
 

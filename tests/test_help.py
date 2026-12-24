@@ -214,7 +214,7 @@ class TableTests(KeyCase):
 
     def test_every_key_shows_up(self):
         for before, screens in (("", ("any", "list", "filter")), ("e", ("any", "form", "edit", "find"))):
-            _, (lines, _) = self.session(before + "?", size=(90, 80))
+            _, (lines, _) = self.session(before + "?", size=(90, 140))
             text = " ".join(" ".join(lines).split())
             for b in m.KEYS:
                 if b.screen in screens:

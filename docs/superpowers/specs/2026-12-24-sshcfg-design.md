@@ -278,13 +278,35 @@ Before drawing anything, read the config once into the working copy, then scan, 
 1. On start, copy the config to a `0600` temp file in the same directory. All edits go to that copy. A missing config starts empty. If `~/.ssh` is missing or not writable, keep the copy in the system temp directory; on first save create a missing `~/.ssh` as `0700` and write a new temp file there to swap in.
 2. After each edit, update the copy and validate it with `ssh -G -F <copy> -- <alias>`, using the alias being edited, or a dummy name for globals and wildcard blocks. Give it a timeout, since `CanonicalizeHostname` may do DNS lookups. A timeout means not checked, not invalid. Show errors against the field when the line number maps to one.
 3. On `S`, show a diff and confirm. Refuse to save while validation fails.
-4. The diff is against the live file, so it shows exactly what a save replaces. If that file changed since it was loaded, say so. Offer overwrite (the backup keeps the other version) or cancel. If it's gone, offer to create it again. Compare once more after the diff is confirmed and right before the swap, and save nothing if it changed.
+4. The diff is against the live file, so it shows exactly what a save replaces. If that file changed since it was loaded, say so. Offer to keep both if that's safe (see Two versions), overwrite (the backup keeps the other version) or cancel. If it's gone, offer to create it again. Compare once more after the diff is confirmed and right before the swap, and save nothing if it changed.
 5. Write and fsync the new version to a temp file, then copy the live file, if there is one, to `.config.bak-YYYYMMDD-HHMMSS` beside it (the prefix follows the config's name), never overwriting an existing backup. Never prune backups.
 6. `os.replace` the `0600` temp file onto the live path. If anything fails before that, remove the temp file and the backup. SIGTERM, SIGHUP and SIGINT wait until the save is done. As root, keep the old file's mode instead: `sudo sshcfg -F /etc/ssh/ssh_config` mustn't lock everyone else out. Root can't open another user's config, saving would take it away from them.
 
 If the config is a symlink, resolve it at save time and replace the target, so dotfile setups keep their link. Backups and temp files go beside the target. Both names start with a dot: `*` in an `Include` skips dotfiles, so an old backup can't be read as live config.
 
-Remove the temp copy on exit, including on exceptions. Quitting with unsaved edits asks: save, discard or cancel.
+Quitting with unsaved edits asks: save, discard or cancel. After that the temp copy goes. On any other way out it goes too, unless it has unsaved edits.
+
+### Leftover edits
+
+**[call]** Next to the copy is a base file, the config those edits started from. Without it there's no telling an edit from a change somebody else made later.
+
+- The copy is `flock`ed while sshcfg runs. The kernel drops that lock however the process ends, so an unlocked copy is a leftover. A pid can be reused, a lock can't. The copy is locked before it gets its name, and each edit swaps a new, locked one in, so there's never half a copy or an unlocked live one
+- Drives without locks: name the copy, but don't offer or delete it
+- Copies in the system temp folder carry a hash of the config's path, since everybody's copies are there
+- Only take a regular file of our own, `0600`, with one link, and never follow a symlink. Ignore the rest without a word
+- No difference with its base or with the config: delete it quietly. Otherwise offer it, newest first, one at a time
+- Merge onto the config as it is now, as one `apply()`. If that clashes, or an older sshcfg left no base, continuing puts the whole old version back. Say so first
+- Delete a leftover only once its edits are in our own copy, or when the user confirms
+
+### Two versions
+
+**[call]** On a key, and before waiting for one, `stat` the config. If it changed, read it. No timer. On the list, ask, and drop the key: it was about the old version. Not while typing a filter, the letters would answer the question. A form only gets a message, since loading would move its block. Ask once per version, the title bar keeps showing it.
+
+- A new version has to pass the same checks as at startup before it can be loaded or combined
+- If it brings a `Match` or `Include` line ours didn't have, an earlier yes to running commands doesn't cover it. It counts as not checked
+- Loading or combining clears the undo steps, since those would take the other change out again. Our own edits become one step
+- Merge by block, matched by name. Refuse if both touch the same block. Also refuse if both add hosts in one spot and their order could matter (a pattern among them, or the same alias), if an alias ends up in more blocks than before, or if a host one side jumps through was removed by the other
+- ssh checks the combined version, and saving still shows its diff
 
 ### Backups
 
