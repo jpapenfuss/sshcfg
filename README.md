@@ -60,7 +60,7 @@ If your shell then can't find `sshcfg`, that folder isn't on your `PATH`. Add th
 export PATH="$HOME/.local/bin:$PATH"
 ```
 
-Run `sshcfg`, or `sshcfg -F some/other/config`.
+Run `sshcfg`. `sshcfg web` starts with the hosts that match `web`, and `Enter` connects.
 
 Developed and tested on macOS with OpenSSH 10.2. It's written to run on Linux too, but nobody has tried that yet.
 
@@ -77,7 +77,7 @@ If a server says `Too many authentication failures`, ssh tried too many wrong ke
 
 ## Keys
 
-The footer shows what works where. Letters work in either case, and arrows or `j`/`k` move.
+The footer shows the main ones, `?` shows all of them and what the marks mean. Letters work in either case, and arrows or `j`/`k` move.
 
 | Host list | |
 |---|---|
@@ -90,6 +90,7 @@ The footer shows what works where. Letters work in either case, and arrows or `j
 | `/` | Filter by alias, address, user or key |
 | `U`, `Ctrl-Z` | Undo |
 | `S` | Save |
+| `?` | Help |
 | `Q` | Quit |
 
 | Form | |
@@ -101,6 +102,7 @@ The footer shows what works where. Letters work in either case, and arrows or `j
 | `Tab` | Next section |
 | `U`, `Ctrl-Z` | Undo, back to when you opened the form |
 | `S` | Save |
+| `?` | Help |
 | `Esc` | Back to the list |
 
 Until you save, the next host you edit opens at the setting you changed last. Handy for making the same change to several.
@@ -111,6 +113,41 @@ Until you save, the next host you edit opens at the setting you changed last. Ha
 - `yes, from Defaults` means this host inherits the value.
 - `ignored, see line 2` means an earlier line already sets this. ssh uses the first value it finds, so yours does nothing. `ProxyJump` and `ProxyCommand` count as one setting here. The preview under the host list marks these too.
 - `ssh rejects this` has to be fixed before you can save.
+
+## Command line
+
+| | |
+|---|---|
+| `sshcfg web` | Start with a filter. If a host is called exactly that, it's selected |
+| `sshcfg --list` | Print the aliases, one per line, included files too |
+| `sshcfg --list --long` | Alias, address, user and key, separated by tabs |
+| `sshcfg --check` | Run the check that opening does and print what ssh rejects |
+| `-F file` | Use another config. Works with all of these |
+| `--version`, `--help` | |
+
+`--list` doesn't need a terminal or run ssh, so it also works on a broken config. It leaves out aliases ssh wouldn't take on its command line. If an included file can't be read, you get the rest and exit status 1.
+
+`--check` exits with 0 if ssh accepts the config, 1 if it doesn't and 2 if it couldn't be checked. That last one includes `Match exec` when there's no terminal to ask in: nothing gets run then. For dotfiles in git, put this in `.git/hooks/pre-commit` and make it executable:
+
+```sh
+#!/bin/sh
+exec sshcfg --check -F ssh/config
+```
+
+It checks the file on disk, not what's staged.
+
+To complete aliases with Tab, add this to `~/.bashrc`:
+
+```sh
+complete -o default -W '$(sshcfg --list 2>/dev/null)' sshcfg
+```
+
+Or to `~/.zshrc`, after `compinit`:
+
+```sh
+_sshcfg() { compadd -- ${(f)"$(sshcfg --list 2>/dev/null)"} }
+compdef _sshcfg sshcfg
+```
 
 ## What it does to your file
 

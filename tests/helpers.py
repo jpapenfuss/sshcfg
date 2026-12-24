@@ -235,7 +235,7 @@ class Tui:
     """sshcfg in a pty."""
     CLEAR = b"\x1b[H\x1b[J"
 
-    def __init__(self, config, home, path_dir, **env):
+    def __init__(self, config, home, path_dir, args=(), **env):
         self.out = b""
         self.repaints = 0  # clears there have to have been, see resize()
         self.term = Term(24, 80)
@@ -250,7 +250,7 @@ class Tui:
             try:
                 signal.signal(signal.SIGINT, signal.SIG_DFL)  # background jobs start out ignoring it
                 fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-                os.execve(sys.executable, [sys.executable, SCRIPT, "-F", config], env)
+                os.execve(sys.executable, [sys.executable, SCRIPT, "-F", config, *args], env)
             finally:
                 os._exit(127)
 

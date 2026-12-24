@@ -108,6 +108,8 @@ Edit form. One scrolling form, not nested menus. Pickers and text fields pop up 
 - **[call]** `Tab` jumps between sections. `S` saves from the form too. `/` finds an option by label, ssh name or help text, `N` goes to the next match.
 - **[call]** A form opens at the setting changed last, if this block has it, until a save. Making one change to many hosts is the most common chore.
 - **[call]** `U` or `Ctrl-Z` undoes the last edit, `X` unsets. A form can't undo past the point where it was opened, its block may not have existed yet.
+- **[call]** `?` lists every key of the current screen by purpose, plus what the marks mean. One table, `KEYS`, feeds it and the footers, and a test presses every key to compare the two.
+- **[call]** The footer is for what you can't get by without: act on the selected thing, find, undo, save, leave. Second ways to do something, moving around and occasional tools are only in `?`. `? help` sits in the title bar, where a full footer can't push it out.
 - **[call]** `C` copies a host under a new alias, right below the original unless an earlier block would beat it there.
 - **[call]** Pasting puts the first line in the current field. Outside a field it does nothing, so pasted text never runs as commands. Unknown escape sequences are ignored too.
 
@@ -237,7 +239,12 @@ Tested on OpenSSH 10.2p1:
 
 ## Command line
 
-**[call]** `sshcfg [-F file]`. `-F` picks another config and is passed on to `ssh`. No other flags in v1.
+**[call]** `sshcfg [-F file] [filter ...]`, or `--list [--long]`, `--check`, `--version`, `--help`. `-F` picks another config, works with all of them and is passed on to `ssh`.
+
+- A filter starts the list filtered and selects the host with exactly that alias. It never connects by itself: a typo would log you in somewhere.
+- `--list` only parses. No ssh, no terminal, and a config ssh rejects still lists. It leaves out names ssh refuses on its command line, since the output ends up in shells. `--long` prints the rows of the host list, so an alias in two blocks has two lines.
+- `--check` shares its check with opening. Exit status 0 is fine, 1 is rejected, 2 is anything that kept it from finding out: `Match exec` with nobody to ask, a timeout, no ssh, an unreadable file. A hook that treats "don't know" as fine would be lying.
+- A missing default config is fine, as it is for ssh. A missing `-F` file is an error for `--list` and `--check`: that's a typo, and the hook would pass forever. Opening still starts a new file there.
 
 ## Testing
 
