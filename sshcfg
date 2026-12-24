@@ -2,11 +2,14 @@
 """Manage ~/.ssh/config from the terminal."""
 from __future__ import annotations
 
+import difflib
 import getpass
 import glob
 import os
 import re
 import subprocess
+import tempfile
+import time
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -636,3 +639,101 @@ def check_value(key: str, value: str) -> str | None:
         if re.search(r"\s", value):
             return "can't contain spaces"
     return None
+
+
+# --- saving ---
+
+class Store:
+    """Owns the working copy. save() is the only thing that touches the live file."""
+
+    def __init__(self, path: str):
+        # follow symlinks so dotfile setups keep their link
+        self.target = os.path.realpath(os.path.expanduser(path))
+        self.dir, self.name = os.path.split(self.target)
+        self.original = self._live()
+        usable = os.path.isdir(self.dir) and os.access(self.dir, os.W_OK | os.X_OK)
+        self.copy = self._temp(self.original, self.dir if usable else None)
+
+    def _live(self) -> bytes:
+        try:
+            with open(self.target, "rb") as f:
+                return f.read()
+        except FileNotFoundError:
+            return b""
+
+    def _temp(self, data: bytes, where: str | None) -> str:
+        # leading dot keeps it out of Include globs, mkstemp makes it 0600
+        fd, path = tempfile.mkstemp(prefix=f".{self.name}.sshcfg-", dir=where)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+        except BaseException:
+            os.unlink(path)
+            raise
+        return path
+
+    def load(self) -> Document:
+        return Document.from_bytes(self.original)
+
+    def write(self, doc: Document) -> None:
+        with open(self.copy, "wb") as f:
+            f.write(doc.to_bytes())
+
+    def modified(self, doc: Document) -> bool:
+        return doc.to_bytes() != self.original
+
+    def changed_on_disk(self) -> bool:
+        return self._live() != self.original
+
+    def diff(self, doc: Document) -> list[str]:
+        old, new = (d.decode("utf-8", "surrogateescape").splitlines() for d in (self.original, doc.to_bytes()))
+        return list(difflib.unified_diff(old, new, "saved", "edited", lineterm=""))
+
+    def _backup(self) -> str | None:
+        if not os.path.exists(self.target):
+            return None
+        data = self._live()
+        base = os.path.join(self.dir, f".{self.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
+        path, n = base, 0
+        while True:
+            try:
+                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                break
+            except FileExistsError:
+                n += 1
+                path = f"{base}-{n}"
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        return path
+
+    def save(self, doc: Document) -> str | None:
+        """Back up, then swap the new version in. Returns the backup's path."""
+        data = doc.to_bytes()
+        os.makedirs(self.dir, mode=0o700, exist_ok=True)
+        backup = self._backup()
+        temp = self._temp(data, self.dir)
+        try:
+            os.replace(temp, self.target)
+        except BaseException:
+            os.unlink(temp)
+            raise
+        try:
+            fd = os.open(self.dir, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass  # some filesystems won't, the swap already happened
+        self.original = data
+        return backup
+
+    def close(self) -> None:
+        try:
+            os.unlink(self.copy)
+        except FileNotFoundError:
+            pass

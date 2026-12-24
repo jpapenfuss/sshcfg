@@ -1,0 +1,118 @@
+import os
+import re
+import stat
+import tempfile
+import unittest
+from unittest import mock
+
+from helpers import doc, load, write
+
+m = load()
+OLD, NEW = b"Host a\n", b"Host b\n"
+
+
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def mode(path):
+    return stat.S_IMODE(os.stat(path).st_mode)
+
+
+class StoreTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+        self.path = os.path.join(self.dir, "config")
+
+    def store(self, path=None):
+        s = m.Store(path or self.path)
+        self.addCleanup(s.close)
+        return s
+
+    def temps(self):
+        return [n for n in os.listdir(self.dir) if n.startswith(".config.sshcfg-")]
+
+    def test_save(self):
+        write(self.path, OLD, 0o644)
+        s = self.store()
+        backup = s.save(doc("Host b\n"))
+        self.assertEqual((read(self.path), read(backup)), (NEW, OLD))
+        self.assertRegex(backup, r"/\.config\.bak-\d{8}-\d{6}$")
+        self.assertEqual((mode(self.path), mode(backup)), (0o600, 0o600))
+        self.assertFalse(s.modified(doc("Host b\n")) or s.changed_on_disk())
+        self.assertEqual(len(self.temps()), 1)
+
+    def test_two_saves_in_a_second(self):
+        write(self.path, OLD)
+        s = self.store()
+        with mock.patch.object(m.time, "strftime", return_value="20260101-000000"):
+            first, second = s.save(doc("Host b\n")), s.save(doc("Host c\n"))
+        self.assertEqual((read(first), read(second)), (OLD, NEW))
+
+    def test_symlink_survives(self):
+        real = write(os.path.join(self.dir, "dots", "sshconf"), OLD)
+        os.symlink(real, self.path)
+        backup = self.store().save(doc("Host b\n"))
+        self.assertTrue(os.path.islink(self.path))
+        self.assertEqual(read(real), NEW)
+        self.assertTrue(re.match(re.escape(self.dir) + r"/dots/\.sshconf\.bak-", backup))
+
+    def test_missing_directory(self):
+        path = os.path.join(self.dir, "ssh", "config")
+        s = self.store(path)
+        self.assertEqual(s.load().to_bytes(), b"")
+        self.assertFalse(os.path.exists(os.path.dirname(path)))
+        self.assertIsNone(s.save(doc("Host b\n")))
+        self.assertEqual((read(path), mode(path), mode(os.path.dirname(path))), (NEW, 0o600, 0o700))
+
+    @unittest.skipIf(os.geteuid() == 0, "root writes everywhere")
+    def test_read_only_directory(self):
+        write(self.path, OLD)
+        os.chmod(self.dir, 0o500)
+        self.addCleanup(os.chmod, self.dir, 0o700)
+        s = self.store()
+        self.assertEqual(s.load().to_bytes(), OLD)
+        with self.assertRaises(OSError):
+            s.save(doc("Host b\n"))
+        self.assertEqual(read(self.path), OLD)
+
+    def test_changed_on_disk(self):
+        write(self.path, OLD)
+        s = self.store()
+        self.assertFalse(s.changed_on_disk())
+        write(self.path, b"Host theirs\n")
+        self.assertTrue(s.changed_on_disk())
+        self.assertEqual(read(s.save(doc("Host b\n"))), b"Host theirs\n")
+
+    def test_copy_and_close(self):
+        write(self.path, OLD)
+        s = self.store()
+        s.write(doc("Host b\n"))
+        self.assertEqual((read(s.copy), read(self.path), mode(s.copy)), (NEW, OLD, 0o600))
+        self.assertEqual(len(self.temps()), 1)
+        s.close(), s.close()
+        self.assertEqual(self.temps(), [])
+
+    def test_failed_swap_leaves_live_file(self):
+        write(self.path, OLD)
+        s = self.store()
+        with mock.patch.object(m.os, "replace", side_effect=OSError(28, "No space left")):
+            with self.assertRaises(OSError):
+                s.save(doc("Host b\n"))
+        self.assertEqual((read(self.path), len(self.temps())), (OLD, 1))
+        self.assertTrue(s.modified(doc("Host b\n")))
+        s.save(doc("Host b\n"))
+        self.assertEqual(read(self.path), NEW)
+
+    def test_diff(self):
+        write(self.path, "Host a\n  User x\n")
+        d = self.store().diff(doc("Host a\n  User y\n"))
+        self.assertIn("-  User x", d)
+        self.assertIn("+  User y", d)
+
+
+if __name__ == "__main__":
+    unittest.main()
