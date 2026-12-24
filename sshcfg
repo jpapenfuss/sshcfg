@@ -295,3 +295,100 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
     else:
         for line in lines:
             del doc.lines[doc.lineno(line) - 1]
+
+
+# --- host blocks ---
+
+def is_concrete(pattern: str) -> bool:
+    return not pattern.startswith("!") and not set("*?") & set(pattern)
+
+
+def host_matches(patterns: list[str], alias: str) -> bool:
+    # not fnmatch: ssh has no [sets]
+    def hit(pattern):
+        rx = "".join({"*": ".*", "?": "."}.get(c) or re.escape(c) for c in pattern)
+        return re.fullmatch(rx, alias, re.S) is not None
+
+    if any(p.startswith("!") and hit(p[1:]) for p in patterns):
+        return False
+    return any(hit(p) for p in patterns if not p.startswith("!"))
+
+
+def alias_error(alias: str) -> str | None:
+    if not alias:
+        return "host name is empty"
+    if not is_concrete(alias):
+        return "host name can't be a pattern"
+    if alias.startswith("-"):
+        return "host name can't start with -"
+    # ssh's own list, plus @ which it splits off as the user
+    bad = [c for c in alias if not "!" <= c <= "~" or c in "'`\"$\\;&<>|(){},@"]
+    return f"host name can't contain {bad[0]!r}" if bad else None
+
+
+def insert_index(doc: Document, alias: str) -> int:
+    """Line index where a new block for alias should go."""
+    for block in doc.blocks():
+        # can't evaluate Match without running ssh, so assume it applies
+        if block.kind == "match" or host_matches(block.patterns, alias):
+            return block.first
+    return len(doc.lines)
+
+
+def find_shadow(doc: Document, block: Block, key: str, alias: str) -> Line | None:
+    """Earlier line that beats this block's value for key, if any."""
+    key = key.lower()
+    if _rules(key)[1] == "lines":
+        return None  # these add up
+    for other in doc.blocks()[:block.index]:
+        if other.kind == "preamble" or host_matches(other.patterns, alias):
+            for line in other.options:
+                if line.key == key:
+                    return line
+    return None
+
+
+def _insert_header(doc: Document, at: int, raw: str) -> None:
+    if at < len(doc.lines) and doc.lines[at].kind != "blank":
+        doc.lines.insert(at, parse_line(doc.eol))
+    _insert(doc, at, raw)
+    if at and doc.lines[at - 1].kind != "blank":
+        doc.lines.insert(at, parse_line(doc.eol))
+
+
+def add_host(doc: Document, alias: str) -> Block:
+    error = alias_error(alias)
+    for block in doc.blocks():
+        if alias in block.patterns:
+            error = f"{alias} is already on line {doc.lineno(block.header)}"
+    if error:
+        raise ValueError(error)
+    _insert_header(doc, insert_index(doc, alias), f"Host {alias}")
+    return next(b for b in doc.blocks() if alias in b.patterns)
+
+
+def set_patterns(doc: Document, block: Block, patterns: list[str]) -> None:
+    if not patterns:
+        raise ValueError("a host needs at least one name")
+    for error in (alias_error(p) for p in patterns if is_concrete(p)):
+        if error:
+            raise ValueError(error)
+    doc.lines[block.start] = block.header.with_value(" ".join(map(quote_arg, patterns)))
+
+
+def delete_lines(doc: Document, block: Block) -> list[Line]:
+    """What delete_block would remove, one blank separator included."""
+    end = block.end
+    if end < len(doc.lines) and doc.lines[end].kind == "blank":
+        end += 1
+    return doc.lines[block.first:end]
+
+
+def delete_block(doc: Document, block: Block) -> None:
+    del doc.lines[block.first:block.first + len(delete_lines(doc, block))]
+
+
+def defaults_block(doc: Document) -> Block:
+    if not any(b.patterns == ["*"] for b in doc.blocks()):
+        _insert_header(doc, len(doc.lines), "Host *")
+    return [b for b in doc.blocks() if b.patterns == ["*"]][-1]
