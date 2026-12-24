@@ -1,0 +1,78 @@
+import unittest
+
+from helpers import doc, load
+
+m = load()
+
+
+class LineTests(unittest.TestCase):
+    def test_parse_parts(self):
+        l = m.parse_line("  Port = 22  # why\n")
+        self.assertEqual((l.key, l.value, l.kind), ("port", "22", "option"))
+        self.assertEqual(l.with_value("2222").raw, "  Port = 2222  # why\n")
+
+    def test_kinds(self):
+        for raw, kind in ((" \t\n", "blank"), ("  # x\n", "comment"),
+                          ("mAtCh all\n", "header"), ("Host a\n", "header")):
+            self.assertEqual(m.parse_line(raw).kind, kind, raw)
+
+    def test_raw_keys_keep_hash_and_quotes(self):
+        self.assertEqual(m.parse_line('RemoteCommand "a b" # c\n').value, '"a b" # c')
+
+    def test_hash_inside_word_is_not_a_comment(self):
+        self.assertEqual(m.parse_line("HostName foo#bar\n").value, "foo#bar")
+        self.assertEqual(m.parse_line('User "a # b" # c\n').value, '"a # b"')
+
+    def test_quoted_keyword(self):
+        self.assertEqual(m.parse_line('"User" x\n').key, "user")
+
+    def test_with_value_leaves_original_alone(self):
+        l = m.parse_line("Port 22\r\n")
+        self.assertEqual(l.with_value("23").raw, "Port 23\r\n")
+        self.assertEqual(l.raw, "Port 22\r\n")
+
+
+class ArgTests(unittest.TestCase):
+    def test_args(self):
+        self.assertEqual(m.split_args('"a b" c\\ d \'e f\''), ["a b", "c d", "e f"])
+        for s in ("plain", "a b", 'q"q', "back\\slash", "has#hash", ""):
+            self.assertEqual(m.split_args(m.quote_arg(s)), [s])
+        self.assertEqual(m.quote_arg("~/.ssh/id"), "~/.ssh/id")
+
+
+class DocumentTests(unittest.TestCase):
+    def test_round_trip_is_byte_identical(self):
+        for data in (b"", b"Host a\n  User x", b"Host a\r\n\tPort=22\r\n",
+                     b"# caf\xe9\nHost a\n", b"\n\n# x\n  hOsT  a b # c\n",
+                     b"Host a\n  User x\x0b\x0c\n  Port\n"):
+            self.assertEqual(m.Document.from_bytes(data).to_bytes(), data)
+
+    def test_eol_detected(self):
+        self.assertEqual(doc("Host a\r\n").eol, "\r\n")
+        self.assertEqual(doc("").eol, "\n")
+
+    def test_quoted_and_equals_headers(self):
+        self.assertEqual(doc('Host="a" b\n').blocks()[1].patterns, ["a", "b"])
+
+    def test_preamble_always_first(self):
+        b = doc("Host a\n").blocks()
+        self.assertEqual([x.kind for x in b], ["preamble", "host"])
+        self.assertEqual((b[0].start, b[0].options), (None, []))
+
+    def test_comment_ownership(self):
+        d = doc("Host a\n  User x\n  # Port 22\n\n# loose\n\n# about b\nHost b\n  User y\n")
+        _, a, b = d.blocks()
+        self.assertEqual((a.first, a.end), (0, 3))
+        self.assertEqual((b.first, b.start, b.end, b.index), (6, 7, 9, 2))
+
+    def test_preamble_ends_at_last_option(self):
+        p = doc("# top\nUser x\n\n# about a\nHost a\n").blocks()[0]
+        self.assertEqual((p.first, p.end, len(p.options)), (0, 2, 1))
+
+    def test_lineno_uses_identity(self):
+        d = doc("Host a\n  Port 22\nHost b\n  Port 22\n")
+        self.assertEqual(d.lineno(d.blocks()[2].options[0]), 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

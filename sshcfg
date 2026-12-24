@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""Manage ~/.ssh/config from the terminal."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+# --- line model ---
+
+# ssh hands these the rest of the line untouched, quotes and # included
+RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand"}
+
+_WS = " \t\r\f\v"
+_LINE = re.compile(r'([ \t\r\f\v]*)("[^"\n]*"|[^\s="]+)([ \t\r\f\v]*=?[ \t\r\f\v]*)(.*)', re.S)
+
+
+@dataclass(eq=False)  # identical lines are still different lines
+class Line:
+    raw: str
+    kind: str  # blank, comment, option, header
+    indent: str = ""
+    keyword: str = ""
+    sep: str = ""
+    value: str = ""
+    trail: str = ""
+    eol: str = ""
+
+    @property
+    def key(self) -> str:
+        return self.keyword.strip('"').lower()
+
+    def with_value(self, value: str) -> Line:
+        return parse_line(self.indent + self.keyword + (self.sep or " ") + value + self.trail + self.eol)
+
+
+def _scan(text: str) -> tuple[list[str], int]:
+    """Tokenize like OpenSSH's argv_split. Returns args and where the last one ends."""
+    args, i, end = [], 0, 0
+    while i < len(text):
+        if text[i] in _WS:
+            i += 1
+            continue
+        if text[i] == "#":
+            break
+        arg, quote = [], ""
+        while i < len(text):
+            c, nxt = text[i], text[i + 1:i + 2]
+            if c == "\\" and nxt and (nxt in "\\'\"" or (nxt == " " and not quote)):
+                arg.append(nxt)
+                i += 1
+            elif quote:
+                if c == quote:
+                    quote = ""
+                else:
+                    arg.append(c)
+            elif c in "'\"":
+                quote = c
+            elif c in _WS:
+                break
+            else:
+                arg.append(c)
+            i += 1
+        args.append("".join(arg))
+        end = i
+    return args, end
+
+
+def split_args(value: str) -> list[str]:
+    return _scan(value)[0]
+
+
+def quote_arg(arg: str) -> str:
+    if arg and split_args(arg) == [arg]:
+        return arg
+    # leave backslashes alone unless they'd be eaten, old ssh has no escapes
+    body = re.sub(r"\\(?=[\\'\"]|$)", r"\\\\", arg).replace('"', '\\"')
+    return f'"{body}"'
+
+
+def parse_line(raw: str) -> Line:
+    body = raw.rstrip("\r\n")
+    eol = raw[len(body):]
+    stripped = body.strip(_WS)
+    if not stripped:
+        return Line(raw, "blank", eol=eol)
+    indent = body[:len(body) - len(body.lstrip(_WS))]
+    match = _LINE.fullmatch(body)
+    if stripped.startswith("#") or not match:
+        return Line(raw, "comment" if stripped.startswith("#") else "option", indent, eol=eol)
+    indent, keyword, sep, rest = match.groups()
+    key = keyword.strip('"').lower()
+    end = len(rest.rstrip(_WS)) if key in RAW_KEYS else _scan(rest)[1]
+    kind = "header" if key in ("host", "match") else "option"
+    return Line(raw, kind, indent, keyword, sep, rest[:end], rest[end:], eol)
+
+
+@dataclass(eq=False)
+class Block:
+    """A view over doc.lines. Stale after any edit, so re-fetch by index."""
+    index: int
+    kind: str  # preamble, host, match
+    header: Line | None
+    first: int  # own comments included
+    start: int | None
+    end: int
+    options: list[Line]
+
+    @property
+    def patterns(self) -> list[str]:
+        return split_args(self.header.value) if self.header and self.kind == "host" else []
+
+
+class Document:
+    def __init__(self, lines: list[Line]):
+        self.lines = lines
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> Document:
+        text = data.decode("utf-8", "surrogateescape")
+        return cls([parse_line(raw) for raw in re.findall(r"[^\n]*\n|[^\n]+", text)])
+
+    def to_bytes(self) -> bytes:
+        return "".join(l.raw for l in self.lines).encode("utf-8", "surrogateescape")
+
+    @property
+    def eol(self) -> str:
+        return (self.lines[0].eol if self.lines else "") or "\n"
+
+    def lineno(self, line: Line) -> int:
+        return next(i for i, l in enumerate(self.lines, 1) if l is line)
+
+    def blocks(self) -> list[Block]:
+        starts = [i for i, l in enumerate(self.lines) if l.kind == "header"]
+        firsts = []
+        for i in starts:
+            while i and self.lines[i - 1].kind == "comment" and not self.lines[i - 1].indent:
+                i -= 1
+            firsts.append(i)
+        out = []
+        for n, start in enumerate([None] + starts):
+            body = 0 if start is None else start + 1
+            limit = firsts[n] if n < len(firsts) else len(self.lines)
+            end = body
+            for i in range(body, limit):
+                l = self.lines[i]
+                if l.kind == "option" or (l.kind == "comment" and l.indent):
+                    end = i + 1
+            header = None if start is None else self.lines[start]
+            out.append(Block(n, header.key if header else "preamble", header,
+                             0 if start is None else firsts[n - 1], start, end,
+                             [l for l in self.lines[body:end] if l.kind == "option"]))
+        return out
