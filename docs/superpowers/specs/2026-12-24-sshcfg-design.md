@@ -56,6 +56,7 @@ A wins because losing hand-written content or changing block order can change wh
 - menuconfig-style UI: checkboxes, select boxes, and text fields where appropriate
 - Always operate on a temp copy, make date-suffixed backups, swap atomically
 - `E` edits, `Enter` connects
+- Check the config with the `ssh` binary before opening it, and refuse to operate on one that fails
 - Hosts from `Include`d files appear as read-only rows for now
 - The UI never prompts for passwords. It runs `ssh`, whose own prompts handle key passphrases and passwords
 
@@ -167,6 +168,15 @@ ssh uses the first value it finds for most options.
 - Globals edit the `Host *` block, created at the end of the file if missing. Existing preamble options are listed on the same screen as "Top of file (overrides hosts)" and are editable, but new ones don't go there.
 - Warn when an earlier matching block already sets a single-value option the user is editing. Name the line. This is a static check across `Host` blocks and the preamble; it ignores `Match` and `Include`.
 
+## Startup check
+
+Before drawing anything, run the live config through `ssh -G`. If it fails, print ssh's error with file and line to stderr and exit 1. No UI, no temp copy, no repair mode: the user fixes it in an editor.
+
+- Check a dummy name, plus each concrete alias whose block contains a `%`, since bad tokens only show for the matching host
+- No `ssh` on `PATH` is also a refusal
+- A missing or empty config passes
+- **[call]** `Match exec` consent is asked here, on the plain terminal. If declined, or if the check times out, open anyway and show `Not checked by ssh`: that config hasn't failed, it's unknown
+
 ## Saving
 
 1. On start, copy the config to a `0600` temp file in the same directory. All edits go to that copy. A missing config starts empty. If `~/.ssh` is missing or not writable, keep the copy in the system temp directory; on first save create a missing `~/.ssh` as `0700` and write a new temp file there to swap in.
@@ -189,8 +199,6 @@ Tested on OpenSSH 10.2p1:
 - It rejects some alias characters without a line number, so sshcfg applies the same rule when an alias is typed
 - It does not catch missing key files or shadowed values, so sshcfg checks those itself
 - It **runs** `Match exec` commands. If the config or a file it includes has one, ask once per session before validating. If declined, use only sshcfg's own checks and say so on the save screen
-
-If the file was already invalid when opened, show the error and line. Invalid options in `Host` blocks can be fixed under Other. Errors in read-only parts have to be fixed in an editor.
 
 ## Connecting
 
