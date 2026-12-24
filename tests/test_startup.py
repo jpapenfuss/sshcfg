@@ -6,6 +6,7 @@ import unittest
 from unittest import mock
 
 from helpers import STUB, doc, fake_ssh, load, write
+from test_rejected import AppCase
 
 m = load()
 
@@ -125,6 +126,72 @@ class CheckConfigTests(StartupCase):
         with mock.patch.object(m, "SSH_TIMEOUT", 0.5), self.assertRaises(m.NotChecked):
             self.check()
         self.assertLess(time.monotonic() - start, 2)
+
+
+class BigConfigTests(AppCase):
+    """Counts work instead of time, a busy machine can't fail these."""
+    N = 600  # more than re keeps compiled
+    TEXT = "Port 1\nTag t\n\nHost gate\n\n" + "".join(
+        f"Host h{i}\n  ProxyJump gate\n  Ciphers a\n  MACs b\n\n" for i in range(N)) + "Host *\n  User u\n"
+
+    def counted(self, owner, name):
+        return mock.patch.object(owner, name, autospec=True, side_effect=getattr(owner, name))
+
+    def test_opening_a_form_reads_the_config_a_few_times_not_per_option(self):
+        app = self.app(self.TEXT)
+        app.hidden, app.scr = set(), mock.Mock(**{"getmaxyx.return_value": (24, 80)})
+        app.dim = app.warn = app.good = app.bad = 0
+        app.changed = None
+        app.menu = lambda items, *_: seen.append(items) or (0, m.ESC)
+        last = app.doc.blocks()[-2]
+        for index, alias in ((last.index, last.patterns[0]), (None, None)):
+            seen = []
+            with self.subTest(alias), self.counted(m.Document, "blocks") as blocks, \
+                    self.counted(m, "applies") as applies:
+                app.edit_block(app.doc, index, alias)
+                self.assertGreater(len(seen[0]), len(m.FIELDS))
+                self.assertLess(blocks.call_count, 6)
+                self.assertLess(applies.call_count, 2 * self.N)
+
+    def test_plain_aliases_need_no_regex(self):
+        blocks = doc(self.TEXT).blocks()
+        with self.counted(m.re, "fullmatch") as fullmatch:
+            self.assertEqual([b.index for b in blocks if m.applies(b, "h7")], [0, 9, self.N + 2])
+        self.assertLess(fullmatch.call_count, 5)
+
+    def test_renaming_a_busy_bastion_reads_the_config_a_few_times(self):
+        app = self.app(self.TEXT)
+        app.prompt, app.confirm = lambda *_: "door", lambda *_: "y"
+        with self.counted(m.Document, "blocks") as blocks:
+            app.edit_patterns(1)
+        self.assertEqual(app.doc.to_bytes().count(b"ProxyJump door\n"), self.N)
+        self.assertLess(blocks.call_count, 30)
+
+    def test_relevant_blocks_give_the_same_answers(self):
+        d = doc("User top\n\nHost a b\n  Port 1\n\nHost c\n  Port 9\n\nHost a* !ab\n  Port 2\n  User x\n"
+                "  IdentityFile k\n\nMatch user q\n  Port 3\n\nHost *\n  Port 4\n  IdentityFile l\n")
+        for block in d.blocks():
+            for alias in ("a", "ab", "b", "c", None):
+                few = m.relevant(d.blocks(), block, alias)
+                for key in ("port", "user", "identityfile", "ciphers"):
+                    with self.subTest(block=block.index, alias=alias, key=key):
+                        self.assertIs(m.find_shadow(d, block, key, alias, few), m.find_shadow(d, block, key, alias))
+                        self.assertEqual(m.inherited(d, block, key, alias, few), m.inherited(d, block, key, alias))
+
+
+class ManyKeysTests(StartupCase):
+    def test_fingerprints_overlap_and_stay_with_their_key(self):
+        self.ssh("")
+        os.symlink(STUB, os.path.join(self.bin, "ssh-keygen"))
+        write(os.path.join(self.bin, "ssh.sh"), 'sleep 0.2\necho "256 $(cat "$2") me (ED25519)"\n')
+        names = [f"k{i:02}" for i in range(16)]
+        for name in names:
+            write(os.path.join(self.dir, "keys", name), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
+            write(os.path.join(self.dir, "keys", name + ".pub"), f"print-{name}")
+        start = time.monotonic()
+        keys = m.find_keys(os.path.join(self.dir, "keys"))
+        self.assertLess(time.monotonic() - start, 2.5)  # 3.2s one by one
+        self.assertEqual([(k.name, k.info) for k in keys], [(n, f"ED25519 print-{n}") for n in names])
 
 
 if __name__ == "__main__":

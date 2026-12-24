@@ -158,7 +158,7 @@ class Document:
         return "\r\n" if self.lines and self.lines[0].eol.endswith("\r\n") else "\n"
 
     def lineno(self, line: Line) -> int:
-        return next(i for i, l in enumerate(self.lines, 1) if l is line)
+        return self.lines.index(line) + 1  # lines compare by identity
 
     def blocks(self) -> list[Block]:
         """The preamble, then one per Host or Match. Block 0 is always the preamble, even if empty."""
@@ -454,6 +454,8 @@ def is_concrete(pattern: str) -> bool:
 def host_matches(patterns: list[str], alias: str) -> bool:
     # not fnmatch: ssh has no [sets]
     def hit(pattern):
+        if not set("*?") & set(pattern):
+            return pattern == alias  # nearly all of them, and compiling thousands of regexes is slow
         rx = "".join({"*": ".*", "?": "."}.get(c) or re.escape(c) for c in pattern)
         return re.fullmatch(rx, alias, re.S) is not None
 
@@ -495,15 +497,16 @@ def adds_up(key: str) -> bool:
     return key == "certificatefile" or (key in FIELD and FIELD[key].repeat == "lines")
 
 
-def find_shadow(doc: Document, block: Block, key: str, alias: str | None) -> Line | None:
+def find_shadow(doc: Document, block: Block, key: str, alias: str | None,
+                blocks: list[Block] | None = None) -> Line | None:
     """Earlier line that beats this block's value for key, if any.
 
-    Without an alias, only counts lines that hit every host.
+    Without an alias, only counts lines that hit every host. blocks is relevant()'s, if you have it.
     """
     key = key.lower()
     if adds_up(key):
         return None
-    for other in doc.blocks():
+    for other in doc.blocks() if blocks is None else blocks:
         if other.index == block.index:
             # only a rival above our own line can beat it here
             line = next((l for l in other.options if l.key in (key, RIVAL.get(key))), None)
@@ -515,10 +518,16 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None) -> Lin
     return None
 
 
-def inherited(doc: Document, block: Block, key: str, alias: str | None) -> tuple[list[str], str]:
+def relevant(blocks: list[Block], block: Block, alias: str | None) -> list[Block]:
+    """The ones find_shadow and inherited care about, to look up many options without going over the whole file."""
+    return [b for b in blocks if b.index == block.index or applies(b, alias)]
+
+
+def inherited(doc: Document, block: Block, key: str, alias: str | None,
+              blocks: list[Block] | None = None) -> tuple[list[str], str]:
     """What an option gets from the rest of the file, and where. Skips Match, like find_shadow."""
     found, places = [], []
-    for other in doc.blocks():
+    for other in doc.blocks() if blocks is None else blocks:
         if key in RIVAL and (other.index == block.index or applies(other, alias)):
             if next((l.key for l in other.options if l.key in (key, RIVAL[key])), key) != key:
                 break  # nothing after this counts
@@ -811,8 +820,14 @@ def find_keys(ssh_dir: str) -> list[Key]:
         except OSError:
             continue
         if re.match(rb"-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----", head):
-            keys.append(Key(path, name, _key_info(path + ".pub")))
-    return keys
+            keys.append((path, name))
+    if not keys:
+        return []
+    # here because it's slow to import. One ssh-keygen per key adds up, so run several at once
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        infos = pool.map(lambda k: _key_info(k[0] + ".pub"), keys)
+        return [Key(path, name, info) for (path, name), info in zip(keys, infos)]
 
 
 def tilde(path: str) -> str:
@@ -953,7 +968,8 @@ def find_token(doc: Document, problem: Problem) -> Problem:
     return problem._replace(line=doc.lineno(found[0])) if found else problem
 
 
-def check_config(path: str, doc: Document, agreed: bool | None = None, also: tuple[str | None, ...] = ()) -> list[Problem]:
+def check_config(path: str, doc: Document, agreed: bool | None = None,
+                 also: tuple[str | None, ...] = ()) -> list[Problem]:
     problems = validate(path, None, agreed)
     if any(p.line for p in problems):
         return problems  # every host gets the same ones
@@ -2302,13 +2318,14 @@ class App:
     def ignored(self, line: Line | None) -> Text:
         return [(f"  ignored, see line {self.doc.lineno(line)}", self.warn)] if line else ""
 
-    def field_row(self, block: Block, field: Field, alias: str | None, ours: bool) -> tuple[Text, Text, str]:
+    def field_row(self, block: Block, field: Field, alias: str | None, ours: bool,
+                  blocks: list[Block]) -> tuple[Text, Text, str]:
         """Value, status and help. Without ours the block is from another file, so there's nothing to compare to."""
         def show(values):
             return ", ".join(os.path.basename(v) if field.type == "keys" else v for v in values)
 
         values = get_values(block, field.key)
-        others, where = inherited(self.doc, block, field.key, alias) if ours else ([], "")
+        others, where = inherited(self.doc, block, field.key, alias, blocks) if ours else ([], "")
         if not values:
             mark = "[-] " if field.type == "bool" else ""
             help = field.help
@@ -2323,7 +2340,7 @@ class App:
         if adds_up(field.key):
             tail = [("  not found" + (f": {show(missing)}" if len(values) > 1 else ""), self.bad)] if missing else []
             return text, tail + ([(f"  +{len(others)} from {where}", self.dim)] if others else []), field.help
-        winner = find_shadow(self.doc, block, field.key, alias) if ours else None
+        winner = find_shadow(self.doc, block, field.key, alias, blocks) if ours else None
         return text, self.ignored(winner), (f"{self.shadow_text(winner, field.key)} " if winner else "") + field.help
 
     def edit_block(self, doc: Document, index: int | None, alias: str | None, readonly: bool = False,
@@ -2336,13 +2353,14 @@ class App:
             while True:
                 block = self.block(doc, index)
                 # rebuilt after every action, any edit can add, drop or move rows
+                blocks = relevant(doc.blocks(), block, alias)
                 items, actions = [], []
                 head = ""
 
                 rejected = {p.line for p in self.problems} if ours else set()
 
                 def row(label, value, caption, help, edit, unset=None, tail="", lines=()):
-                    if any(doc.lineno(l) in rejected for l in lines):
+                    if rejected and any(doc.lineno(l) in rejected for l in lines):
                         tail = [("  ssh rejects this", self.bad)]
                     if isinstance(value, str):
                         value = [(value, curses.A_BOLD)]
@@ -2352,17 +2370,19 @@ class App:
                 def raw_row(line, i, alias):
                     """A single line as is, for options without a widget and those above the first host."""
                     field = FIELD.get(line.key)
-                    same = [l for l in self.block(doc, i).options if l.key == line.key]
+                    own = block if i == index else blocks[0]
+                    same = [l for l in own.options if l.key == line.key]
                     if field and i == 0 and line is same[0]:  # top of file
                         edit = lambda: self.edit_field(0, field, None)
                     else:
                         edit = lambda: self.edit_line(i, line, alias)
                     winner = None
                     if ours and not adds_up(line.key):
-                        winner = find_shadow(doc, self.block(doc, i), line.key, alias)
+                        winner = find_shadow(doc, own, line.key, alias, blocks)
                         winner = winner or (same[0] if line is not same[0] else None)
                     row(field.label if field else line.keyword, line.value, field.name if field else line.keyword,
-                        (f"{self.shadow_text(winner, line.key)} " if winner else "") + (field.help if field else NO_HELP), edit,
+                        (f"{self.shadow_text(winner, line.key)} " if winner else "") + (field.help if field else NO_HELP),
+                        edit,
                         lambda: self.removed(
                             self.remove(i, line.key, next(n for n, l in enumerate(same) if l is line), alias),
                             f"{line.keyword} {line.value}"),
@@ -2373,7 +2393,7 @@ class App:
                     title = "Defaults (Host *)"
                     sub = "These apply to every host that doesn't set its own."
                     head = "Top of file, beats every host"
-                    for line in doc.blocks()[0].options if index is None else []:
+                    for line in blocks[0].options if index is None else []:
                         if line.key != "include":
                             raw_row(line, 0, None)
                 elif block.kind == "host":
@@ -2390,7 +2410,7 @@ class App:
                     head = group
                     for f in FIELDS:
                         if f.group == group and f.key not in self.hidden:
-                            text, tail, help = self.field_row(block, f, alias, ours)
+                            text, tail, help = self.field_row(block, f, alias, ours, blocks)
                             row(f.label, text, f.name, help, lambda f=f: self.edit_field(index, f, alias),
                                 lambda f=f: self.unset(index, f, alias), tail,
                                 [l for l in block.options if l.key == f.key])
@@ -2512,8 +2532,9 @@ class App:
 
             def change():
                 set_patterns(self.doc, self.doc.blocks()[index], names)
+                blocks = self.doc.blocks()  # each one only changes its own line, so these stay good
                 for b in behind if follow else []:
-                    b = self.doc.blocks()[b.index]
+                    b = blocks[b.index]
                     replace_value(self.doc, b, "proxyjump", 0,
                                   replace_hop(get_values(b, "proxyjump")[0], old[0], new[0]))
             if self.apply(change, alias, f"renaming {' '.join(block.patterns)}"):
@@ -2703,7 +2724,8 @@ class App:
                     self.undo(floor)
                     now = get_values(self.block(self.doc, index), field.key)
                     if now != values:  # go to the entry that came back or changed
-                        at = next((i for i, (a, b) in enumerate(zip(now, values)) if a != b), min(len(now), len(values)))
+                        at = next((i for i, (a, b) in enumerate(zip(now, values)) if a != b),
+                                  min(len(now), len(values)))
                 elif key in ("d", "D", "x", "X") and at == len(values):
                     self.message("Nothing to remove here.")
                 elif key in ("d", "D", "x", "X"):
