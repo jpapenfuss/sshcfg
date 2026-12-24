@@ -30,6 +30,7 @@ import unicodedata
 from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from itertools import chain, count
 from typing import List, NamedTuple, Tuple, Union
 
 VERSION = "0.1.0"
@@ -622,15 +623,6 @@ def tidy_forward(value: str) -> str:
     return f"{m[1]} {m[2]}" if m else value
 
 
-def split_address(text: str) -> tuple[str, str, str] | None:
-    """user, address and port when someone pastes a whole login."""
-    flag = re.search(r"\s-p\s*(\d+)(?!\S)", text)
-    if flag:  # ssh -p 2222 user@host, put the port where the pattern wants it
-        text = f"{text[:flag.start()]}{text[flag.end():]}:{flag[1]}"
-    m = re.fullmatch(r"(?:ssh\s+)?(?:([^@:\s]+)@)?(\[[^\]\s]+\]|[^@:\s\[\]]+)(?::(\d+))?", text)
-    return (m[1] or "", m[2].strip("[]"), m[3] or "") if m and (m[1] or m[3]) else None
-
-
 def _taken(doc: Document, alias: str) -> str | None:
     for block in doc.blocks():
         if alias in block.patterns:
@@ -1074,6 +1066,446 @@ def known_users(doc: Document, sources: list[Source]) -> list[str]:
     except (KeyError, OSError):
         pass
     return list(dict.fromkeys(users))
+
+
+# --- ssh commands ---
+#
+# Turns ssh commands into settings, pasted ones and those in shell history. Never runs or expands anything:
+# what only a shell could fill in gets refused.
+
+PROGRAMS = {  # and their flags that take a value
+    "ssh": "BbcDEeFIiJLlmOoPpQRSWw", "scp": "cDFiJloPSX", "sftp": "BbcDFiJloPRSsX", "ssh-copy-id": "iopFt"}
+_COMMAND = re.compile(r"\s*(?:[$%>#]\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?(ssh|scp|sftp|ssh-copy-id|sshpass)\s+(\S.*)",
+                      re.S)
+_VALUE_FLAGS = {"l": "user", "i": "identityfile", "J": "proxyjump", "S": "controlpath", "c": "Ciphers", "m": "MACs",
+                "b": "BindAddress", "B": "BindInterface"}
+_YES_FLAGS = {  # the last one wins, unlike everything else
+    "A": {"forwardagent": "yes"}, "a": {"forwardagent": "no"}, "C": {"compression": "yes"},
+    "4": {"addressfamily": "inet"}, "6": {"addressfamily": "inet6"}, "N": {"SessionType": "none"},
+    "T": {"requesttty": "no"}, "t": {"requesttty": "yes"}, "X": {"forwardx11": "yes"}, "x": {"forwardx11": "no"},
+    "Y": {"forwardx11": "yes", "ForwardX11Trusted": "yes"}, "g": {"GatewayPorts": "yes"},
+    "M": {"controlmaster": "yes"}}
+_LEFT_OUT = {
+    "v": "only for finding problems", "q": "only hides messages", "f": "add it when you connect",
+    "n": "only for scripts", "F": "picks another config file", "W": "only for use by other programs",
+    "E": "only says where messages go", "y": "only says where messages go"}
+_NO_LOGIN = "OQGV"
+_FORWARD_HOST = r"(?:\[[^\]\s]+\]|[^:\s\[\]/]*)"
+_FORWARD = re.compile(rf"((?:{_FORWARD_HOST}:)?\d+|/[^:]+):({_FORWARD_HOST}:[\w-]+|/.+)")
+_LISTEN = re.compile(rf"(?:{_FORWARD_HOST}:)?\d+")
+_IPV6 = r"[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?"
+_DEST = re.compile(rf"(?:(?:ssh|sftp|scp)://)?(?:(.+)@)?(?:\[({_IPV6})\]|([\w.%-]+)|({_IPV6}))(?::(\d+))?/?")
+_REMOTE = re.compile(r"(?:sftp|scp)://[^/]+|(?:[^/:]+@)?(?:\[[^\]]+\]|[^/:\[\]@]+)(?=(:|$))")
+# what a shell would replace. A * before a port only looks like a glob, and an IPv6 address like a [set]
+_LIVE = re.compile(r"[$][\w{(@*#?!$'\"-]|`|[?]|\*(?!:\d)|\[(?!" + _IPV6 + r"\])|\{[^{}\s]*(?:,|\.\.)[^{}\s]*\}")
+_LIVE_QUOTED = re.compile(r"[$][\w{(@*#?!$-]|`")
+
+
+class Word(NamedTuple):
+    text: str
+    fixed: int  # characters before the first thing only a shell can fill in
+
+
+class Login(NamedTuple):
+    name: str  # the host as given, could be an alias
+    options: dict[str, list[str]]  # for set_values
+    dropped: list[str]  # what a config has no place for, and why
+
+    @property
+    def text(self) -> str:
+        """user@host:port"""
+        get = {k: v[0] for k, v in self.options.items()}
+        host, port = get["hostname"].replace("%%", "%"), get.get("port", "22")
+        return (get["user"] + "@" if "user" in get else "") + (
+            host if port == "22" else f"[{host}]:{port}" if ":" in host else f"{host}:{port}")
+
+
+def shell_words(text: str) -> tuple[list[Word], bool]:
+    """The first command's words, and whether anything follows it."""
+    words, i = [], 0
+    while i < len(text):
+        c = text[i]
+        if c in " \t" or text.startswith("\\\n", i):
+            i += 1 if c != "\\" else 2
+            continue
+        if c == "#":  # a comment
+            return words, "\n" in text[i:].rstrip()
+        start, out, fixed = i, [], None
+        while i < len(text) and text[i] not in " \t\n;&|<>()":
+            c = text[i]
+            if c == "'":
+                end = text.find("'", i + 1)
+                if end < 0:
+                    raise ValueError("There's a quote in it that never closes.")
+                out.append(text[i + 1:end])
+                i = end + 1
+            elif c == '"':
+                i += 1
+                while text[i:i + 1] != '"':
+                    if i >= len(text):
+                        raise ValueError("There's a quote in it that never closes.")
+                    if text[i] == "\\" and text[i + 1:i + 2] and text[i + 1] in '$`"\\\n':
+                        i += 1
+                        out.append(text[i].strip("\n"))
+                    else:
+                        if fixed is None and _LIVE_QUOTED.match(text, i):
+                            fixed = len("".join(out))
+                        out.append(text[i])
+                    i += 1
+                i += 1
+            elif c == "\\":
+                out.append(text[i + 1:i + 2].strip("\n"))
+                i += 2
+            else:
+                if fixed is None and _LIVE.match(text, i):
+                    fixed = len("".join(out))
+                    if text.startswith("$(", i):
+                        out.append("$")  # or the ( ends the command, and it's this word's fault
+                        i += 1
+                        break
+                out.append(c)
+                i += 1
+        word = "".join(out)
+        ended = i < len(text) and text[i] in "\n;&|<>()"
+        if i > start and not (ended and text[i] in "<>" and text[start:i].isdigit()):  # the 2 in 2>file
+            words.append(Word(word, len(word) if fixed is None else fixed))
+        if ended:
+            return words, bool(text[i:].strip())
+    return words, False
+
+
+def read_command(text: str) -> Login | None:
+    """What an ssh command, or a bare user@host:port, says about a host. None if it isn't one.
+
+    ValueError says why a command can't be used.
+    """
+    found = _COMMAND.fullmatch(text)
+    if found:
+        return _read(found[1], found[2])
+    try:
+        login = _read("ssh", text)
+    except ValueError:
+        return None
+    # a plain word is more likely an alias, and two are no login
+    return login if len(login.options) > 1 and not login.dropped else None
+
+
+def _read(program: str, text: str) -> Login:
+    if program == "sshpass":
+        raise ValueError("sshcfg never handles a password. Take out sshpass and what belongs to it.")
+    words, more = shell_words(text)
+    options: dict[str, list[str]] = {}
+    dropped: list[str] = []
+
+    def fixed(word, upto=None):
+        if word.fixed < (len(word.text) if upto is None else upto):
+            raise ValueError(f"{word.text} has something only your shell can fill in. Put in what it stands for.")
+        return word.text
+
+    def put(name, values, last=False):
+        name = next((k for k in options if k.lower() == name.lower()), name)
+        if name == "port" and options.get(name, values) != values:
+            raise ValueError(f"It names two ports, {options[name][0]} and {values[0]}.")
+        if adds_up(name.lower()):
+            values = options.get(name, []) + [v for v in values if v not in options.get(name, [])]
+        elif not last and (name in options or RIVAL.get(name) in options):
+            return  # ssh uses the first
+        options[name] = values
+
+    def leave_out(what, why):
+        if f"{what} ({why})" not in dropped:
+            dropped.append(f"{what} ({why})")
+
+    def option(text):
+        line = parse_line(text.strip(_WS))
+        if line.kind != "option" or not line.value or not re.fullmatch(r"\w+", line.key):
+            raise ValueError(f"-o {text} isn't a setting, those look like -o Port=22.")
+        if line.key == "include":
+            return leave_out("Include", "reads another config file")
+        if line.key in FIELD and _rules(line.key) == ("single", None) and len(split_args(line.value)) > 1:
+            raise ValueError(f"-o {text} has more than one value.")
+        # let the file's own rules sort out the quoting
+        block = Document([parse_line("Host x\n"), line]).blocks()[-1]
+        put(line.key if line.key in FIELD else line.keyword.replace('"', ""), get_values(block, line.key))
+
+    def value_flag(flag, value):
+        flag = "p" if flag == "P" and program in ("scp", "sftp") else flag
+        if flag in _NO_LOGIN and program == "ssh":
+            raise ValueError(f"With -{flag} ssh doesn't log in anywhere.")
+        elif flag == "p":
+            put("port", [value])
+        elif flag == "o":
+            option(value)
+        elif flag == "D" and program == "ssh":
+            if not _LISTEN.fullmatch(value):
+                raise ValueError(f"-D {value} should be a port, like -D 1080.")
+            put("dynamicforward", [value])
+        elif flag in "LR" and program == "ssh":
+            match = _FORWARD.fullmatch(value)
+            if not match and not (flag == "R" and _LISTEN.fullmatch(value)):
+                raise ValueError(f"-{flag} {value} should look like -{flag} 8080:localhost:80.")
+            put("localforward" if flag == "L" else "remoteforward", [f"{match[1]} {match[2]}" if match else value])
+        elif flag in "iJ" or flag == "c" or (flag in _VALUE_FLAGS and program == "ssh"):
+            if program == "ssh-copy-id" and value.endswith(".pub"):
+                value = value[:-4]  # it takes either half, ssh wants the private one
+            name = _VALUE_FLAGS[flag]
+            put(name, [value if name in FIELD else quote_arg(value)])
+        elif program == "ssh" or flag == "F":
+            leave_out(f"-{flag}", _LEFT_OUT.get(flag, "sshcfg doesn't know it as a setting"))
+
+    def yes_flag(flag):
+        if flag in _NO_LOGIN and program == "ssh":
+            raise ValueError(f"With -{flag} ssh doesn't log in anywhere.")
+        if flag in _YES_FLAGS and (program == "ssh" or flag in "C46" or (flag == "A" and program != "ssh-copy-id")):
+            for name, value in _YES_FLAGS[flag].items():
+                if flag == "t" and options.get(name) in (["yes"], ["force"]):
+                    value = "force"  # -tt
+                put(name, [value], last=True)
+        elif program == "ssh":
+            if flag not in "vqfnyskK":
+                raise ValueError(f"ssh has no -{flag}.")
+            leave_out(f"-{flag}", _LEFT_OUT.get(flag, "sshcfg doesn't know it as a setting"))
+
+    target, rest, flags = None, [], True
+    todo = list(reversed(words))
+    while todo:
+        word = todo.pop()
+        if flags and word.text == "--":
+            flags = False
+        elif flags and word.text[:1] == "-" and len(word.text) > 1:
+            for at, flag in enumerate(word.text[1:], 2):
+                if flag not in PROGRAMS[program]:
+                    fixed(word, at)
+                    yes_flag(flag)
+                    continue
+                if at == len(word.text):
+                    if not todo:
+                        raise ValueError(f"-{flag} needs something after it.")
+                    value = fixed(todo.pop())
+                else:
+                    value = fixed(word)[at:]
+                if not value:
+                    raise ValueError(f"-{flag} needs something after it.")
+                value_flag(flag, value)
+                break
+        elif program == "ssh":
+            if target is None:
+                target = fixed(word)
+            else:
+                rest = [word, *reversed(todo)]
+                break
+        else:
+            match = _REMOTE.match(word.text)
+            # scp's local files have no colon
+            if match and (program != "scp" or match[1] or "://" in match[0]):
+                fixed(word, match.end())
+                if target not in (None, match[0]):
+                    raise ValueError("It names two servers, sshcfg can only add one at a time.")
+                target = match[0]
+    if rest:
+        # don't repeat it, there could be a password in it
+        leave_out("the command to run there", "type it after the alias")
+    if more:
+        leave_out("everything from the first | > ; or & on", "that's for your shell")
+
+    if not target:
+        raise ValueError("There's no server in that command.")
+    match = _DEST.fullmatch(target)
+    if not match or target.startswith("-"):
+        raise ValueError(f"{target} doesn't look like a server.")
+    user, host, port = match[1], match[2] or match[3] or match[4], match[5]
+    if user and ":" in user:
+        raise ValueError("There seems to be a password before the @, and sshcfg never handles those. Take it out.")
+    if ":" in host:
+        host = host.replace("%", "%%")  # a network interface, but % means something in a config
+    put("hostname", [host])
+    if user:
+        put("user", [user])
+    if port:
+        put("port", [port])
+    port = options.get("port", ["22"])[0]
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 0 < int(port) < 65536:
+        raise ValueError(f"The port has to be a number up to 65535, not {port}.")
+    for key, values in options.items():
+        for value in values:
+            error = check_value(key, value)
+            if error:
+                raise ValueError(f"{FIELD[key].label if key in FIELD else key} {error}")
+    first = [k for k in ("hostname", "user", "port") if k in options]
+    return Login(host, {k: options[k] for k in first + [k for k in options if k not in first]}, dropped)
+
+
+def add_login(doc: Document, alias: str, options: dict[str, list[str]]) -> None:
+    add_host(doc, alias)
+    for key, values in options.items():
+        set_values(doc, next(b for b in doc.blocks() if alias in b.patterns), key, values)
+
+
+def suggest_alias(doc: Document, login: Login, taken: set[str]) -> str:
+    host = login.name.partition("%")[0]
+    if any(b.kind == "host" and b.patterns != ["*"] and not alias_error(host) and host_matches(b.patterns, host)
+           for b in doc.blocks()) and host not in taken:
+        return host  # a shorter one would lose what Host *.example.com sets
+    parts = host.lower().split(".")
+    if ":" in host or re.fullmatch(r"[\d.]+", host):
+        parts = ["host-" + re.sub(r"\W+", "-", host.lower())]
+    elif parts[0] == "www" and len(parts) > 2:
+        del parts[0]
+    parts = [re.sub(r"[^a-z0-9_-]+", "", p).strip("-") for p in parts]
+    name = parts[0] or "host"
+    # the last two are the domain
+    more = [f"{name}-{parts[1]}"] if len(parts) > 3 and parts[1] else []
+    return next(n for n in chain([name], more, (f"{name}-{i}" for i in count(2))) if n not in taken)
+
+
+def leads_to(row: Row) -> str:
+    return (row.hostname or row.alias or "").replace("%h", row.alias or "").lower()
+
+
+def find_login(rows: list[Row], login: Login) -> Row | None:
+    """The host in the config that already goes there, by its alias or by where it leads."""
+    named = next((r for r in rows if r.alias and r.alias == login.name), None)
+    if named:
+        return named
+    mine = {k: v[0] for k, v in login.options.items()}
+    for row in rows:
+        if not row.alias or leads_to(row) != mine["hostname"].lower():
+            continue
+        blocks = relevant(row.doc.blocks(), row.block, row.alias)
+
+        def has(key, default=""):
+            found = get_values(row.block, key) or inherited(row.doc, row.block, key, row.alias, blocks)[0]
+            return (found or [default])[0]
+        jump = has("proxyjump")
+        if has("port", "22") == mine.get("port", "22") \
+                and ("user" not in mine or has("user", local_user()) == mine["user"]) \
+                and (not jump or mine.get("proxyjump", jump) == jump):
+            return row
+    return None
+
+
+def local_user() -> str:
+    try:
+        return getpass.getuser()
+    except (KeyError, OSError):
+        return ""
+
+
+# --- shell history ---
+#
+# Private stuff. Only read when asked to, and only lines that start with an ssh command get looked at.
+
+HISTORY_MAX = 16 << 20  # bytes from the end of each file, the rest is ancient
+_HISTORY_LINE = re.compile(r"\s*(?:\S*/)?(?:ssh|scp|sftp|ssh-copy-id)\s")
+# these only sound like a password
+_HARMLESS = re.compile(r"(?i)\w*Authentications?[= ]+[\w,-]+|NumberOfPasswordPrompts")
+_SECRET = re.compile(r"(?i)sshpass|passw|passphrase|\bpwd=|secret|token|credential|api.?key|proxy-auth|SetEnv"
+                     r"|:[^\s:@/,]+@")
+
+
+class Found(NamedTuple):
+    login: Login
+    count: int
+    last: int  # 0 if the file doesn't say
+    score: float
+
+
+def history_files() -> list[str]:
+    """The ones there are. Doesn't open any."""
+    home = os.path.expanduser("~")
+    data = os.environ.get("XDG_DATA_HOME") or os.path.join(home, ".local/share")
+    paths = [os.path.expanduser(os.environ.get("HISTFILE") or ""),
+             os.path.join(os.environ.get("ZDOTDIR") or home, ".zsh_history"),
+             *(os.path.join(home, n) for n in (".zsh_history", ".zhistory", ".histfile", ".bash_history")),
+             os.path.join(data, "fish/fish_history")]
+    found = {}
+    for path in paths:
+        if os.path.isabs(path) and os.path.isfile(path):  # not a fifo, not /dev/null
+            found.setdefault(os.path.realpath(path), path)
+    return list(found.values())
+
+
+def history_entries(path: str, data: bytes) -> list[tuple[int, str]]:
+    """When, or 0, and what. Oldest first."""
+    name = os.path.basename(path)
+    if name == "fish_history":
+        text = data.decode(errors="replace")
+        return [(int(m[2] or 0), re.sub(r"\\([\\n])", lambda e: "\n" if e[1] == "n" else "\\", m[1]))
+                for m in re.finditer(r"^- cmd: (.*)(?:\n  when: (\d+))?", text, re.M)]
+    bash = "bash" in name or ("zsh" not in name and os.environ.get("SHELL", "").endswith("bash"))
+    if not bash:  # zsh hides some bytes from itself
+        data = re.sub(rb"\x83(.)", lambda m: bytes([m[1][0] ^ 32]), data, flags=re.S)
+    out: list[tuple[int, list[str]]] = []
+    when, stamped, joined = 0, False, False
+    for line in data.decode(errors="replace").split("\n"):
+        stamp = re.fullmatch(r"#(\d{9,})", line) if bash else None
+        if stamp:
+            when, stamped, joined = int(stamp[1]), True, False
+            continue
+        if joined:
+            out[-1][1].append(line)
+        else:
+            header = None if bash else re.match(r": *(\d+):\d+;", line)
+            if header:
+                when, line = int(header[1]), line[header.end():]
+            out.append((when, [line]))
+            when = 0
+        joined = line.endswith("\\")
+        if joined and not bash:  # zsh put that there for the line break
+            out[-1][1][-1] = out[-1][1][-1][:-1]
+        joined = joined or stamped  # up to the next stamp it's all one command
+    return [(when, "\n".join(lines)) for when, lines in out]
+
+
+def read_history(paths: list[str]) -> tuple[list[Found], int, list[str]]:
+    """Logins, best first, how many lines may have a password, and what couldn't be read."""
+    uses: dict[tuple, list[tuple[float, int, Login]]] = {}
+    secret, errors, now = 0, [], time.time()
+    for path in paths:
+        try:
+            with open(path, "rb") as f:
+                size = f.seek(0, os.SEEK_END)
+                f.seek(max(0, size - HISTORY_MAX))
+                data = f.read(HISTORY_MAX)
+        except OSError as e:
+            errors.append(f"{tilde(path)}: {e.strerror}")
+            continue
+        if size > HISTORY_MAX:
+            data = data.partition(b"\n")[2]  # likely half a line
+        entries = history_entries(path, data)
+        for n, (when, text) in enumerate(entries):
+            if not _HISTORY_LINE.match(text):
+                continue
+            if _SECRET.search(_HARMLESS.sub("", text)):
+                secret += 1
+                continue
+            try:
+                login = read_command(text.strip())
+            except ValueError:
+                continue
+            if not login or "\ufffd" in repr(login):
+                continue
+            # without a time, a thousand commands ago counts like a month
+            age = max(0.0, (now - when) / 86400 / 30) if when else (len(entries) - n) / 1000
+            key = tuple((login.options.get(k) or [""])[0].lower() for k in ("hostname", "user", "port"))
+            uses.setdefault(key, []).append((age, when, login))
+    found = []
+    for group in uses.values():
+        group.sort(key=lambda use: use[0])
+        # the options they use most, the newest if it's a tie
+        common = Counter(repr(login.options) for _, _, login in group).most_common(1)[0][0]
+        login = next(l for _, _, l in group if repr(l.options) == common)
+        # every use counts half as much for each month it's old
+        found.append(Found(login, len(group), max(w for _, w, _ in group), sum(0.5 ** min(age, 999) for age, _, _ in group)))
+    return sorted(found, key=lambda f: -f.score), secret, errors
+
+
+def ago(when: int) -> str:
+    days = max(0, int((time.time() - when) / 86400))
+    if days < 2:
+        return "yesterday" if days else "today"
+    n, unit = (days, "day") if days < 60 else (days // 30, "month") if days < 730 else (days // 365, "year")
+    return f"{n} {unit}s ago"
 
 
 # --- talking to ssh ---
@@ -2655,6 +3087,7 @@ class App:
                 data.append(after)
         self.pasting = True
         text = data[:-len(end)].decode(self.scr.encoding, "ignore")
+        text = re.sub(r"\\(\r\n?|\n)", " ", text)  # a command over several lines
         line = next((l for l in text.splitlines() if l.strip()), "")
         return "".join(c for c in line.replace("\t", " ").strip() if c.isprintable())
 
@@ -3310,11 +3743,18 @@ class App:
             name = self.prompt("New host: alias, a short name you make up", name, "Alias",
                                "A short name you make up for this host, not the address or the user. "
                                "With the alias web1 you connect with: ssh web1. "
-                               "You set the address, user and key next.")
+                               "You set the address, user and key next. "
+                               "Or paste the ssh command you use now, and sshcfg takes it apart.")
             if not name:
                 return
-            if split_address(name):
-                self.message("Paste this under Address in the next step.")
+            try:
+                login = read_command(name)
+            except ValueError as e:
+                self.message(str(e))
+                continue
+            if login:
+                if self.add_command(login):
+                    return
                 continue
             if self.included(name):
                 continue
@@ -3325,6 +3765,192 @@ class App:
     def open_new(self, name: str) -> None:
         self.focus, self.filter = next(r for r in self.rows if r.alias == name and not r.source), ""
         self.edit_block(self.doc, next(b.index for b in self.doc.blocks() if name in b.patterns), name, at=2)
+
+    # hosts from ssh commands
+
+    def usable(self, login: Login, here: bool) -> Login:
+        """Fit it to this machine. here: relative paths may be from the current folder."""
+        options, dropped = dict(login.options), list(login.dropped)
+        keys = []
+        for path in options.pop("identityfile", []):
+            if path.lower() != "none" and path[0] not in "/~%$":  # a config is no use with those
+                full = os.path.join("~/.ssh", path)
+                if here and os.path.isfile(path):
+                    full = tilde(os.path.abspath(path))
+                if not os.path.isfile(os.path.expanduser(full)):
+                    dropped.append(f"the key {path} (not in ~/.ssh{' or this folder' if here else ''}, "
+                                   "pick it under Private keys)")
+                    continue
+                path = os.path.normpath(full)
+            keys.append(path)
+        if keys:
+            options["identityfile"] = keys
+        for name in [n for n in options if n not in FIELD or n in self.hidden]:
+            if option_hint(name):
+                del options[name]
+                dropped.append(f"{name} (your ssh doesn't have it)")
+        order = [k for k in login.options if k in options]
+        return login._replace(options={k: options[k] for k in order}, dropped=dropped)
+
+    @staticmethod
+    def left_out(login: Login) -> str:
+        return f"Left out: {', '.join(login.dropped)}." if login.dropped else ""
+
+    def settings(self, login: Login) -> list[Text]:
+        rows = [(FIELD[k].label if k in FIELD else k, v) for k, values in login.options.items() for v in values]
+        return [[(pad(label, LABEL - 1) + " ", self.dim), (value, 0)] for label, value in rows]
+
+    def add_command(self, login: Login, here: bool = True) -> bool:
+        """Ask for an alias, add the host and open its form. False if they back out."""
+        login = self.usable(login, here)
+        row = find_login(self.rows, login)
+        if row:
+            named = row.alias == login.name
+            there = {"hostname": [row.hostname or row.alias], "user": [row.user], "port": get_values(row.block, "port")}
+            goes = f"{row.alias} goes to {login._replace(options={k: v for k, v in there.items() if any(v)}).text}."
+            lines = [f"{row.alias} is already an alias. {goes}" if named else goes]
+            actions = {"o": f"open {fit(row.alias, 20)}", **({} if named else {"a": "add another"}), "c": "cancel"}
+            answer = self.confirm("You already have this one", lines, actions)
+            if answer == "o":
+                self.focus, self.filter = row, ""
+                self.command("e", row)
+                return True
+            if answer == "c":
+                return False
+        name = suggest_alias(self.doc, login, {r.alias for r in self.rows})
+        self.message(self.left_out(login))
+        while True:
+            name = self.prompt(f"Alias for {login.text}", name, "What it sets", self.settings(login))
+            if not name:
+                return False
+            if self.included(name):
+                continue
+            if self.apply(lambda: add_login(self.doc, name, login.options), name, f"adding {name}"):
+                if "proxyjump" in login.options and not self.note:
+                    self.check_jump(login.options["proxyjump"][0])
+                if not self.note:
+                    self.message(f"Added {name}. Change what you like, S saves it.", good=True)
+                self.open_new(name)
+                return True
+
+    def add_commands(self, logins: list[Login]) -> bool:
+        """Several at once, with the aliases we'd suggest."""
+        named, taken = {}, {r.alias for r in self.rows}
+        for login in logins:
+            alias = suggest_alias(self.doc, login, taken)
+            taken.add(alias)
+            named[alias] = self.usable(login, False)
+        wide = min(30, max(map(cells, named)))
+        lines = [f"{pad(alias, wide)}  {login.text}" for alias, login in named.items()]
+        lost = list(dict.fromkeys(d for login in named.values() for d in login.dropped))
+        lines += ["", "These are the aliases they get. To change one, press E on it later."]
+        lines += ["", f"Left out: {', '.join(lost)}."] if lost else []  # plain, confirm() would open there
+        if self.confirm(f"Add {len(named)} hosts?", lines, {"y": "add", "n": "cancel"}) != "y":
+            return False
+
+        def change():
+            for alias, login in named.items():
+                add_login(self.doc, alias, login.options)
+        first = next(iter(named))
+        if not self.apply(change, first, f"adding {len(named)} hosts"):
+            return False
+        self.focus, self.filter = next(r for r in self.rows if r.alias == first and not r.source), ""
+        if not self.note:
+            self.message(f"Added {len(named)} hosts. S saves them, U takes them back.", good=True)
+        return True
+
+    def history(self) -> None:
+        """Offer hosts from shell history that aren't in the config."""
+        files = history_files()
+        if not files:
+            self.message("No shell history found. sshcfg can read what zsh, bash and fish keep.")
+            return
+        lines = [tilde(path) for path in files]
+        lines += ["", "Only commands starting with ssh, scp, sftp or ssh-copy-id are used, never ones with a password. "
+                      "Nothing is kept or sent anywhere."]
+        if self.confirm(f"Read {'these' if len(files) > 1 else 'this'} to find hosts?", lines,
+                        {"y": "read", "n": "cancel"}) != "y":
+            return
+        found, secret, errors = read_history(files)
+        new, have, index = [], [], {}
+        for r in self.rows:  # years of history against a big config
+            for name in {r.alias, leads_to(r)}:
+                index.setdefault(name, []).append(r)
+        for f in found:
+            address = f.login.options["hostname"][0].lower()
+            row = find_login(index.get(f.login.name, []) + index.get(address, []), f.login)
+            if row:
+                have.append(row.alias)
+            else:
+                new.append(f)
+        have = list(dict.fromkeys(have))
+        notes = [f"Can't read {e}." for e in errors]
+        if have:
+            notes.append(f"Already in the config: {', '.join(have[:3])}"
+                         + (f" and {len(have) - 3} more" if len(have) > 3 else "") + ".")
+        if secret:
+            notes.append(f"Skipped {secret} command{'s' * (secret > 1)} that may have a password in "
+                         f"{'them' if secret > 1 else 'it'}.")
+        self.message(" ".join(([] if new else ["No new hosts in your shell history."]) + notes))
+        if new:
+            self.pick_found(new)
+
+    def pick_found(self, found: list[Found]) -> None:
+        at, find, typing, ticked = 0, "", False, set()
+        used = [("once" if f.count == 1 else f"{f.count} times", ago(f.last) if f.last else "") for f in found]
+        table = [("Server", "Used", "Last" if any(last for _, last in used) else "")]
+        table += [(f.login.text, *u) for f, u in zip(found, used)]
+        shown = list(range(len(found)))
+        tall = min(PREVIEW, max(len(self.settings(f.login)) + bool(f.login.dropped) for f in found))
+        fitted = {}  # only for rows they get to, it can mean asking ssh
+
+        def paint(item):
+            footer = "Enter add  Esc show all" if typing else \
+                f"Enter add  Space pick several  / find  Esc {'show all' if find else 'back'}"
+            i = shown[next(n for n, x in enumerate(items) if x is item)] if item else None
+            if item and i not in fitted:
+                fitted[i] = self.usable(found[i].login, False)
+            login = fitted[i] if item else None
+            help = [[(self.left_out(login), self.warn)]] * bool(login.dropped) + self.settings(login) if item else ""
+            sub = f"{len(ticked)} picked" if ticked else ""
+            y, height = self.frame("Hosts from your shell history", footer, "" if find or typing else sub,
+                                   login.text if item else "", help, tall)
+            if find or typing:
+                x = self.put(1, "Find: ", self.accent, 1)
+                x = self.put(1, cut_start(find, self.scr.getmaxyx()[1] - x - 2), 0, x)
+                if typing:
+                    self.caret = 1, x
+            self.put(y, head if item else "Nothing matches.", self.dim if item else 0, 7 if item else 3)
+            return y + 1, 1, height - 1, self.scr.getmaxyx()[1] - 2
+
+        with self.layer():
+            while True:
+                words = find.lower().split()
+                shown = [i for i, f in enumerate(found) if all(w in f.login.text.lower() for w in words)]
+                widths = column_widths(table, self.scr.getmaxyx()[1] - 10)
+                rows = [(" " * GAP).join(pad(c, n) for c, n in zip(cols, widths)) for cols in table]
+                head = rows[0]
+                items = [Item(f"[{'*' if i in ticked else ' '}] {rows[i + 1]}") for i in shown]
+                at, key = self.menu(items, paint, at, typing)
+                if key in ENTER:
+                    typing = False
+                    # like with keys, they mean the one they're on unless they've been ticking boxes
+                    picks = sorted(ticked) or shown[at:at + 1]
+                    logins = [found[i].login for i in picks]
+                    if logins and (self.add_commands(logins) if len(logins) > 1 else
+                                   self.add_command(logins[0], False)):
+                        return
+                elif key == ESC:
+                    if not (find or typing):
+                        return
+                    at, find, typing = shown[at] if shown else 0, "", False
+                elif typing:
+                    if self.typed(find, key) != find:
+                        find, at = self.typed(find, key), 0
+                elif key == " " and shown:
+                    ticked ^= {shown[at]}
+                elif key == "/":
+                    find, at, typing = "", 0, True
 
     def copy(self, row: Row) -> None:
         if row.source or not row.alias:
@@ -3983,14 +4609,23 @@ class App:
             if text is None:
                 return
             options = {field.key: [text] if text else []}
-            login = split_address(text) if field.key == "hostname" else None
+            try:
+                login = read_command(text) if field.key == "hostname" else None
+            except ValueError as e:
+                self.message(str(e))
+                continue
             if login:
-                user, address, port = login
-                parts = [f"User {user}"] * bool(user) + [f"Address {address}"] + [f"Port {port}"] * bool(port)
-                if self.confirm("Split this up?", [", ".join(parts)], {"y": "split", "n": "keep editing"}) == "n":
+                login = self.usable(login, True)
+                options = dict(login.options)
+                parts = [f"{FIELD[k].label} {options[k][0]}" for k in ("user", "hostname", "port") if k in options]
+                lines = [", ".join(parts)] + ["".join(t for t, _ in row) for row in self.settings(login._replace(
+                    options={k: v for k, v in options.items() if k not in ("user", "hostname", "port")}))]
+                lines += [self.left_out(login)] if login.dropped else []
+                if self.confirm("Split this up?", lines, {"y": "split", "n": "keep editing"}) == "n":
                     continue
-                options = {"hostname": [address], **({"user": [user]} if user else {}),
-                           **({"port": [port]} if port else {})}
+                for key in filter(adds_up, options):  # next to the ones it has
+                    old = get_values(self.block(self.doc, index), key)
+                    options[key] = old + [v for v in options[key] if v not in old]
             if self.set_all(index, options, alias):
                 return
 
@@ -4652,7 +5287,7 @@ class App:
             changed = self.undos or self.store.modified(self.doc)
             footer = self.footer("filter") if typing else self.footer("list", when=(
                 "filtered" if self.filter else "unfiltered", *["changed"] * bool(changed)))
-            empty = "Nothing matches." if self.filter else "No hosts yet. Press A to add one."
+            empty = "Nothing matches." if self.filter else "No hosts yet. A adds one, I finds some in shell history."
             previews = {}  # same reason, and only for rows they get to
             room = min(PREVIEW, max((len(r.block.options) + bool(r.alias) + min(len(r.note), NOTE_ROWS)
                                      for r in self.rows), default=0))
@@ -4718,6 +5353,8 @@ class App:
             self.add()
         elif key == "v":
             self.view(row and row.alias, row and row.block)
+        elif key == "i":
+            self.history()
         elif key == "g":
             self.edit_block(self.doc, None, None)
         elif key == "e" and row:

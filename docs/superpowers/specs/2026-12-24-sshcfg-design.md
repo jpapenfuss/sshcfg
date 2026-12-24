@@ -170,6 +170,25 @@ And each `list` option has a repeat rule:
 - `IdentityFile` entries accumulate, so picking a key doesn't stop ssh offering others. On a host's first key, offer to set `IdentitiesOnly yes`.
 - Warn, don't block, when an `IdentityFile` doesn't exist. Skip the check for values holding `%` tokens or `${}`.
 
+### Hosts from ssh commands
+
+- New host and Address take a whole `ssh`, `scp`, `sftp` or `ssh-copy-id` command. One parser, `read_command`, for both and for shell history.
+- It splits words like a shell but never expands anything. A variable, glob or command substitution in a part we'd keep is refused, in the remote command it doesn't matter.
+- Same precedence as ssh: the first value wins, except for switches like `-A` and `-t`.
+- Flags become the option they stand for. The rest is left out and named on screen. A remote command isn't turned into `RemoteCommand`, that would break plain logins, and its text isn't shown since it can hold a password.
+- Options this ssh doesn't have are left out too.
+- Relative key paths only work from one folder, so they're resolved against the current folder (pasted commands only) and `~/.ssh`, or left out.
+- A host counts as already there if the command names its alias, or if address, port, user and jump agree. Anything the command doesn't say about user or jump agrees. A match on address can still be added again on purpose.
+- If a wildcard block such as `Host *.corp.lan` covers the address, the suggested alias is the full name, or its settings would be lost.
+
+Shell history (`I`):
+
+- Asks each time, naming the files, before opening any. Looks at `$HISTFILE`, `$ZDOTDIR` and the usual zsh, bash and fish places, at most the last 16 MB of each.
+- Only lines that start an ssh command are parsed. `sshpass`, `SetEnv` and anything that looks like a password or token skips the whole line, better one too many. Only the number skipped is shown.
+- One entry per address, user and port, with the options used most. Each use counts half as much for every month of age. Without timestamps, a thousand commands count as a month.
+- Adding several is one undo step.
+- `known_hosts` is out: usually hashed, and it has no users.
+
 ## File model
 
 **[call]** The document is an ordered list of lines with original text and line endings. Blocks are views over it: the preamble before the first header, then each `Host` or `Match` block.

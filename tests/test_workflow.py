@@ -50,11 +50,12 @@ class ParseTests(unittest.TestCase):
             self.assertEqual(m.tidy_forward(given), want)
 
     def test_split_address(self):
-        self.assertEqual(m.split_address("deploy@10.0.0.5:2222"), ("deploy", "10.0.0.5", "2222"))
-        self.assertEqual(m.split_address("ssh deploy@h"), ("deploy", "h", ""))
-        self.assertEqual(m.split_address("h:22"), ("", "h", "22"))
+        for given, want in (("deploy@10.0.0.5:2222", {"hostname": ["10.0.0.5"], "user": ["deploy"], "port": ["2222"]}),
+                            ("ssh deploy@h", {"hostname": ["h"], "user": ["deploy"]}),
+                            ("h:22", {"hostname": ["h"], "port": ["22"]})):
+            self.assertEqual(m.read_command(given).options, want)
         for plain in ("h", "fe80::1", "%h.example.com", "a b"):
-            self.assertIsNone(m.split_address(plain))
+            self.assertIsNone(m.read_command(plain))
 
 
 class UndoTests(EditCase):

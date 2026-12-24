@@ -15,10 +15,13 @@ class AddressTests(unittest.TestCase):
                             ("ssh deploy@h -p2222", ("deploy", "h", "2222")),
                             ("ssh -p 22 h", ("", "h", "22")),
                             ("10.0.0.5 -p 22", ("", "10.0.0.5", "22"))):
-            self.assertEqual(m.split_address(given), want)
-        # two ports, or flags we'd lose
-        for odd in ("ssh -p 22 h:23", "ssh -p 22 -p 23 h", "ssh -i key u@h", "ssh -p x h", "-p 22", "h-p 22"):
-            self.assertIsNone(m.split_address(odd), odd)
+            got = m.read_command(given).options
+            self.assertEqual(tuple(got.get(k, [""])[0] for k in ("user", "hostname", "port")), want)
+        for odd in ("-p 22", "h-p 22"):
+            self.assertIsNone(m.read_command(odd), odd)
+        for odd in ("ssh -p 22 h:23", "ssh -p 22 -p 23 h", "ssh -p x h"):
+            with self.assertRaises(ValueError, msg=odd):
+                m.read_command(odd)
 
     def test_web_address(self):
         self.assertIn("https://", m.check_value("HostName", "https://h.example.com/"))

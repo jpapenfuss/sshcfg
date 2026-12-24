@@ -72,9 +72,25 @@ Developed and tested on macOS with OpenSSH 10.2. It's written to run on Linux to
 3. If you log in with a key, press `Enter` on `Private keys` and pick it. Keys in `~/.ssh` are listed, for others enter the path.
 4. `Esc` goes back to the list. `S` shows what will change and `Y` saves it. `Enter` connects, and you're back in the list when you log out.
 
+Already have a command that works? Press `A` and paste all of it, see below.
+
 To reach a server through another one, add both, then set `Jump through` on the one you can't reach directly.
 
 If a server says `Too many authentication failures`, ssh tried too many wrong keys. Pick the right one and turn on `Only offer these keys`.
+
+## Hosts from commands you already use
+
+Press `A` and paste a whole command in place of an alias:
+
+```
+ssh -i ~/.ssh/work.pem -p 2222 -J bastion -L 8080:localhost:80 ubuntu@ec2-1-2-3-4.compute.amazonaws.com
+```
+
+sshcfg shows what each part becomes, suggests an alias and opens the new host. `scp`, `sftp`, `ssh-copy-id` and a bare `deploy@10.0.0.5:2222` work too. It never runs the command. What a config has no place for, like `-v` or a command to run on the server, is left out, and it says so. The same works under `Address` in an existing host.
+
+A key without a folder, like `-i work.pem`, is looked for in the current folder and in `~/.ssh`. If it isn't there it's left out.
+
+Press `I` to find hosts in your shell history (zsh, bash, fish) that aren't in the config yet. It names the files and asks before reading them. Recent and often used ones come first. `Enter` adds one, `Space` picks several, which get the suggested aliases. Only lines that start with one of those commands count. Lines that may have a password in them are skipped, and so are ones with variables or wildcards, since only your shell knows what those meant. Nothing from your history is stored or sent, except the hosts you add.
 
 ## Keys
 
@@ -85,6 +101,7 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `Enter` | Connect |
 | `E` | Edit |
 | `A` | Add a host |
+| `I` | Find hosts in your shell history |
 | `C` | Copy a host under a new alias |
 | `D` | Delete |
 | `G` | Edit the defaults (`Host *`) |

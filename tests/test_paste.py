@@ -140,8 +140,9 @@ class FieldPasteTests(PasteCase):
             with self.subTest(login):
                 t.send("a", "New host")
                 t.send(START + login + END, login)
-                t.send("\r", "Paste this under Address in the next step.")
-                self.assertIn("New host", t.screen())
+                t.send("\r", "Alias for")
+                self.assertIn("host ", t.screen())
+                t.send("\x1b", "New host")
                 t.send("\x1b", "Q quit")
 
     def test_other_bad_alias(self):
