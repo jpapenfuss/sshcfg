@@ -115,9 +115,9 @@ Until you save, the next host you edit opens at the setting you changed last. Ha
 ## What it does to your file
 
 - **Edits in place.** Only the lines you change are touched. Comments, order, indentation and options it doesn't know stay as they are.
-- **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first.
+- **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first. Only `kill -9` or a crash of the machine leaves that copy behind, as `.config.sshcfg-*`. It's safe to delete.
 - **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `ls -a ~/.ssh` shows them, and to go back you copy one over `~/.ssh/config`. They're never cleaned up, so delete old ones yourself.
-- **Saves are atomic.** The new file is swapped in whole. If the config is a symlink, its target gets replaced and the link stays.
+- **Saves are atomic.** The new file is swapped in whole. If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version.
 - **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error so you can fix the file by hand.
 - **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the first few bytes, to recognize them.
 

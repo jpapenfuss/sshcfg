@@ -23,7 +23,7 @@ import time
 import tty
 import unicodedata
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from typing import List, NamedTuple, Tuple, Union
 
@@ -862,11 +862,21 @@ def _ssh_g(args: list[str], commands: bool = False) -> subprocess.CompletedProce
     # ssh hands Match exec to $SHELL and dies if it can't, so nothing runs even if a file changed after the scan
     env = None if commands else {**os.environ, "SHELL": NO_SHELL}
     # -T or it moans about stdin not being a terminal
+    ssh = subprocess.Popen(["ssh", "-T", "-G"] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, errors="replace", env=env)
     try:
-        return subprocess.run(["ssh", "-T", "-G"] + args, stdin=subprocess.DEVNULL, capture_output=True,
-                              text=True, errors="replace", timeout=SSH_TIMEOUT, env=env)
-    except subprocess.TimeoutExpired:
-        raise NotChecked("ssh took too long to check the config") from None
+        out, err = ssh.communicate(timeout=SSH_TIMEOUT)
+    except BaseException as e:
+        ssh.kill()
+        # run() would wait forever here, but stuck in the kernel (dead network drive) even kill -9 has to wait
+        with suppress(subprocess.TimeoutExpired):
+            ssh.wait(1)
+        ssh.stdout.close()
+        ssh.stderr.close()
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise NotChecked("ssh took too long to check the config") from None
+        raise
+    return subprocess.CompletedProcess(ssh.args, ssh.returncode, out, err)
 
 
 def scan_config(path: str) -> tuple[list[str], bool]:
@@ -1048,43 +1058,80 @@ def check_value(key: str, value: str) -> str | None:
 
 # --- saving ---
 
+class ChangedOnDisk(Exception):
+    pass
+
+
+@contextmanager
+def signals_held():
+    """Signals that would end us wait until this is done, so they can't leave half a save behind."""
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGHUP, signal.SIGTERM, signal.SIGINT})
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
 class Store:
     """Owns the working copy. save() is the only thing that touches the live file."""
 
     def __init__(self, path: str):
-        # follow symlinks so dotfile setups keep their link
-        self.target = os.path.realpath(os.path.expanduser(path))
-        self.dir, self.name = os.path.split(self.target)
+        self.path = os.path.abspath(os.path.expanduser(path))
+        self.copy = ""
+        self.resolve()
         self.original = self.live()
         usable = os.path.isdir(self.dir) and os.access(self.dir, os.W_OK | os.X_OK)
-        self.copy = self._temp(self.original, self.dir if usable else None)
-
-    def live(self) -> bytes:
         try:
-            with open(self.target, "rb") as f:
+            with signals_held():
+                self.copy = self._temp(self.original, self.dir if usable else None)
+        except BaseException:
+            self.close()  # nobody else can yet
+            raise
+
+    def resolve(self) -> None:
+        # follow symlinks so dotfile setups keep their link
+        self.target = os.path.realpath(self.path)
+        self.dir, self.name = os.path.split(self.target)
+
+    def _read(self) -> bytes | None:
+        try:
+            with open(self.path, "rb") as f:
                 return f.read()
         except FileNotFoundError:
-            return b""
+            return None
+
+    def live(self) -> bytes:
+        return self._read() or b""
 
     def _temp(self, data: bytes, where: str | None) -> str:
         # leading dot keeps it out of Include globs, mkstemp makes it 0600
         fd, path = tempfile.mkstemp(prefix=f".{self.name}.sshcfg-", dir=where)
+        self._fill(fd, path, data)
+        return path
+
+    @staticmethod
+    def _fill(fd: int, path: str, data: bytes) -> None:
+        """All of it on disk, or no file."""
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
                 f.flush()
-                os.fsync(f.fileno())
+                os.fsync(fd)
         except BaseException:
             os.unlink(path)
             raise
-        return path
 
     def load(self) -> Document:
         return Document.from_bytes(self.original)
 
     def write(self, doc: Document) -> None:
-        with open(self.copy, "wb") as f:
-            f.write(doc.to_bytes())
+        data = doc.to_bytes()
+        try:
+            with open(self.copy, "r+b") as f:  # not w, that brings a deleted one back readable for everyone
+                f.write(data)
+                f.truncate()
+        except FileNotFoundError:
+            self.copy = self._temp(data, None)
 
     def modified(self, doc: Document) -> bool:
         return doc.to_bytes() != self.original
@@ -1092,15 +1139,15 @@ class Store:
     def changed_on_disk(self) -> bool:
         return self.live() != self.original
 
+    def gone(self) -> bool:
+        return bool(self.original) and not os.path.exists(self.path)
+
     def diff(self, doc: Document) -> list[str]:
         """Against what's on disk now, since that's what a save replaces."""
         old, new = (d.decode("utf-8", "surrogateescape").splitlines() for d in (self.live(), doc.to_bytes()))
         return list(difflib.unified_diff(old, new, "saved", "edited", lineterm=""))
 
-    def _backup(self) -> str | None:
-        if not os.path.exists(self.target):
-            return None
-        data = self.live()
+    def _backup(self, data: bytes) -> str:
         base = os.path.join(self.dir, f".{self.name}.bak-{time.strftime('%Y%m%d-%H%M%S')}")
         path, n = base, 0
         while True:
@@ -1110,39 +1157,56 @@ class Store:
             except FileExistsError:
                 n += 1
                 path = f"{base}-{n}"
-        with os.fdopen(fd, "wb") as f:
-            f.write(data)
-            f.flush()
-            os.fsync(f.fileno())
+        self._fill(fd, path, data)
         return path
 
-    def save(self, doc: Document) -> str | None:
-        """Back up, then swap the new version in. Returns the backup's path."""
+    def save(self, doc: Document, seen: bytes | None = None) -> str | None:
+        """Back up, then swap the new version in. Returns the backup's path.
+
+        seen is what the user agreed to replace.
+        """
         data = doc.to_bytes()
-        os.makedirs(self.dir, mode=0o700, exist_ok=True)
-        backup = self._backup()
-        temp = self._temp(data, self.dir)
-        try:
-            os.replace(temp, self.target)
-        except BaseException:
-            os.unlink(temp)
-            raise
-        try:
-            fd = os.open(self.dir, os.O_RDONLY)
+        with signals_held():
+            self.resolve()  # the link may point elsewhere by now
+            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+            old = self._read()
+            if seen is not None and (old or b"") != seen:
+                raise ChangedOnDisk
+            temp = backup = None
             try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
-        except OSError:
-            pass  # some filesystems won't, the swap already happened
-        self.original = data
+                temp = self._temp(data, self.dir)
+                if old is not None and os.geteuid() == 0:
+                    # /etc/ssh/ssh_config is no use to anyone else at 0600
+                    os.chmod(temp, os.stat(self.target).st_mode & 0o755)
+                if old is not None:
+                    backup = self._backup(old)
+                # writing those took a moment
+                if self._read() != old:
+                    raise ChangedOnDisk
+                os.replace(temp, self.target)
+            except BaseException:
+                with suppress(OSError):
+                    if temp:
+                        os.unlink(temp)
+                with suppress(OSError):
+                    # a failed swap can still have happened, on a network drive say
+                    if backup and self._read() == old:
+                        os.unlink(backup)
+                raise
+            try:
+                fd = os.open(self.dir, os.O_RDONLY)
+                try:
+                    os.fsync(fd)
+                finally:
+                    os.close(fd)
+            except OSError:
+                pass  # some filesystems won't, the swap already happened
+            self.original = data
         return backup
 
     def close(self) -> None:
-        try:
+        with signals_held(), suppress(OSError):
             os.unlink(self.copy)
-        except FileNotFoundError:
-            pass
 
 
 # --- interface ---
@@ -1878,8 +1942,10 @@ class App:
         try:
             change()
             self.store.write(self.doc)
-        except (ValueError, OSError) as e:
+        except ValueError as e:
             return self.revert(before, str(e))
+        except OSError as e:
+            return self.revert(before, f"Can't write the working copy, nothing changed: {e.strerror}")
         except Exception as e:  # a bug here shouldn't cost them the session
             return self.revert(before, f"That didn't work, nothing changed: {e!r}")
         problems = []
@@ -1957,7 +2023,8 @@ class App:
         return f"{what}{where}" + (f" (line {n})" if n else "") + f": {text}", row
 
     def save(self) -> bool:
-        if not self.store.modified(self.doc):
+        gone = self.store.gone()
+        if not self.store.modified(self.doc) and not gone:
             self.message("Nothing to save.")
             return True
         lines = []
@@ -1980,10 +2047,18 @@ class App:
                 known = "It rejected this before, make sure it's fixed: " + self.problems[0].text
                 lines = [[(known, self.warn)]] + lines
         except OSError as e:
-            self.message(f"Can't save: {e.strerror}", bad=True)
-            return False
+            return self.cant_save(e)
         try:
-            if self.store.changed_on_disk() and self.confirm("The config changed on disk", [
+            if not gone and self.store.live() == self.doc.to_bytes():
+                self.store.original = self.doc.to_bytes()
+                self.message("The file already has these changes, nothing to save.")
+                return True
+            if gone:
+                if self.confirm("The config is gone", [
+                        "Something deleted it since you opened it.", "Saving creates it again."],
+                        {"o": "create it", "c": "cancel"}) == "c":
+                    return False
+            elif self.store.changed_on_disk() and self.confirm("The config changed on disk", [
                     "Something else edited it since you opened it.",
                     "If you overwrite it, the backup keeps the other version."],
                     {"o": "overwrite", "c": "cancel"}) == "c":
@@ -1997,16 +2072,19 @@ class App:
             lines += [[(line, colors.get(line[:1], 0))] for line in diff] or ["Only line endings change."]
             if self.confirm("Save these changes?", lines, {"y": "save", "n": "cancel"}) == "n":
                 return False
-            if self.store.live() != live:
-                self.message("The config changed again while you were looking, nothing saved. Press S to see it.")
-                return False
-            backup = self.store.save(self.doc)
-        except OSError as e:
-            self.message(f"Can't save: {e.strerror}", bad=True)
+            backup = self.store.save(self.doc, live)
+        except ChangedOnDisk:
+            self.message("The config changed again while you were looking, nothing saved. Press S to see it.")
             return False
+        except OSError as e:
+            return self.cant_save(e)
         self.changed = None
         self.message(f"Saved. Backup: {tilde(backup)}" if backup else "Saved.", good=True)
         return True
+
+    def cant_save(self, e: OSError) -> bool:
+        self.message(f"Can't save: {e.strerror}. The file is unchanged.", bad=True)
+        return False
 
     def quit(self) -> bool:
         if not self.store.modified(self.doc):
@@ -2877,6 +2955,9 @@ def ask_match_exec() -> bool:
 
 
 def _terminate(signum, _frame):
+    # closing a window can send two, and the second would interrupt the cleanup
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, signal.SIG_IGN)
     raise SystemExit(128 + signum)
 
 

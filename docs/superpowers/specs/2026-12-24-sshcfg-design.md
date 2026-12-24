@@ -207,11 +207,11 @@ Before drawing anything, read the config once into the working copy, then scan, 
 1. On start, copy the config to a `0600` temp file in the same directory. All edits go to that copy. A missing config starts empty. If `~/.ssh` is missing or not writable, keep the copy in the system temp directory; on first save create a missing `~/.ssh` as `0700` and write a new temp file there to swap in.
 2. After each edit, update the copy and validate it with `ssh -G -F <copy> -- <alias>`, using the alias being edited, or a dummy name for globals and wildcard blocks. Give it a timeout, since `CanonicalizeHostname` may do DNS lookups. A timeout means not checked, not invalid. Show errors against the field when the line number maps to one.
 3. On `S`, show a diff and confirm. Refuse to save while validation fails.
-4. The diff is against the live file, so it shows exactly what a save replaces. If that file changed since it was loaded, say so, and check once more after the diff is confirmed. Offer overwrite (the backup keeps the other version) or cancel.
-5. Copy the live file, if there is one, to `.config.bak-YYYYMMDD-HHMMSS` beside it (the prefix follows the config's name), never overwriting an existing backup. Never prune backups.
-6. fsync, set `0600`, `os.replace` onto the live path, start a fresh copy.
+4. The diff is against the live file, so it shows exactly what a save replaces. If that file changed since it was loaded, say so. Offer overwrite (the backup keeps the other version) or cancel. If it's gone, offer to create it again. Compare once more after the diff is confirmed and right before the swap, and save nothing if it changed.
+5. Write and fsync the new version to a temp file, then copy the live file, if there is one, to `.config.bak-YYYYMMDD-HHMMSS` beside it (the prefix follows the config's name), never overwriting an existing backup. Never prune backups.
+6. `os.replace` the `0600` temp file onto the live path. If anything fails before that, remove the temp file and the backup. SIGTERM, SIGHUP and SIGINT wait until the save is done. As root, keep the old file's owner and mode instead: `sudo sshcfg -F /etc/ssh/ssh_config` mustn't lock everyone else out.
 
-If the config is a symlink, resolve it and replace the target, so dotfile setups keep their link. Backups and temp files go beside the target. Both names start with a dot: `*` in an `Include` skips dotfiles, so an old backup can't be read as live config.
+If the config is a symlink, resolve it at save time and replace the target, so dotfile setups keep their link. Backups and temp files go beside the target. Both names start with a dot: `*` in an `Include` skips dotfiles, so an old backup can't be read as live config.
 
 Remove the temp copy on exit, including on exceptions. Quitting with unsaved edits asks: save, discard or cancel.
 
