@@ -240,8 +240,8 @@ FIELDS = [
        "How many keepalive checks can go unanswered before ssh disconnects. The default is 3. "
        "Does nothing unless Keepalive interval is set.", "int"),
 
-    _f("IdentityFile", _A, "Identity files",
-       "The private keys to log in with, tried in order. Keys from every matching block add up. "
+    _f("IdentityFile", _A, "Identity files (keys)",
+       "The private keys to log in with, tried in order, along with any set in Defaults. "
        "If none are set, ssh tries the standard names such as ~/.ssh/id_ed25519.", "keys", repeat="lines"),
     _f("IdentitiesOnly", _A, "Only offer these keys",
        "Offer only the keys set in the config, not every key your agent holds. "
@@ -465,7 +465,7 @@ def alias_error(alias: str) -> str | None:
     if not alias:
         return "alias is empty"
     if not is_concrete(alias):
-        return "alias can't be a pattern"
+        return "alias can't contain * or ?, or start with !"
     if alias.startswith("-"):
         return "alias can't start with -"
     # ssh's own list, plus @ which it splits off as the user
@@ -604,6 +604,9 @@ def tidy_forward(value: str) -> str:
 
 def split_address(text: str) -> tuple[str, str, str] | None:
     """user, address and port when someone pastes a whole login."""
+    flag = re.search(r"\s-p\s*(\d+)(?!\S)", text)
+    if flag:  # ssh -p 2222 user@host, put the port where the pattern wants it
+        text = f"{text[:flag.start()]}{text[flag.end():]}:{flag[1]}"
     m = re.fullmatch(r"(?:ssh\s+)?(?:([^@:\s]+)@)?(\[[^\]\s]+\]|[^@:\s\[\]]+)(?::(\d+))?", text)
     return (m[1] or "", m[2].strip("[]"), m[3] or "") if m and (m[1] or m[3]) else None
 
@@ -1034,6 +1037,8 @@ def check_value(key: str, value: str) -> str | None:
             return "can't start with -"
         if re.search(r"\s", value):
             return "can't contain spaces"
+        if key.lower() == "hostname" and "://" in value:
+            return "is just the server's name or IP, without https:// or a path"
         if key.lower() == "hostname" and "@" in value:
             return "is just the address, the part before @ goes in User"
     if key.lower() == "preferredauthentications" and re.search(r"\s", value):
@@ -2012,7 +2017,7 @@ class App:
     def add(self) -> None:
         name = ""
         while True:
-            name = self.prompt("New host: alias", name, "Alias",
+            name = self.prompt("New host: alias, a short name you make up", name, "Alias",
                                "A short name you make up for this host, not the address or the user. "
                                "With the alias web1 you connect with: ssh web1. "
                                "You set the address, user and key next.")
@@ -2118,7 +2123,8 @@ class App:
                 for v in values:
                     error = check_value(key, v)
                     if error:
-                        raise ValueError(f"{key} {error}")
+                        name = FIELD[key.lower()].label if key.lower() in FIELD else key
+                        raise ValueError(f"{name} {error}")
                 block = defaults_block(self.doc) if index is None else self.doc.blocks()[index]
                 if nth is None:
                     set_values(self.doc, block, key, values)
@@ -2503,6 +2509,9 @@ class App:
         rows += [[k.name, tilde(k.path), k.info, False] for k in found]
         at, touched = 0, None  # last row toggled
         dropped = None  # old keys that went without being unticked one by one
+        if not rows:
+            self.message("No private keys in ~/.ssh. If yours is somewhere else, enter its path. "
+                         "If you don't have one, ssh-keygen makes it.")
         with self.layer(field.name, field.help):
             while True:
                 wide, _ = column_widths([(name, info) for name, _, info, _ in rows] or [("", "")],
@@ -2520,7 +2529,7 @@ class App:
                             self.message("That's a folder, add the key's file name.")
                             continue
                         if path.endswith(".pub"):
-                            self.message(f"That's the public half. You probably want {path[:-4]}")
+                            self.message(f"That's the public half. Space unticks it, then enter {path[:-4]} instead.")
                         touched = at
                         rows.append([path, path, "not found" if key_missing(path) else "", True])
                 elif key == " ":
@@ -2542,8 +2551,8 @@ class App:
         only = FIELD["identitiesonly"]
         if not get_values(self.block(self.doc, index), only.key) and self.confirm(
                 "Only offer the chosen keys?",
-                ["Picking a key doesn't stop ssh from trying others the agent holds.",
-                 "Too many wrong ones and the server hangs up."],
+                ["Otherwise ssh also tries any others in your ssh-agent.",
+                 "Too many wrong ones and the server hangs up, so if unsure pick only these."],
                 {"y": "only these", "n": "leave it"}) == "y":
             self.set(index, only.key, ["yes"], alias)
 

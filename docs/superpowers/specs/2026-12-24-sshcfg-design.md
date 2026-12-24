@@ -219,7 +219,7 @@ Remove the temp copy on exit, including on exceptions. Quitting with unsaved edi
 Tested on OpenSSH 10.2p1:
 
 - It catches unknown keywords and bad values with line numbers, even in blocks that don't match. Bad `%` tokens are only caught for the host that matches, hence validating against the edited alias
-- It accepts odd HostName and User values such as `-foo` or `"foo bar"`, so sshcfg rejects whitespace and a leading dash itself
+- It accepts odd HostName and User values such as `-foo` or `"foo bar"`, so sshcfg rejects whitespace, a leading dash and web addresses itself
 - It rejects some alias characters without a line number, so sshcfg applies the same rule when an alias is typed
 - It does not catch missing key files or shadowed values, so sshcfg checks those itself
 - It **runs** `Match exec` commands. If the config or a file it includes has one, ask once per session before validating. If declined, use only sshcfg's own checks for the whole session and say so on the save screen

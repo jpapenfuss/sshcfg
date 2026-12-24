@@ -134,7 +134,7 @@ class FieldTests(EditCase):
     def test_everything_is_on_one_form(self):
         t = self.edit("web1")
         screen = t.redraw()
-        for text in ("Connection", "Address 10.0.0.5", "Authentication", "Identity files id_work"):
+        for text in ("Connection", "Address 10.0.0.5", "Authentication", "Identity files (keys) id_work"):
             self.assertIn(text, screen)
 
     def test_tab_moves_by_section(self):

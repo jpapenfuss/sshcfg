@@ -2,6 +2,8 @@
 
 A terminal UI for `~/.ssh/config`. Pick a host and connect, or edit hosts, keys and defaults without having to remember `ssh_config` syntax. Inspired by [sshs](https://github.com/quantumsheep/sshs), which picks and connects but doesn't edit.
 
+That file is where ssh keeps names for your servers. Once it has a host called `web1` with an address, user, port and key, `ssh web1` does the same as `ssh -p 2222 -i ~/.ssh/id_work deploy@10.0.0.5`, with or without sshcfg. The file doesn't have to exist yet.
+
 ```
  sshcfg  ~/.ssh/config
 
@@ -45,15 +47,33 @@ Each host is one form. Pickers open next to the setting they change, and the bot
 
 You need Python 3.9 or newer and OpenSSH. No packages.
 
-It's a single file, so put it anywhere on your `PATH`:
+It's a single file. Try it from this folder with `./sshcfg`, or put it anywhere on your `PATH`:
 
 ```sh
+mkdir -p ~/.local/bin
 install -m 755 sshcfg ~/.local/bin/sshcfg
+```
+
+If your shell then can't find `sshcfg`, that folder isn't on your `PATH`. Add this line to `~/.zshrc` or `~/.bashrc` and open a new terminal:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
 Run `sshcfg`, or `sshcfg -F some/other/config`.
 
 Developed and tested on macOS with OpenSSH 10.2. It's written to run on Linux too, but nobody has tried that yet.
+
+## Your first server
+
+1. Press `A` and make up a short name, the alias. `web1`, say.
+2. Press `Enter` on `Address` and type or paste what you give ssh now, like `deploy@10.0.0.5` or `ssh -p 2222 deploy@10.0.0.5`. It offers to split that into address, user and port.
+3. If you log in with a key, press `Enter` on `Identity files (keys)` and pick it. Keys in `~/.ssh` are listed, for others enter the path.
+4. `Esc` goes back to the list. `S` shows what will change and `Y` saves it. `Enter` connects, and you're back in the list when you log out.
+
+To reach a server through another one, add both, then set `Jump through` on the one you can't reach directly.
+
+If a server says `Too many authentication failures`, ssh tried too many wrong keys. Pick the right one and turn on `Only offer these keys`.
 
 ## Keys
 
@@ -94,7 +114,7 @@ The footer shows what works where. Letters work in either case, and arrows or `j
 
 - **Edits in place.** Only the lines you change are touched. Comments, order, indentation and options it doesn't know stay as they are.
 - **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first.
-- **Every save makes a backup** next to the config, like `~/.ssh/.config.bak-20261224-133000`. They're never cleaned up, so delete old ones yourself.
+- **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `ls -a ~/.ssh` shows them, and to go back you copy one over `~/.ssh/config`. They're never cleaned up, so delete old ones yourself.
 - **Saves are atomic.** The new file is swapped in whole. If the config is a symlink, its target gets replaced and the link stays.
 - **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error so you can fix the file by hand.
 - **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the first few bytes, to recognize them.
@@ -109,7 +129,7 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 - The "from" and "ignored" notes don't take `Match` blocks or included files into account.
 - Renaming a host updates the `ProxyJump`s in this file, not in included ones.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
-- The smallest usable terminal is 60x10.
+- The smallest usable terminal is 60x10. The help text needs a few more rows than that.
 
 `NO_COLOR` turns colors off.
 

@@ -161,12 +161,12 @@ class KeyPickerTests(EditCase):
     def test_several_dropped(self):
         t = self.enter(["id_a", "id_b"], "[ ] id_work")
         t.wait_for("Now using only id_work, removed 2 others. U brings them back.")
-        t.send("u", "Identity files id_a, id_b")
+        t.send("u", "Identity files (keys) id_a, id_b")
 
     def test_swapped(self):
         t = self.enter(["id_a"], "[ ] id_work")
         t.wait_for("Now using id_work instead of id_a. U switches back.")
-        t.send("u", "Identity files id_a")
+        t.send("u", "Identity files (keys) id_a")
 
     def test_not_the_only_one_with_more_from_defaults(self):
         t = self.enter(["id_a", "id_b"], "[ ] id_work", "Host *\n  IdentityFile ~/.ssh/id_c\n")
@@ -183,7 +183,7 @@ class KeyPickerTests(EditCase):
         t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/id_a\n")
         self.pick(t, "Identity files")
         t.wait_for("Esc cancel")
-        t.send(" j \r", "> Identity files id_b")
+        t.send(" j \r", "> Identity files (keys) id_b")
         self.assertNotIn("Now using", t.redraw())
 
 
