@@ -241,7 +241,7 @@ FIELDS = [
        "How many keepalive checks can go unanswered before ssh disconnects. The default is 3. "
        "Does nothing unless Keepalive interval is set.", "int"),
 
-    _f("IdentityFile", _A, "Identity files (keys)",
+    _f("IdentityFile", _A, "Private keys",
        "The private keys to log in with, tried in order, along with any set in Defaults. "
        "If none are set, ssh tries the standard names such as ~/.ssh/id_ed25519.", "keys", repeat="lines"),
     _f("IdentitiesOnly", _A, "Only offer these keys",
@@ -772,7 +772,9 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
             if path or names or block.kind == "preamble":
                 continue
             label = "Defaults (Host *)" if block.patterns == ["*"] else " ".join(block.patterns)
-            add(None, label or f"Match {block.header.value}", block, None, d)
+            if not label:
+                label = "Host without a name" if block.kind == "host" else f"Match {block.header.value}"
+            add(None, label, block, None, d)
     return rows
 
 
@@ -1484,7 +1486,7 @@ class App:
             # the terminal answering something a server asked, late. The text can be the server's too
             last = 0
             while True:
-                byte = self.byte(0.2)
+                byte = self.byte(0.5)
                 if byte in (None, 7) or (last, byte) == (27, ord("\\")):
                     return ""
                 last = byte
@@ -1996,7 +1998,7 @@ class App:
     def undo(self, floor: int = 0) -> None:
         """Forms can't go below the floor, their own block might not be there yet."""
         if len(self.undos) <= floor:
-            self.message("Nothing to undo here, go back to the host list first." if self.undos else "Nothing to undo.")
+            self.message("Nothing to undo here, go back first." if self.undos else "Nothing to undo.")
             return
         before, self.problems, what, gone, came_from = self.undos.pop()
         self.revert(before)
@@ -2271,7 +2273,11 @@ class App:
         """False, with the reason on screen, if there's nothing here to unset."""
         block = self.block(self.doc, index)
         if get_values(block, field.key):
-            return self.set(index, field.key, [], alias)
+            lines = sum(l.key == field.key for l in block.options)
+            done = self.set(index, field.key, [], alias)
+            if done and lines > 1 and not self.note:  # the form may only have shown one of them
+                self.message(f"{field.label} unset, all {lines} lines. U brings it back.", good=True)
+            return done
         others, where = inherited(self.doc, block, field.key, alias)
         if others:
             then = "a value here would only add to it" if adds_up(field.key) else \
@@ -2362,7 +2368,7 @@ class App:
                             f"{line.keyword} {line.value}"),
                         self.ignored(winner), [line])
 
-                title, sub = " ".join(block.patterns) or f"Match {block.header.value}", ""
+                title, sub = " ".join(block.patterns) or f"{block.header.keyword} {block.header.value}".strip(), ""
                 if block.patterns == ["*"]:
                     title = "Defaults (Host *)"
                     sub = "These apply to every host that doesn't set its own."
@@ -2541,7 +2547,7 @@ class App:
             if self.set(index, field.key, following, alias) and field.key == "identitiesonly" and following == ["yes"] \
                     and not get_values(block, "identityfile") + inherited(self.doc, block, "identityfile", alias)[0]:
                 self.message("No key chosen yet, so ssh only tries the standard ones like ~/.ssh/id_ed25519. "
-                             "Pick yours under Identity files.")
+                             "Pick yours under Private keys.")
             return
         self.warn_shadow(index, field.key, alias)
         if field.type == "enum":
@@ -2685,7 +2691,7 @@ class App:
                      good=True)
 
     def edit_list(self, index: int | None, field: Field, alias: str | None) -> None:
-        at = 0
+        at, floor = 0, len(self.undos)  # only what's done in here, or U would change rows nobody can see
         with self.layer(field.name, field.help):
             while True:
                 values = get_values(self.block(self.doc, index), field.key)
@@ -2694,7 +2700,7 @@ class App:
                 if key == ESC:
                     return
                 if key in UNDO:
-                    self.undo(self.floor)
+                    self.undo(floor)
                     now = get_values(self.block(self.doc, index), field.key)
                     if now != values:  # go to the entry that came back or changed
                         at = next((i for i, (a, b) in enumerate(zip(now, values)) if a != b), min(len(now), len(values)))
@@ -2838,7 +2844,9 @@ class App:
             footer = self.FOOTER
             if typing:
                 footer = "Enter connect  Tab keep filter  Esc clear"
-            elif self.undos or self.store.modified(self.doc):
+            elif self.filter:
+                footer = footer.replace("G defaults  / filter", "/ filter  Esc show all")
+            if not typing and (self.undos or self.store.modified(self.doc)):
                 footer = footer.replace("Q quit", "U undo  S save  Q quit")
                 short = footer.replace("C copy  ", "").replace("G defaults  ", "")
                 if len(short) <= self.scr.getmaxyx()[1] - 3 < len(footer):  # only if it saves a line

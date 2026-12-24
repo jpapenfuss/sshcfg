@@ -111,7 +111,7 @@ class FieldTests(EditCase):
 
     def test_help_stays_while_editing(self):
         t = self.edit("bastion")
-        for label in ("Address", "User", "Unknown host", "Identity files", "Local forwards"):
+        for label in ("Address", "User", "Unknown host", "Private keys", "Local forwards"):
             self.pick(t, label)
             field = next(f for f in m.FIELDS if f.label.startswith(label))
             self.assertIn(field.help, t.redraw())
@@ -134,12 +134,12 @@ class FieldTests(EditCase):
     def test_everything_is_on_one_form(self):
         t = self.edit("web1")
         screen = t.redraw()
-        for text in ("Connection", "Address 10.0.0.5", "Authentication", "Identity files (keys) id_work"):
+        for text in ("Connection", "Address 10.0.0.5", "Authentication", "Private keys id_work"):
             self.assertIn(text, screen)
 
     def test_tab_moves_by_section(self):
         t = self.edit("web1")
-        for row in ("Address", "Identity files", "Unknown host keys", "Local forwards", "Allocate a terminal",
+        for row in ("Address", "Private keys", "Unknown host keys", "Local forwards", "Allocate a terminal",
                     "Add an option"):
             t.send("\t", "> " + row)
         t.send("\x1b[Z")  # vt100 has no shift-tab, so this only has to be harmless
@@ -149,16 +149,16 @@ class FieldTests(EditCase):
         t = self.edit("web1")
         self.pick(t, "Address")
         t.wait_for("Esc cancel")
-        self.assertIn("Identity files", t.redraw())
+        self.assertIn("Private keys", t.redraw())
         t.resize(30, 100)
         t.wait_for("Esc cancel")
-        self.assertIn("Identity files", t.redraw())
+        self.assertIn("Private keys", t.redraw())
         self.type(t, "10.1.1.1")
         t.wait_for("> Address 10.1.1.1")
 
     def test_popup_sits_next_to_its_row(self):
         t = self.edit("bastion")
-        for label in ("Address", "Identity files"):  # below, then above
+        for label in ("Address", "Private keys"):  # below, then above
             self.pick(t, label)
             t.wait_for("Esc cancel")
             t.redraw()
@@ -170,7 +170,7 @@ class FieldTests(EditCase):
 
     def test_popup_does_not_wander(self):
         t = self.edit("bastion", "Host bastion\n  IdentityFile /1\n  IdentityFile /2\n")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
 
         def top():
@@ -290,7 +290,7 @@ class KeyTests(EditCase):
 
     def test_first_key_offers_identities_only(self):
         t = self.edit("bastion")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("ED25519")
         self.pick(t, "[ ] work", " ")
         t.send("\r", "Only offer the chosen")
@@ -303,7 +303,7 @@ class KeyTests(EditCase):
     @needs_trailing_comments
     def test_other_values_survive(self):
         t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/%r # mine\n")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("[*] ~/.ssh/%r")
         self.pick(t, "[ ] work", " ")
         t.send("\r")
@@ -313,7 +313,7 @@ class KeyTests(EditCase):
 
     def test_typed_path(self):
         t = self.edit("bastion")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         self.pick(t, "Enter a path")
         self.type(t, "/opt/my key")
         t.wait_for("[*] /opt/my key")

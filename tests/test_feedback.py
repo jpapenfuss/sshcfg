@@ -54,17 +54,8 @@ class ListPopupTests(EditCase):
         t.wait_for("> Address")
         self.pick(t, "Local forwards")
         t.wait_for("Esc done")
-        t.send("u", "Nothing to undo here, go back to the host list first.")
+        t.send("u", "Nothing to undo here, go back first.")
         t.wait_for("Esc done")
-
-    def test_undo_reaches_other_edits_in_the_form(self):
-        t = self.edit("a", FORWARDS + "  Port 5\n")
-        self.pick(t, "Port", "x")
-        t.wait_for("Port unset")
-        self.pick(t, "Local forwards")
-        self.pick(t, "9090", "u")
-        t.wait_for("Undid: Port on a")
-        t.wait_for("> 9090")
 
     def test_remove_on_add(self):
         t = self.open()
@@ -100,7 +91,7 @@ class UnsetTests(EditCase):
                    "Change it there, a value here would be ignored.", "User x\nHost web\n")
 
     def test_several_sources(self):
-        self.unset("Identity files", "Not set here, it comes from the top of the file and Defaults. "
+        self.unset("Private keys", "Not set here, it comes from the top of the file and Defaults. "
                    "Change it there, a value here would only add to it.",
                    "IdentityFile /1\nHost web\nHost *\n  IdentityFile /2\n")
 
@@ -138,7 +129,7 @@ class UnsetTests(EditCase):
 class FolderTests(EditCase):
     def test_a_folder_is_not_a_key(self):
         t = self.edit("a", "Host a\n  User x\n")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         self.pick(t, "Enter a path")
         t.wait_for("Path to a private key")
         t.send("\r", "That's a folder")
@@ -153,7 +144,7 @@ class KeyPickerTests(EditCase):
 
     def enter(self, names, row, after=""):
         t = self.edit("a", "Host a\n" + "".join(f"  IdentityFile ~/.ssh/{n}\n" for n in names) + after)
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
         self.pick(t, row)
         return t
@@ -161,12 +152,12 @@ class KeyPickerTests(EditCase):
     def test_several_dropped(self):
         t = self.enter(["id_a", "id_b"], "[ ] id_work")
         t.wait_for("Now using only id_work, removed 2 others. U brings them back.")
-        t.send("u", "Identity files (keys) id_a, id_b")
+        t.send("u", "Private keys id_a, id_b")
 
     def test_swapped(self):
         t = self.enter(["id_a"], "[ ] id_work")
         t.wait_for("Now using id_work instead of id_a. U switches back.")
-        t.send("u", "Identity files (keys) id_a")
+        t.send("u", "Private keys id_a")
 
     def test_not_the_only_one_with_more_from_defaults(self):
         t = self.enter(["id_a", "id_b"], "[ ] id_work", "Host *\n  IdentityFile ~/.ssh/id_c\n")
@@ -174,16 +165,16 @@ class KeyPickerTests(EditCase):
 
     def test_back_to_one_of_the_old_ones(self):
         t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/id_a\n  IdentityFile ~/.ssh/id_b\n")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
         # untick both, then settle on the first
         t.send(" j k\r", "Now using only id_a, removed id_b. U brings it back.")
 
     def test_ticked_by_hand_needs_no_message(self):
         t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/id_a\n")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
-        t.send(" j \r", "> Identity files (keys) id_b")
+        t.send(" j \r", "> Private keys id_b")
         self.assertNotIn("Now using", t.redraw())
 
 

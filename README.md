@@ -68,7 +68,7 @@ Developed and tested on macOS with OpenSSH 10.2. It's written to run on Linux to
 
 1. Press `A` and make up a short name, the alias. `web1`, say.
 2. Press `Enter` on `Address` and type or paste what you give ssh now, like `deploy@10.0.0.5` or `ssh -p 2222 deploy@10.0.0.5`. It offers to split that into address, user and port.
-3. If you log in with a key, press `Enter` on `Identity files (keys)` and pick it. Keys in `~/.ssh` are listed, for others enter the path.
+3. If you log in with a key, press `Enter` on `Private keys` and pick it. Keys in `~/.ssh` are listed, for others enter the path.
 4. `Esc` goes back to the list. `S` shows what will change and `Y` saves it. `Enter` connects, and you're back in the list when you log out.
 
 To reach a server through another one, add both, then set `Jump through` on the one you can't reach directly.
@@ -133,7 +133,7 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
 - The smallest usable terminal is 60x10. The help text needs a few more rows than that.
 
-`NO_COLOR` turns colors off. Yellow turns magenta on a light background if the terminal announces it in `COLORFGBG`, like iTerm2 does.
+`NO_COLOR` turns colors off. Yellow turns magenta on a light background if the terminal announces it in `COLORFGBG`. Many don't.
 
 ## Tests
 

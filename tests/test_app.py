@@ -57,5 +57,50 @@ class PickerTests(EditCase):
         self.assertIn("> ( ) box2", t.redraw())
 
 
+class PolishTests(EditCase):
+    def test_undo_in_a_popup_stays_in_the_popup(self):
+        t = self.edit("a", "Host a\n  Port 1\n  LocalForward 1 h:1\n")
+        self.pick(t, "Port")
+        self.type(t, "2")
+        t.wait_for("> Port 2")
+        self.pick(t, "Local forwards")
+        t.wait_for("Esc done")
+        t.send("u", "Nothing to undo here")
+        t.send("d", "Removed 1 h:1")
+        t.send("u", "Undid: Local forwards")
+        t.send("\x1b", "Tab section")
+        self.pick(t, "Port 2", "")
+
+    def test_unsetting_a_repeated_option_says_so(self):
+        t = self.edit("a", "Host a\n  Port 1\n  Port 2\n")
+        self.pick(t, "Port", "x")
+        t.wait_for("Port unset, all 2 lines. U brings it back.")
+
+    def test_host_without_a_name(self):
+        t = self.start("Host # todo\n  Port 1\n\nHost a\n")
+        t.wait_for("Host without a name")
+        self.assertNotIn("Match", t.redraw())
+
+    def test_kept_filter_says_how_to_clear_it(self):
+        t = self.start()
+        self.assertNotIn("Esc show all", t.redraw())
+        t.send("/bas\t", "Esc show all")
+        t.send("\x1b")
+        t.until(lambda: "Esc show all" not in t.screen(), "still filtered")
+
+    def test_late_replies_after_ssh(self):
+        # the rest of one can show up a moment after ssh is gone
+        t = self.start(FAKE_DO="echo hi")
+        t.send("\r")
+        t.until(lambda: b"hi" in t.out, "ssh never ran")
+        for piece in ("\x1b]l", "d", "y"):
+            t.send(piece)
+            t.pump(0.03)
+        t.wait_for("Q quit")
+        t.pump(0.3)
+        self.assertNotIn("unsaved", t.redraw())
+        self.assertNotIn("Delete", t.screen())
+
+
 if __name__ == "__main__":
     unittest.main()

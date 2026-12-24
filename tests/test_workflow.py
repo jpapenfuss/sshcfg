@@ -95,7 +95,7 @@ class PickerTests(EditCase):
 
     def keys(self, text, keys):
         t = self.edit("a", text)
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
         t.send(keys)
         t.pump(0.3)
@@ -120,7 +120,7 @@ class PickerTests(EditCase):
 
     def test_full_path_over_the_prefill(self):
         t = self.edit("a", "Host a\n")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         self.pick(t, "Enter a path")
         t.send("~/.ssh/id_a\r", "[*] ~/.ssh/id_a")
 
@@ -327,10 +327,10 @@ class LayoutTests(EditCase):
         t = self.edit("a", f"Host a\n  HostName {self.LONG}\n  IdentityFile ~/.ssh/{self.LONG}\n")
         t.redraw()
         self.assertTrue(any("Address" in l and l.endswith("~") for l in t.lines()))
-        self.pick(t, "Identity files", "j")  # off the bottom row, the scroll mark sits there
+        self.pick(t, "Private keys", "j")  # off the bottom row, the scroll mark sits there
         t.redraw()
         lines = t.lines()
-        self.assertTrue(any("Identity files" in l and l.endswith("~  not found") for l in lines))
+        self.assertTrue(any("Private keys" in l and l.endswith("~  not found") for l in lines))
 
     def test_resize_refits_the_columns(self):
         t = self.start(f"Host a\n  HostName {self.LONG}\n  User {'u' * 40}\n")

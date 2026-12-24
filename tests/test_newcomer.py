@@ -45,13 +45,13 @@ class WordingTests(EditCase):
 
     def test_find_key_lands_on_the_key_row(self):
         t = self.edit("bastion")
-        t.send("/key", "> Identity files (keys)")
+        t.send("/key", "> Private keys")
 
 
 class KeyTests(EditCase):
     def open(self):
         t = self.edit("a", "Host a\n")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("Enter a path...")
         return t
 
@@ -66,7 +66,7 @@ class KeyTests(EditCase):
 
     def test_no_message_when_one_is_set(self):
         t = self.edit("a", "Host a\n  IdentityFile ~/k\n")
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("Enter a path...")
         self.assertNotIn("No private keys", t.redraw())
 

@@ -89,8 +89,8 @@ class StatusTests(RowCase):
         text = f"Host web1\n  IdentityFile ~/.ssh/{'k' * 80}\n  HostName {'h' * 80}\n" \
                f"Host *\n  IdentityFile ~/.ssh/other\n"
         t = self.form(text, 60)
-        self.pick(t, "Identity files", "")
-        self.assertRegex(self.value(t, "Identity files"), r"^k{10,}~  not found  \+1$")
+        self.pick(t, "Private keys", "")
+        self.assertRegex(self.value(t, "Private keys"), r"^k{10,}~  not found  \+1$")
 
     def test_rejected_stays(self):
         t = self.form("Host web1\n  User u\n", 60)
@@ -110,7 +110,7 @@ class StatusTests(RowCase):
     def test_which_key_is_missing(self):
         keys = "  IdentityFile ~/.ssh/one\n  IdentityFile ~/.ssh/two\n"
         t = self.form("Host web1\n" + keys, 80)
-        self.assertEqual(self.value(t, "Identity files"), "one, two  not found: one, two")
+        self.assertEqual(self.value(t, "Private keys"), "one, two  not found: one, two")
 
     def test_help_says_what_wins_for_other_options(self):
         t = self.form("Host web*\n  Ciphers aes128-ctr\nHost web1\n  Ciphers aes256-ctr\n", 80)
@@ -206,7 +206,7 @@ class PopupTests(RowCase):
         for name in ("id_a", "id_" + "x" * 70):
             write(os.path.join(self.ssh_dir, name), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
         t = self.form(f"Host web1\n  IdentityFile ~/.ssh/{'k' * 70}\n", 60)
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
         screen = t.redraw()
         self.assertRegex(screen, r"\[\*\] ~/\.ssh/k+~ not found")
@@ -308,7 +308,7 @@ class ColorTests(RowCase):
 
     def test_missing_key_is_red_in_the_picker_too(self):
         t = self.edit("web1", "Host web1\n  IdentityFile ~/.ssh/one\n  IdentityFile ~/.ssh/two\n", **self.TERM)
-        self.pick(t, "Identity files")
+        self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
         t.send("j", "> [*] ~/.ssh/two")
         t.redraw()
