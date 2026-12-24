@@ -90,6 +90,7 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `G` | Edit the defaults (`Host *`) |
 | `/` | Filter, see below |
 | `O` | Order: as in the file, by name or recently used first |
+| `B` | Look through the backups |
 | `U`, `Ctrl-Z` | Undo |
 | `S` | Save |
 | `?` | Help |
@@ -123,6 +124,19 @@ With several words all of them have to match, and the first one decides the orde
 sshcfg remembers which hosts you connect to from its list, so `O` can put those on top and the preview can say when you last used one. It's in `~/.local/state/sshcfg/state.json`, or under `$XDG_STATE_HOME`, and only you can read it. It holds the alias, last use and number of uses per config, plus the order you picked. Nothing goes in your ssh config.
 
 `O` also has `Forget recent hosts` and `Turn history off`, which forgets them too. Deleting the file is fine as well, but turns history back on.
+
+## Backups
+
+`B` in the host list shows the version from before each save, newest first, with what changed next. The bottom shows what restoring the highlighted one would do to what you have now, unsaved edits included.
+
+- `Enter` restores all of it, after showing the whole diff.
+- `H` brings back a single host and leaves the rest alone. Deleted `web3` last week? Go to the line that says `removed web3`, press `H` and pick it. If one of its names is in use by another host by now, it takes the name back.
+- `/` finds the backups where a host changed next.
+- `D` deletes the highlighted one, or all but the newest few. It lists what goes and asks first. There's no undo for this.
+
+Restoring is an edit like any other: `U` undoes it, and the real file stays as it is until you save.
+
+Dates come from the file names. If your clock was wrong when you saved, so is the order.
 
 ## Reading the form
 
@@ -184,7 +198,7 @@ Switched-off settings like `#Port 2222`, headings like `#### PROD ####` and edit
 
 - **Edits in place.** Only the lines you change are touched. Comments, order, indentation and options it doesn't know stay as they are.
 - **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first. Only `kill -9` or a crash of the machine leaves that copy behind, as `.config.sshcfg-*`. It's safe to delete.
-- **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `ls -a ~/.ssh` shows them, and to go back you copy one over `~/.ssh/config`. They're never cleaned up, so delete old ones yourself.
+- **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `B` lists them, see [Backups](#backups). They're never cleaned up on their own.
 - **Saves are atomic.** The new file is swapped in whole. If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version.
 - **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error so you can fix the file by hand.
 - **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the first few bytes, to recognize them.

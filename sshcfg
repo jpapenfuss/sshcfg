@@ -17,6 +17,7 @@ import re
 import select
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -1454,6 +1455,224 @@ class Store:
     def close(self) -> None:
         with signals_held(), suppress(OSError):
             os.unlink(self.copy)
+
+    def backups(self) -> list[Backup]:
+        """Newest first. Only plain files named exactly like _backup() does it."""
+        folder, name = os.path.split(os.path.realpath(self.path))
+        rx = re.compile(re.escape(f".{name}.bak-") + r"([0-9]{8}-[0-9]{6})(?:-([0-9]{1,9}))?")
+        found = []
+        try:
+            names = os.listdir(folder)
+        except FileNotFoundError:
+            return []
+        for name in names:
+            m = rx.fullmatch(name)
+            if not m:
+                continue
+            path = os.path.join(folder, name)
+            try:
+                st = os.lstat(path)
+                when = backup_time(m[1], st.st_mtime)
+            except (OSError, ValueError, OverflowError):
+                continue  # just went away, or that's no date
+            if stat.S_ISREG(st.st_mode):
+                found.append((int(when), int(m[2] or 0), Backup(path, name, when, st.st_size, _identity(st))))
+        return [b for *_, b in sorted(found, key=lambda f: f[:2] + (f[2].name,), reverse=True)]
+
+    @staticmethod
+    def read_backup(backup: Backup) -> bytes:
+        # it may be something else by now, a link or a fifo even
+        fd = os.open(backup.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as f:
+            if _identity(os.fstat(fd)) != backup.id:
+                raise OSError(errno.ESTALE, SWAPPED)
+            if backup.size > HUGE:
+                raise OSError(errno.EFBIG, "too big for a config")
+            return f.read(HUGE)
+
+    @staticmethod
+    def drop_backup(backup: Backup) -> None:
+        folder, name = os.path.split(backup.path)
+        fd = os.open(folder, os.O_RDONLY)  # so both calls mean the same folder
+        try:
+            if _identity(os.stat(name, dir_fd=fd, follow_symlinks=False)) != backup.id:
+                raise OSError(errno.ESTALE, SWAPPED)
+            os.unlink(name, dir_fd=fd)
+        finally:
+            os.close(fd)
+
+
+# --- backups ---
+
+HUGE = 1 << 20  # a config with thousands of hosts is still well below this
+SWAPPED = "it changed or went away"
+
+
+class Backup(NamedTuple):
+    path: str
+    name: str
+    when: float
+    size: int
+    id: tuple  # to tell if it's still the same file
+
+
+def _identity(st: os.stat_result) -> tuple:
+    return st.st_mode, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def backup_time(stamp: str, mtime: float) -> float:
+    """The name has local time, which is ambiguous when clocks go back and off after a trip.
+
+    If the file's own time differs by a whole time zone it's the better one. Else it's from a copy or a touch.
+    """
+    named = time.mktime(time.strptime(stamp, "%Y%m%d-%H%M%S"))
+    off = mtime - named
+    return mtime if abs(off) < 27 * 3600 and (off + 5) % 900 < 10 else named
+
+
+def show_time(when: float) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
+
+
+def age(seconds: float) -> str:
+    if seconds < 60:
+        return "now" if seconds > -60 else "future"  # somebody set the clock back
+    for size, unit, upto in ((60, "min", 60), (3600, "hour", 48), (86400, "day", 14), (7 * 86400, "week", 9),
+                             (30.44 * 86400, "month", 24), (365.25 * 86400, "year", sys.maxsize)):
+        n = int(seconds / size)
+        if n < upto:
+            break
+    return f"{n} {unit}{'s' * (n != 1 and unit != 'min')}"
+
+
+def show_size(size: int) -> str:
+    return f"{size} B" if size < 1000 else f"{size / 1024:.1f} KB" if size < 1000 << 10 else f"{size / (1 << 20):.1f} MB"
+
+
+def block_label(block: Block) -> str:
+    if block.kind != "host":
+        return f"Match {block.header.value}" if block.header else "top of file"
+    return "Defaults" if block.patterns == ["*"] else " ".join(block.patterns)
+
+
+def _block_text(doc: Document, block: Block) -> list[str]:
+    return [l.raw.rstrip("\r\n") for l in doc.lines[block.first:block.end]]
+
+
+def pair_blocks(old: Document, new: Document) -> dict[int, int]:
+    """Which block of new each one of old became, by index. The same names can be in there twice."""
+    def unpaired(doc, taken, key):
+        out = {}
+        for b in doc.blocks():
+            if b.index not in taken:
+                out.setdefault(key(doc, b), []).append(b.index)
+        return out
+
+    def name(doc, b):
+        return b.kind, tuple(b.patterns) or (b.header.value if b.header else "")
+
+    pairs = {}
+    for key in (lambda doc, b: (name(doc, b), tuple(_block_text(doc, b))), name):  # identical ones first
+        theirs = unpaired(new, set(pairs.values()), key)
+        for k, mine in unpaired(old, set(pairs), key).items():
+            pairs.update(zip(mine, theirs.get(k, [])))
+    return pairs
+
+
+def what_changed(old: Document, new: Document) -> tuple[str, str]:
+    """In a few words, plus every name involved for searching."""
+    if old.to_bytes() == new.to_bytes():
+        return "nothing", ""
+    pairs, was, now = pair_blocks(old, new), old.blocks(), new.blocks()
+
+    def names(blocks):
+        return [n for b in blocks for n in ([p for p in b.patterns if is_concrete(p)] or [block_label(b)])]
+    # by name, so an alias that moved to another block isn't both gone and new
+    lost = names(b for b in was if b.index not in pairs)
+    came = names(b for b in now if b.index not in pairs.values())
+    before, after = set(names(was)), set(names(now))
+    differ = names(b for b in was if b.index in pairs and _block_text(old, b) != _block_text(new, now[pairs[b.index]]))
+    parts, found = [], []
+    for verb, group in (("removed", [n for n in lost if n not in after]), ("added", [n for n in came if n not in before]),
+                        ("changed", differ + [n for n in lost + came if n in before and n in after])):
+        group = list(dict.fromkeys(group))
+        found += group
+        if group:
+            more = f" and {len(group) - 2} more" if len(group) > 3 else ""
+            parts.append(f"{verb} {', '.join(group[:2] if more else group)}{more}")
+    if parts:
+        return "; ".join(parts), " ".join(found)
+    moved = [pairs[b.index] for b in was]
+    return "only the order" if moved != sorted(moved) else "only spacing or comments", ""
+
+
+def changes(old: Document, new: Document) -> list[str]:
+    """A diff that says which host a line is in, instead of line numbers."""
+    a, b = ([l.raw.rstrip("\r\n") for l in d.lines] for d in (old, new))
+    out, head = [], None
+    for op, i, i2, j, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes() if a != b else []:
+        if op == "equal":
+            head = next((l.raw.strip() for l in reversed(old.lines[i:i2]) if l.kind == "header"), head)
+            continue
+        # not if a host starts right here, then it's between the two
+        first = next((l.kind for l in old.lines[i:i2] + new.lines[j:j2] if l.kind in ("option", "header")), "")
+        if head and first == "option":
+            out.append(" " + head)
+        head = None
+        out += ["-" + l for l in a[i:i2]] + ["+" + l for l in b[j:j2]]
+    return out
+
+
+def lost_hosts(old: Document, doc: Document) -> list[tuple[int, str, bool]]:
+    """Hosts of old that aren't like that in doc: index, names, and whether they're gone altogether. Those go first."""
+    pairs, blocks = pair_blocks(old, doc), doc.blocks()
+    have = {p for b in blocks for p in b.patterns if is_concrete(p)}
+    out = []
+    for b in old.blocks():
+        if b.kind == "host" and b.patterns and not (
+                b.index in pairs and _block_text(old, b) == _block_text(doc, blocks[pairs[b.index]])):
+            out.append((b.index, block_label(b), b.index not in pairs and not have & set(b.patterns)))
+    return sorted(out, key=lambda h: not h[2])
+
+
+def put_back(doc: Document, old: Document, index: int) -> None:
+    """Make one block what it was in old, and leave the others alone."""
+    block = old.blocks()[index]
+    lines = [parse_line(raw + doc.eol) for raw in _block_text(old, block)]
+    pairs = pair_blocks(old, doc)
+    if index in pairs:
+        now = doc.blocks()[pairs[index]]
+        doc.lines[now.first:now.end] = lines
+        return
+    # an alias can only be in one place, so take it from whoever has it now
+    names, at = {p for p in block.patterns if is_concrete(p)}, None
+    for b in reversed(doc.blocks()):
+        if b.index in pairs.values() or not names & set(b.patterns):
+            continue
+        rest = [p for p in b.patterns if p not in names]
+        if any(not p.startswith("!") for p in rest):
+            set_patterns(doc, b, rest)
+            at = b.first
+        else:
+            delete_block(doc, b)
+            at = b.first
+    if at is None:
+        # below the one it used to follow, but above any newer one that would beat it
+        pairs, blocks = pair_blocks(old, doc), doc.blocks()
+        before = {pairs[i] for i in range(index) if i in pairs}
+        after = blocks[pairs[max(i for i in range(index) if i in pairs)] + 1:]
+        at = after[0].first if after else len(doc.lines)
+        for b in blocks[1:]:
+            if b.index not in before and (b.kind == "match" or
+                                          any(host_matches(b.patterns, p) for p in block.patterns)):
+                at = min(at, b.first)
+                break
+    if at < len(doc.lines) and doc.lines[at].kind != "blank":
+        doc.lines.insert(at, parse_line(doc.eol))
+    if at and doc.lines[at - 1].kind != "blank":
+        _insert(doc, at, "")
+        at += 1
+    doc.lines[at:at] = lines
 
 
 # --- finding hosts ---
@@ -2921,6 +3140,227 @@ class App:
                 lambda: delete_block(self.doc, self.doc.blocks()[index]), None, f"deleting {row.label}", row):
             self.message(gone, good=True)
 
+    # backups
+
+    def show_backups(self) -> None:
+        """Look through the old versions, bring back one or a single host from it, or delete some."""
+        at, current, find = 0, "", ""
+        texts, diffs = {}, {}  # by file, so a second look is free
+        with self.layer():
+            while True:
+                # read again every time, another sshcfg can add one
+                try:
+                    backups = self.store.backups()
+                except OSError as e:
+                    self.message(f"Can't list the backups: {e.strerror}", bad=True)
+                    return
+                if not backups:
+                    if not self.note:
+                        self.message("No backups yet. Every save makes one.")
+                    return
+                try:
+                    live = self.store.live()
+                except OSError:
+                    live = None
+
+                def change(i):
+                    """What came after backup i, and the names in it."""
+                    key = backups[i].id, backups[i - 1].id if i else live
+                    if key not in texts:
+                        try:
+                            new = self.store.read_backup(backups[i - 1]) if i else live
+                            old = self.store.read_backup(backups[i])
+                            texts[key] = "?" if new is None else "nothing" if new == old else \
+                                what_changed(Document.from_bytes(old), Document.from_bytes(new))
+                        except OSError:
+                            texts[key] = "?"
+                        if isinstance(texts[key], str):
+                            texts[key] = texts[key], ""
+                    return texts[key]
+
+                shown = [i for i in range(len(backups)) if
+                         not find or all(w in change(i)[1].lower() for w in find.lower().split())]
+                at = next((n for n, i in enumerate(shown) if backups[i].name == current), at)
+                wide = self.scr.getmaxyx()[1] >= 72
+                now = time.time()
+                labels = [show_time(b.when) + "  " + pad(age(now - b.when), 9) + "  " +
+                          (pad(show_size(b.size), 8) + "  " if wide else "") for b in backups]
+                items = [Item([(labels[i], 0)]) for i in shown]
+
+                def paint(item):
+                    h, w = self.scr.getmaxyx()
+                    n = next((n for n, x in enumerate(items) if x is item), 0)
+                    # comparing hundreds takes a while, so only the ones near the screen
+                    for x, i in list(zip(items, shown))[max(0, n - h):n + h]:
+                        x.text[1:] = [(change(i)[0], 0)]
+                    room = max(1, min((h - 4) // 2, h - 9))
+                    y, height = self.frame(
+                        f"{tilde(self.store.target)} > backups", footer,
+                        "" if find else "Each one is the config as it was right before a save.",
+                        "If you restore it" if item else "", preview(backups[shown[n]], room) if item else "", room)
+                    if find:
+                        self.put(1, cut(find, w - 12), 0, self.put(1, "Filter: ", self.accent, 1))
+                    self.put(y, pad("From", 18) + pad("Age", 11) + (pad("Size", 10) if wide else "") +
+                             "What changed next" if item else "Nothing matches.", self.dim if item else 0, 3)
+                    return y + 1, 1, height - 1, w - 2
+
+                def preview(b, room):
+                    if b.id not in diffs:
+                        try:
+                            old = Document.from_bytes(self.store.read_backup(b))
+                            diffs[b.id] = self.color_changes(old) or [
+                                "Same as what you have now." if old.to_bytes() == self.doc.to_bytes()
+                                else "Only line endings change."]
+                        except OSError as e:
+                            diffs[b.id] = [[(f"Can't read it: {e.strerror}", self.bad)]]
+                    lines = diffs[b.id]
+                    if len(lines) > room:
+                        count = len(lines) - room + 1
+                        lines = lines[:room - 1] + [[(f"... {count} {'more ' if room > 1 else ''}lines, "
+                                                      "press Enter to see them", self.dim)]]
+                    return lines
+
+                footer = "Enter restore  H one host  D delete  / find  Esc " + ("show all" if find else "back")
+                at, key = self.menu(items, paint, at)
+                b = backups[shown[at]] if shown else None
+                current = b.name if b else current
+                if key == ESC:
+                    if not find:
+                        return
+                    find = ""
+                elif key == "/":
+                    word = self.prompt("Find changes to which host?", find, "Find",
+                                       "Shows the backups where a host with this in its name changed next. "
+                                       "To get back a deleted one, restore it from there.")
+                    find = find if word is None else word
+                elif b and key in ("d", "D"):
+                    self.drop_backups(backups, shown[at])
+                elif b and (key in ENTER or key in ("h", "H")):
+                    try:
+                        old = Document.from_bytes(self.store.read_backup(b))
+                    except OSError as e:
+                        why = SWAPPED if isinstance(e, FileNotFoundError) or e.errno == errno.ELOOP else e.strerror
+                        self.message(f"Can't read it: {why}", bad=True)
+                        continue
+                    when = show_time(b.when)
+                    if self.restore_host(old, when, change(shown[at])[1].split()) if key in ("h", "H") else self.restore(
+                            old, f"Go back to {when}?", f"restoring {when}", f"Restored {when}."):
+                        return
+
+    def color_changes(self, new: Document) -> list[Text]:
+        colors = {"+": self.good, "-": self.bad}
+        return [[(line, colors.get(line[0], self.dim))] for line in changes(self.doc, new)]
+
+    def restore(self, new: Document, title: str, what: str, done: str, alias: str | None = None,
+                label: str = "") -> bool:
+        """Show what going to new changes, then make it one edit. Saving is still up to them."""
+        if new.to_bytes() == self.doc.to_bytes():
+            self.message("That's what you have now, nothing to restore.")
+            return False
+        lines, problems = [], []
+        try:
+            path = self.store._temp(new.to_bytes(), os.path.dirname(self.store.copy))
+            try:
+                known = {p.text for p in self.problems}
+                problems = [p for p in check_config(path, new, self.agreed, (alias,)) if p.text not in known]
+            finally:
+                os.unlink(path)
+        except NotChecked as e:
+            if self.agreed is not False:
+                lines = [f"{NOT_CHECKED}: {e}", ""]
+        except OSError:
+            pass  # apply() checks it again
+        if problems:
+            lines = [[("ssh rejects this. You'd have to fix it before you can save:", self.bad)]]
+            lines += [f"line {p.line}: {p.text}" if p.line else p.text for p in problems] + [""]
+            # an error can need the right host to show up, so have apply() ask for that one
+            alias = next((p.alias for p in problems if p.alias), alias)
+        lines += self.color_changes(new) or ["Only line endings change."]
+        if self.confirm(title, lines, {"y": "restore", "n": "cancel"}) == "n":
+            return False
+        row = self.focus
+        label = label or (row.label if row else "")
+
+        def change():
+            self.doc.lines[:] = new.lines
+        if not self.apply(change, alias, what, row):
+            return False
+        if not (row and row.source and self.focus):
+            self.focus = next((r for r in self.rows if r.label == label and not r.source), None)
+        then = "Fix what ssh rejects, then S saves it." if self.problems else "S saves it."
+        self.message(f"{done} {then} U undoes it.", good=not self.problems)
+        return True
+
+    def restore_host(self, old: Document, when: str, likely: list[str]) -> bool:
+        lost = lost_hosts(old, self.doc)
+        # the ones that changed right after it are probably why they picked this backup
+        lost.sort(key=lambda h: (not h[2], not set(h[1].split()) & set(likely)))
+        if not lost:
+            self.message("Every host in it is the same as now.")
+            return False
+        width = min(30, max(cells(clean(name)) for _, name, _ in lost))
+        pick = self.choose("Bring back which host?", [
+            f"{pad(name, width)}  {'not there now' if gone else 'different now'}" for _, name, gone in lost],
+            caption=f"From {when}", help="Only this host goes back to how it was, everything else stays.")
+        if pick is None:
+            return False
+        index, name, _ = lost[pick]
+        new = Document(list(self.doc.lines))
+        put_back(new, old, index)
+        block = old.blocks()[index]
+        alias = next((p for p in block.patterns if is_concrete(p)), None)
+        label = alias or ("Defaults (Host *)" if block.patterns == ["*"] else name)
+        if not self.restore(new, f"Bring back {name}?", f"bringing back {name}", f"{name} is back.", alias, label):
+            return False
+        note, good = self.note, self.note_good
+        self.message("")
+        self.check_jump((get_values(block, "proxyjump") or ["none"])[0])
+        self.message(f"{note} {self.note}".strip(), good=good and not self.note)
+        return True
+
+    def drop_backups(self, backups: list[Backup], at: int) -> None:
+        gone = backups[at:at + 1]
+        if len(backups) > 1:
+            pick = self.choose("Delete which?", [f"This one, from {show_time(gone[0].when)}",
+                                                 "All but the newest..."],
+                               caption="Delete", help="You see the list before anything goes.")
+            if pick is None:
+                return
+            keep = str(min(10, len(backups) - 1))
+            while pick:
+                keep = self.prompt("Keep how many of the newest?", keep, "Delete",
+                                   f"There are {len(backups)}. You see which ones go before they do.")
+                if not keep:
+                    return
+                if not re.fullmatch("0*[1-9][0-9]{0,8}", keep):
+                    self.message("Type a number, 1 or more.")
+                    continue
+                gone = backups[int(keep):]
+                if gone:
+                    break
+                self.message(f"There are only {len(backups)} backups, so none are older than that.")
+        now = time.time()
+        lines = ["There's no undo for this.", ""] + [
+            f"{show_time(b.when)}  {pad(age(now - b.when), 9)}  {show_size(b.size)}" for b in gone]
+        title = "Delete this backup?" if len(gone) == 1 else f"Delete {len(gone)} backups?"
+        if self.confirm(title, lines, {"y": "delete", "n": "cancel"}) == "n":
+            return
+        failed = []
+        for b in gone:
+            try:
+                self.store.drop_backup(b)
+            except OSError as e:
+                failed.append(f"{b.name}: {e.strerror}")
+        try:
+            left = len(self.store.backups()) or "none"
+        except OSError:
+            left = "?"
+        count = len(gone) - len(failed)
+        text = f"Deleted {count} backup{'s' * (count != 1)}, {left} left."
+        if failed:
+            text += f" Couldn't delete {failed[0]}" + (f", and {len(failed) - 1} more" if failed[1:] else "")
+        self.message(text, good=not failed)
+
     # forms. index None is the Host * block, which may not exist yet
 
     def block(self, doc: Document, index: int | None) -> Block:
@@ -3762,6 +4202,8 @@ class App:
             self.delete(row)
         elif key == "o":
             self.pick_order()
+        elif key == "b":
+            self.show_backups()
         return False
 
     def connect(self, row: Row) -> None:

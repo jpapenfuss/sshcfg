@@ -234,6 +234,18 @@ If the config is a symlink, resolve it at save time and replace the target, so d
 
 Remove the temp copy on exit, including on exceptions. Quitting with unsaved edits asks: save, discard or cancel.
 
+### Backups
+
+`B` on the host list. **[call]** on everything but the first two points:
+
+- Never prune on its own. Deleting is by hand, one or all but the newest N, after a list of what goes
+- Restoring loads the content into the working copy through the same path as any edit, so it's one undo step, ssh judges it and only a save touches the live file. If ssh rejects the backup, say so before restoring
+- Each line says what changed between that backup and the next newer one, the newest against the live file. So `removed web3` is on the backup that still has it. The diff at the bottom is against the working copy instead, since that's what a restore replaces
+- A single host is the whole block with its comments. If the same block is still there it's replaced in place. Otherwise it goes below the block it used to follow, but above any newer block that would beat it. Names other blocks have taken since move back, their other names and settings stay
+- Only regular files named exactly like a backup of this config count, beside the symlink's target. Before reading or deleting one, check it's still the same file. Links are never followed
+- Order by the time in the name, which is local. If the file's own time is off by whole time zones, use that instead: it's right when clocks go back or after a trip
+- The list is read again after every key that isn't a move, another sshcfg may have saved. Backups over 1 MB aren't opened, but can be deleted
+
 ### Limits of `ssh -G`
 
 Tested on OpenSSH 10.2p1:
