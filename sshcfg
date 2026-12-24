@@ -90,7 +90,8 @@ def split_args(value: str) -> list[str]:
 
 
 def quote_arg(arg: str) -> str:
-    if arg and split_args(arg) == [arg]:
+    # a leading = would vanish into the separator
+    if arg and arg[0] != "=" and split_args(arg) == [arg]:
         return arg
     # leave backslashes alone unless they'd be eaten, old ssh has no escapes
     body = re.sub(r"\\(?=[\\'\"]|$)", r"\\\\", arg).replace('"', '\\"')
@@ -316,6 +317,13 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
             del doc.lines[doc.lineno(line) - 1]
 
 
+def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> None:
+    """Rewrite the nth line of a repeating option where it stands. Order can decide which one wins."""
+    line = [l for l in block.options if l.key == key.lower()][n]
+    text = quote_arg(value) if _rules(key.lower())[0] == "single" else value
+    doc.lines[doc.lineno(line) - 1] = line.with_value(text)
+
+
 # --- host blocks ---
 
 def is_concrete(pattern: str) -> bool:
@@ -354,13 +362,19 @@ def insert_index(doc: Document, alias: str) -> int:
     return len(doc.lines)
 
 
-def find_shadow(doc: Document, block: Block, key: str, alias: str) -> Line | None:
-    """Earlier line that beats this block's value for key, if any."""
+def find_shadow(doc: Document, block: Block, key: str, alias: str | None) -> Line | None:
+    """Earlier line that beats this block's value for key, if any.
+
+    Without an alias, only counts lines that hit every host.
+    """
     key = key.lower()
     if _rules(key)[1] == "lines":
         return None  # these add up
-    for other in doc.blocks()[:block.index]:
-        if other.kind == "preamble" or host_matches(other.patterns, alias):
+    for other in doc.blocks():
+        if other.index == block.index:
+            break
+        everyone = "*" in other.patterns and not any(p.startswith("!") for p in other.patterns)
+        if other.kind == "preamble" or (host_matches(other.patterns, alias) if alias else everyone):
             for line in other.options:
                 if line.key == key:
                     return line
@@ -379,7 +393,7 @@ def add_host(doc: Document, alias: str) -> Block:
     error = alias_error(alias) or _taken(doc, alias)
     if error:
         raise ValueError(error)
-    _insert_header(doc, insert_index(doc, alias), f"Host {alias}")
+    _insert_header(doc, insert_index(doc, alias), f"Host {quote_arg(alias)}")
     return next(b for b in doc.blocks() if alias in b.patterns)
 
 
@@ -916,7 +930,7 @@ class App:
             self.scr.refresh()
             key = self.key()
             full = key in (curses.KEY_RESIZE, CTRL_L)
-            if full:
+            if full or not body:  # don't act on what they can't see
                 continue
             self.note = ""
             moves = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page,
@@ -947,7 +961,7 @@ class App:
                 self.scr.refresh()
                 key = self.key()
                 full = key in (curses.KEY_RESIZE, CTRL_L)
-                if full:
+                if full or not body:
                     continue
                 if key in ENTER:
                     return text.strip()
@@ -1002,6 +1016,8 @@ class App:
             self.scr.refresh()
             key = self.key()
             full = key in (curses.KEY_RESIZE, CTRL_L)
+            if not body:
+                continue
             if key == ESC:
                 key = keys[-1]
             if isinstance(key, str) and key.lower() in keys:
@@ -1019,9 +1035,9 @@ class App:
             change()
             self.store.write(self.doc)
         except (ValueError, OSError) as e:
-            self.doc.lines[:] = before
-            self.message(str(e))
-            return False
+            return self.revert(before, str(e))
+        except Exception as e:  # a bug here shouldn't cost them the session
+            return self.revert(before, f"That didn't work, nothing changed: {e!r}")
         problems = []
         if self.checked:
             try:
@@ -1033,12 +1049,19 @@ class App:
             lines = [f"line {p.line}: {p.text}" if p.line else p.text for p in problems]
             lines += ["", "k  keep it and fix it later, it can't be saved like this", "r  revert the change"]
             if self.confirm("ssh doesn't accept this", lines, "kr") == "r":
-                self.doc.lines[:] = before
-                self.store.write(self.doc)
-                return False
+                return self.revert(before)
         self.problems = problems
         self.refresh_rows()
         return True
+
+    def revert(self, before: list[Line], why: str = "") -> bool:
+        self.doc.lines[:] = before
+        self.message(why)
+        try:
+            self.store.write(self.doc)
+        except OSError:
+            pass  # only the copy, and save() writes it again
+        return False
 
     def save(self) -> bool:
         if not self.store.modified(self.doc):
@@ -1081,12 +1104,21 @@ class App:
         finally:
             self.quitting = False
 
+    def included(self, name: str) -> bool:
+        for row in self.rows:
+            if row.source and row.alias == name:
+                self.message(f"{name} is already in {tilde(row.source)}")
+                return True
+        return False
+
     def add(self) -> None:
         name = ""
         while True:
             name = self.prompt("New host", "Name to type after ssh", name)
             if not name:
                 return
+            if self.included(name):
+                continue
             if self.apply(lambda: add_host(self.doc, name), name):
                 index = next(b.index for b in self.doc.blocks() if name in b.patterns)
                 self.edit_block(self.doc, index, name)
@@ -1119,25 +1151,28 @@ class App:
         found = [b for b in doc.blocks() if b.patterns == ["*"]]
         return found[-1] if found else Block(-1, "host", parse_line("Host *"), 0, None, 0, [])
 
-    def set(self, index: int | None, key: str, values: list[str], alias: str | None) -> bool:
+    def set(self, index: int | None, key: str, values: list[str], alias: str | None, nth: int | None = None) -> bool:
+        """Set all values, or with nth just rewrite that line."""
         def change():
             for v in values:
                 error = check_value(key, v)
                 if error:
                     raise ValueError(f"{key} {error}")
             block = defaults_block(self.doc) if index is None else self.doc.blocks()[index]
-            set_values(self.doc, block, key, values)
+            if nth is None:
+                set_values(self.doc, block, key, values)
+            else:
+                replace_value(self.doc, block, key, nth, values[0])
         ok = self.apply(change, alias)
         if ok and values:
             self.warn_shadow(index, key, alias)
         return ok
 
     def warn_shadow(self, index: int | None, key: str, alias: str | None) -> None:
-        if index is None or alias is None:
-            return
-        line = find_shadow(self.doc, self.doc.blocks()[index], key, alias)
+        line = find_shadow(self.doc, self.block(self.doc, index), key, alias)
         if line:
-            self.message(f"line {self.doc.lineno(line)} already sets {line.keyword} {line.value} for {alias}, "
+            who = alias or "every host"
+            self.message(f"line {self.doc.lineno(line)} already sets {line.keyword} {line.value} for {who}, "
                          "and ssh uses the first one it finds.")
 
     def shown(self, block: Block, group: str) -> list[Field]:
@@ -1200,6 +1235,8 @@ class App:
                 return
             names = split_args(text)
             alias = next((n for n in names if is_concrete(n)), None)
+            if any(self.included(n) for n in names if n not in self.block(self.doc, index).patterns):
+                continue
             if self.apply(lambda: set_patterns(self.doc, self.doc.blocks()[index], names), alias):
                 return
 
@@ -1364,9 +1401,16 @@ class App:
                 self.set(index, field.key, values[:at] + values[at + 1:], alias)
             elif key in ENTER:
                 text = values[at] if at < len(values) else ""
+                own_line = field.repeat == "lines" and at < len(values)
                 while True:
                     text = self.prompt(field.label, field.name, text, field.help)
-                    if not text or self.set(index, field.key, values[:at] + [text] + values[at + 1:], alias):
+                    if not text:
+                        break
+                    if own_line:
+                        done = self.set(index, field.key, [text], alias, at)
+                    else:
+                        done = self.set(index, field.key, values[:at] + [text] + values[at + 1:], alias)
+                    if done:
                         break
 
     # options we have no widget for
@@ -1381,11 +1425,11 @@ class App:
         self.set(index, name, values[:n] + values[n + 1:] if _rules(line.key)[1] == "lines" else [], alias)
 
     def edit_line(self, index: int | None, line: Line, alias: str | None) -> None:
-        name, values, n = self._same(index, line)
+        name, _, n = self._same(index, line)
         text = line.value
         while True:
             text = self.prompt("Other option", name, text, "Written to the config as is.")
-            if not text or self.set(index, name, values[:n] + [text] + values[n + 1:], alias):
+            if not text or self.set(index, name, [text], alias, n):
                 return
 
     def edit_other(self, doc: Document, index: int | None, alias: str | None, readonly: bool) -> None:
@@ -1556,7 +1600,10 @@ def main(argv=None) -> int:
     parser.add_argument("-F", metavar="file", dest="config", help="use this config instead of ~/.ssh/config")
     config = parser.parse_args(argv).config
     path = config or os.path.join(ssh_home(), ".ssh", "config")
-    locale.setlocale(locale.LC_ALL, "")
+    try:
+        locale.setlocale(locale.LC_ALL, "")
+    except locale.Error:
+        pass  # ssh sessions often carry a LANG this machine doesn't have
 
     if not shutil.which("ssh"):
         return fail("ssh not found")

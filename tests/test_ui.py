@@ -148,6 +148,19 @@ class ListTests(UiCase):
         t.resize(24, 80)
         t.wait_for("bastion")
 
+    def test_too_small_ignores_keys(self):
+        t = self.start()
+        t.resize(5, 40)
+        t.wait_for("Terminal too small")
+        t.send("dy")
+        t.pump(0.3)
+        t.resize(24, 80)
+        t.wait_for("web1")
+        self.assertNotIn("modified", t.redraw())
+
+    def test_unknown_locale(self):
+        self.start(LC_ALL="xx_YY.UTF-8").wait_for("bastion")
+
     def test_no_config_yet(self):
         t = self.start(None, "No hosts yet")
         t.send("q")

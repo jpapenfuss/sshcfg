@@ -62,8 +62,8 @@ class Tui:
         self.out = b""
         self.status = None
         self.log = os.path.join(home, "ssh.log")
-        env = dict(os.environ, HOME=home, TERM="vt100", LC_ALL="en_US.UTF-8", FAKE_LOG=self.log,
-                   PATH=path_dir + ":/usr/bin:/bin:/usr/sbin:/sbin", **env)
+        env = dict(os.environ, HOME=home, TERM="vt100", FAKE_LOG=self.log,
+                   PATH=path_dir + ":/usr/bin:/bin:/usr/sbin:/sbin", **{"LC_ALL": "en_US.UTF-8", **env})
         for name in ("LINES", "COLUMNS", "ESCDELAY"):
             env.pop(name, None)
         self.pid, self.fd = pty.fork()

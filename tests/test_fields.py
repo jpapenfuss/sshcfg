@@ -65,6 +65,13 @@ class EditTests(unittest.TestCase):
     def test_odd_prefix_is_not_copied_as_indent(self):
         self.edit("Host a\n  =User x\n", "port", ["1"], "Host a\n  =User x\n  Port 1\n")
 
+    def test_replace_value_in_place(self):
+        d = doc("Host a\n  localforward=1 h:1 # web\n  LocalForward 2 h:2\n  LogLevel DEBUG # live\n  LogLevel QUIET\n")
+        m.replace_value(d, d.blocks()[1], "localforward", 0, "9 h:1")
+        m.replace_value(d, d.blocks()[1], "LogLevel", 0, "INFO")
+        self.assertEqual(d.to_bytes(), b"Host a\n  localforward=9 h:1 # web\n  LocalForward 2 h:2\n"
+                                       b"  LogLevel INFO # live\n  LogLevel QUIET\n")
+
     def test_same_value_changes_nothing(self):
         text = 'Host a\n  User "x"\n  IdentitiesOnly TRUE\n'
         self.edit(text, "user", ["x"], text)

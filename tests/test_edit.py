@@ -129,6 +129,15 @@ class FieldTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("b.example.com\n", "b.example.com\n  LocalForward 9090 localhost:90\n"))
 
+    def test_editing_a_list_entry_keeps_its_line(self):
+        t = self.edit("a", "Host a\n  localforward=1 h:1 # web\n  LocalForward 2 h:2\n")
+        self.field(t, "Forwarding", "Local forwards")
+        self.pick(t, "1 h:1")
+        self.type(t, "9 h:1")
+        t.wait_for("9 h:1")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a\n  localforward=9 h:1 # web\n  LocalForward 2 h:2\n")
+
     def test_users(self):
         t = self.edit("bastion")
         self.field(t, "Connection", "User")
@@ -219,6 +228,13 @@ class BlockTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("Match user", "Host new\n\nMatch user"))
 
+    def test_add_a_name_from_an_included_file(self):
+        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
+        t = self.start(f"Include {inc}\nHost a\n")
+        t.send("a", "New host")
+        self.type(t, "db1")
+        t.wait_for("already in ~/work")
+
     def test_first_host_ever(self):
         t = self.start(None, "No hosts yet")
         t.send("a", "New host")
@@ -287,6 +303,12 @@ class BlockTests(EditCase):
         self.save(t)
         self.assertNotIn("User", self.text())
 
+    def test_overridden_global_warns(self):
+        t = self.start("Compression yes\n\nHost a\n")
+        t.send("g", "Top of file")
+        self.field(t, "Connection", "[-] Compress", " ")
+        t.wait_for("line 1 already sets Compression")
+
     def test_looking_at_globals_changes_nothing(self):
         t = self.start("Host a\n")
         t.send("g", "Connection")
@@ -311,6 +333,15 @@ class OtherTests(EditCase):
         t.wait_for("/3")
         self.save(t)
         self.assertEqual(self.text(), "Host a\n  CertificateFile /1\n  CertificateFile /3\n")
+
+    def test_editing_first_duplicate_stays_live(self):
+        t = self.edit("a", "Host a\n  LogLevel DEBUG # live\n  LogLevel QUIET\n")
+        self.pick(t, "Other")
+        self.pick(t, "LogLevel DEBUG")
+        self.type(t, "INFO")
+        t.wait_for("INFO")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a\n  LogLevel INFO # live\n  LogLevel QUIET\n")
 
     def test_headers_are_refused(self):
         t = self.edit("bastion")

@@ -77,6 +77,21 @@ class BlockTests(unittest.TestCase):
         for bad in ([], ["a;b"]):
             with self.assertRaises(ValueError): m.set_patterns(d, d.blocks()[1], bad)
 
+    def test_names_that_look_like_syntax(self):
+        for name in ("#foo", "=foo"):
+            d = doc("Host a\n")
+            self.assertEqual(m.add_host(d, name).patterns, [name])
+            m.set_patterns(d, d.blocks()[1], ["b", name + "1"])
+            m.set_patterns(d, d.blocks()[2], [name + "2", "c"])
+            self.assertEqual([b.patterns for b in d.blocks()[1:]], [["b", name + "1"], [name + "2", "c"]])
+
+    def test_shadow_without_an_alias(self):
+        d = doc("Port 1\nHost a\n  User x\nHost *\n  Compression yes\nHost *\n  Port 2\n")
+        last = d.blocks()[-1]
+        self.assertEqual(m.find_shadow(d, last, "port", None).value, "1")
+        self.assertEqual(m.find_shadow(d, last, "compression", None).value, "yes")
+        self.assertIsNone(m.find_shadow(d, last, "user", None))  # only hits one host
+
     def test_set_patterns_refuses_a_taken_name(self):
         d = doc("Host a\nHost b b2\nHost b\n")
         with self.assertRaisesRegex(ValueError, "line 1"):

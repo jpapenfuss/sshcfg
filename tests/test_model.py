@@ -47,9 +47,14 @@ class LineTests(unittest.TestCase):
 class ArgTests(unittest.TestCase):
     def test_args(self):
         self.assertEqual(m.split_args('"a b" c\\ d \'e f\''), ["a b", "c d", "e f"])
-        for s in ("plain", "a b", 'q"q', "back\\slash", "has#hash", ""):
+        for s in ("plain", "a b", 'q"q', "back\\slash", "has#hash", "#x", "=x", ""):
             self.assertEqual(m.split_args(m.quote_arg(s)), [s])
         self.assertEqual(m.quote_arg("~/.ssh/id"), "~/.ssh/id")
+
+
+    def test_leading_equals_survives_a_line(self):
+        l = m.parse_line("User x\n").with_value(m.quote_arg("=y"))
+        self.assertEqual(m.split_args(l.value), ["=y"])
 
 
 class DocumentTests(unittest.TestCase):
