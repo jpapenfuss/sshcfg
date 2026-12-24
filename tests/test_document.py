@@ -100,7 +100,6 @@ class AddOptionTests(EditCase):
         self.pick(t, "Add an option")
         self.type(t, name)
         t.wait_for(expect)
-        t.pump(0.1)
         self.type(t, value)
         t.wait_for(value)
 

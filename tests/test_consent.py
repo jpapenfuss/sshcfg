@@ -1,4 +1,6 @@
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -120,11 +122,43 @@ class SessionTests(EditCase):
         t.send("c", "Q quit")
         self.assertIn("sneaky", self.text())
 
+    def test_include_it_cannot_follow_asks_too(self):
+        t = self.start(f"Include {self.home}/conf.d/[a]\nHost bastion\n", "[y/N]")
+        t.send("n\r", OFF)
+
     def test_no_copy_left_when_quitting_at_the_question(self):
         t = self.start(self.trap, "[y/N]")
         t.send("\x03")
         self.assertEqual(t.wait_exit(), 1)
         self.assertEqual(self.temps(), [])
+
+
+class QuestionTests(unittest.TestCase):
+    def answer(self, before, after):
+        """What ask_match_exec() makes of keys typed before and after it asks."""
+        ours, theirs = os.openpty()
+        self.addCleanup(os.close, ours)
+        os.write(ours, before)
+        code = "from helpers import load; print(f'={load().ask_match_exec()}=')"
+        run = subprocess.Popen([sys.executable, "-B", "-c", code], cwd=os.path.dirname(os.path.abspath(__file__)),
+                               stdin=theirs, stdout=theirs, stderr=theirs)
+        os.close(theirs)
+        out = b""
+        while b"[y/N]" not in out:
+            out += os.read(ours, 1000)
+        os.write(ours, after)
+        while not out.rstrip().endswith(b"="):
+            out += os.read(ours, 1000)
+        run.wait()
+        return out.rstrip().endswith(b"=True=")
+
+    def test_only_a_yes_is_a_yes(self):
+        for keys, want in ((b"y\n", True), (b"YES\n", True), (b"\n", False), (b"n\n", False), (b"yolo\n", False)):
+            with self.subTest(keys):
+                self.assertIs(self.answer(b"", keys), want)
+
+    def test_typed_ahead_does_not_count(self):
+        self.assertFalse(self.answer(b"y\n", b"\n"))
 
 
 class GateTests(unittest.TestCase):

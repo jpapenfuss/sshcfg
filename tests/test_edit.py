@@ -28,7 +28,6 @@ class EditCase(UiCase):
             if "Q quit" in t.redraw():
                 break
             t.send("\x1b")
-            t.pump(0.1)
         t.send("s", "Save these changes?")
         t.send("y", "Saved")
 
@@ -121,12 +120,11 @@ class FieldTests(EditCase):
     def test_help_on_unknown_options(self):
         t = self.edit("a", "Host a\n  CertificateFile /1\n")
         self.pick(t, "CertificateFile", "")
-        t.wait_for("man ssh_config")
+        t.wait_for("sshcfg has no description")
 
     def test_help_gives_way_on_a_short_screen(self):
         t = self.edit("bastion")
         t.resize(10, 80)
-        t.pump(0.3)
         self.pick(t, "Keepalive misses")
         self.type(t, "7")
         t.wait_for("> Keepalive misses 7")
@@ -187,14 +185,12 @@ class FieldTests(EditCase):
 
     def test_partial_redraws_match_a_full_one(self):
         for term in ("vt100", "xterm-256color", "screen-256color"):
-            t = self.edit("web1", TERM=term)
+            full, partial = self.edit("web1", TERM=term), self.edit("web1", TERM=term)
             for key in "\x06\x02\t/too\x7f\x7f\rjjxu":
-                t.send(key)
-                t.pump(0.3)
-                t.pump(0.1)
-                before = t.lines()
-                t.redraw()
-                self.assertEqual(before, t.lines(), (term, key))
+                full.send(key)
+                full.redraw()
+                partial.send(key)
+                partial.until(lambda: partial.lines() == full.lines(), f"{term}, {key!r}: isn't\n{full.screen()}\n")
 
     def test_long_text_scrolls_in_its_box(self):
         t = self.edit("web1")
@@ -227,7 +223,6 @@ class FieldTests(EditCase):
         t = self.edit("web1")
         self.pick(t, "Remote command")
         self.type(t, "echo " + "x" * 90 + " END")
-        t.pump(0.1)
         t.send("s", "Save these changes?")
         self.assertIn("END", t.redraw())
         self.assertNotIn("+++", t.screen())
@@ -250,7 +245,6 @@ class FieldTests(EditCase):
             self.type(t, value)
             t.wait_for(value)
         self.pick(t, "8080", "d")
-        t.pump(0.2)
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("b.example.com\n", "b.example.com\n  LocalForward 9090 localhost:90\n"))
 
@@ -280,7 +274,7 @@ class FieldTests(EditCase):
         self.pick(t, "Port")
         t.wait_for("line 2")
         self.type(t, "5")
-        t.wait_for("line 2")
+        t.wait_for("Port 5 ignored, see line 2")
 
 
 class KeyTests(EditCase):
@@ -295,7 +289,6 @@ class KeyTests(EditCase):
         self.pick(t, "[ ] work", " ")
         t.send("\r", "Only offer the chosen")
         t.send("y")
-        t.pump(0.2)
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace(
             "b.example.com\n", "b.example.com\n  IdentityFile ~/.ssh/work\n  IdentitiesOnly yes\n"))
@@ -307,7 +300,6 @@ class KeyTests(EditCase):
         t.wait_for("[*] ~/.ssh/%r")
         self.pick(t, "[ ] work", " ")
         t.send("\r")
-        t.pump(0.2)
         self.save(t)
         self.assertEqual(self.text(), "Host a\n  IdentityFile ~/.ssh/%r # mine\n  IdentityFile ~/.ssh/work\n")
 
@@ -319,7 +311,6 @@ class KeyTests(EditCase):
         t.wait_for("[*] /opt/my key")
         t.send("k\r", "Only offer the chosen")
         t.send("n")
-        t.pump(0.2)
         self.save(t)
         self.assertIn('  IdentityFile "/opt/my key"\n', self.text())
         self.assertNotIn("IdentitiesOnly", self.text())
@@ -343,6 +334,20 @@ class BlockTests(EditCase):
         self.pick(t, "Alias")
         self.type(t, "web1")
         t.wait_for("already on line 1")
+
+    def test_rename_onto_an_included_host_is_refused(self):
+        inc = write(os.path.join(self.home, "work"), "Host db1\n")
+        t = self.edit("a", f"Include {inc}\nHost a\n")
+        self.pick(t, "Alias")
+        self.type(t, "db1")
+        t.wait_for("db1 is already in ~/work")
+
+    def test_new_name_gets_its_own_notes(self):
+        t = self.edit("a", "Host w*\n  Port 1\nHost a\n  Port 2\n")
+        self.assertNotIn("ignored", t.redraw())
+        self.pick(t, "Alias")
+        self.type(t, "web")
+        t.wait_for("Port 2 ignored, see line 2")
 
     def test_add(self):
         t = self.start()
@@ -380,7 +385,6 @@ class BlockTests(EditCase):
         self.assertIn("web1", t.redraw())
         t.send("d", "Delete web1?")
         t.send("y")
-        t.pump(0.2)
         self.assertNotIn("10.0.0.5", t.redraw())
         self.save(t)
         self.assertEqual(self.text(), CONFIG[CONFIG.index("Host bastion"):])
@@ -388,9 +392,12 @@ class BlockTests(EditCase):
     def test_delete_one_alias_of_two(self):
         t = self.start("Host web web1\n  User x\n")
         self.pick(t, "web1", "d")
-        t.wait_for("web1")
+        t.wait_for("Remove web1?")
+        t.send("n")
+        self.assertNotIn("unsaved", t.redraw())
+        self.assertIn("> web1", t.screen())
+        t.send("d", "Remove web1?")
         t.send("y")
-        t.pump(0.2)
         self.save(t)
         self.assertEqual(self.text(), "Host web\n  User x\n")
 
@@ -398,7 +405,6 @@ class BlockTests(EditCase):
         t = self.start("Host a\n  Include /nope/x\n")
         t.send("d", "also removes an Include")
         t.send("n")
-        t.pump(0.1)
         t.send("e", "Esc back")
         self.pick(t, "Include /nope/x")
         t.wait_for("read-only")
@@ -407,7 +413,7 @@ class BlockTests(EditCase):
         inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
         t = self.start(f"Include {inc}\nHost a\n")
         self.pick(t, "db1", "d")
-        t.wait_for("~/work")
+        t.wait_for("db1 is in ~/work")
         t.send("e", "Esc back")
         self.pick(t, "User", "x")
         t.wait_for("This one is read-only")
@@ -416,7 +422,7 @@ class BlockTests(EditCase):
     def test_match_is_read_only(self):
         t = self.start()
         self.pick(t, "Match user git", "d")
-        t.wait_for("read-only")
+        t.wait_for("Match blocks are read-only.")
 
     def test_globals(self):
         t = self.start("User top\n\nHost a\n")
@@ -427,7 +433,6 @@ class BlockTests(EditCase):
         self.assertEqual(self.text(), "User top\n\nHost a\n\nHost *\n    Port 23\n")
         t.send("g", "Top of file")
         self.pick(t, "User", "x")
-        t.pump(0.1)
         self.save(t)
         self.assertNotIn("User", self.text())
 
@@ -449,7 +454,6 @@ class OtherTests(EditCase):
         self.pick(t, "Add an option")
         self.type(t, name)
         if value is not None:
-            t.pump(0.1)
             self.type(t, value)
 
     def test_add_and_edit_unknown_option(self):
@@ -480,7 +484,6 @@ class OtherTests(EditCase):
         t.wait_for("ssh doesn't accept this")
         t.wait_for("nope")
         t.send("r")
-        t.pump(0.2)
         self.assertNotIn("LogLevel", t.redraw())
         self.add_other(t, "LogLevel", "nope")
         t.wait_for("ssh doesn't accept this")
@@ -515,8 +518,10 @@ class SaveTests(EditCase):
     def test_quit(self):
         t = self.edit("bastion")
         self.change(t)
-        t.send("q", "Unsaved changes")
-        t.send("c", "Q quit")
+        for no in ("c", "\x1b"):
+            t.send("q", "Unsaved changes")
+            t.send(no, "Q quit")
+            self.assertIn("unsaved changes", t.redraw())
         t.send("q", "Unsaved changes")
         t.send("d")
         self.assertEqual(t.wait_exit(), 0)
@@ -529,13 +534,26 @@ class SaveTests(EditCase):
         self.assertEqual(t.wait_exit(), 0)
         self.assertIn("2222", self.text())
 
+    def test_backing_out_of_a_save(self):
+        t = self.edit("bastion")
+        self.change(t)
+        for keys in ("s", "qs"):  # the second one must not quit either
+            for no in ("n", "\x1b"):
+                t.send(keys, "Save these changes?")
+                t.send(no, "Q quit")
+                self.assertIn("unsaved changes", t.redraw())
+                self.assertEqual(self.text(), CONFIG)
+        self.assertEqual(self.backups(), [])
+
     def test_ctrl_c_in_a_form_asks(self):
         t = self.edit("bastion")
         self.pick(t, "Port")
         self.type(t, "2222")
         t.wait_for("2222")
-        t.send("\x03", "Unsaved changes")
-        t.send("c", "2222")
+        for no in ("c", "\x03"):
+            t.send("\x03", "Unsaved changes")
+            t.send(no, "Esc back")
+            self.assertIn("Port 2222", t.redraw())
         t.send("\x03", "Unsaved changes")
         t.send("d")
         self.assertEqual(t.wait_exit(), 0)
@@ -543,10 +561,11 @@ class SaveTests(EditCase):
     def test_connect_with_unsaved_changes(self):
         t = self.edit("bastion")
         self.change(t)
-        t.send("\r", "Save first?")
-        t.send("c")
-        t.pump(0.2)
-        self.assertEqual(t.connects(), [])
+        for no in ("c", "\x1b", "yn"):  # the last one says no to the diff
+            t.send("\r", "Save first?")
+            t.send(no)
+            self.assertIn("unsaved changes", t.redraw())
+            self.assertEqual(t.connects(), [])
         t.send("\r", "Save first?")
         t.send("n")
         t.until(lambda: len(t.connects()) == 1, "no connect")
@@ -580,6 +599,9 @@ class SaveTests(EditCase):
         t.send("y", "Can't save")
         t.wait_for("unsaved changes")
         self.assertEqual(self.text(), CONFIG)
+        t.send("qs", "Save these changes?")
+        t.send("y", "Can't save")  # and no quitting
+        self.assertIn("unsaved changes", t.redraw())
         os.chmod(self.ssh_dir, 0o700)
         t.send("s", "Save these changes?")
         t.send("y", "Saved")

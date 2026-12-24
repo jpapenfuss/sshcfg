@@ -1,3 +1,4 @@
+"""What fits on a line: narrow terminals, wide characters, popups next to their row."""
 import os
 import re
 import unittest
@@ -44,7 +45,6 @@ CJK = "\u6f22\u5b57\u30db\u30b9\u30c8"
 class RowCase(EditCase):
     def size(self, t, cols, rows):
         t.resize(rows, cols)
-        t.pump(0.3)
         t.redraw()
 
     def form(self, text, cols, rows=24, host="web1"):

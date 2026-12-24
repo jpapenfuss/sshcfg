@@ -1,3 +1,4 @@
+"""Whole tasks in the real program: undo, copy, pickers, find, filter, pasted logins."""
 import os
 import unittest
 
@@ -69,8 +70,8 @@ class UndoTests(EditCase):
 
     def test_deleted_host_and_ctrl_z(self):
         t = self.start()
-        t.send("d", "Delete web1?")
-        t.send("y", "U brings it back")
+        t.send("D", "Delete web1?")
+        t.send("Y", "U brings it back")
         t.send("\x1a", "Undid: deleting web1")
         self.assertIn("> web1", t.redraw())
         self.save(t) if "unsaved" in t.screen() else None
@@ -98,8 +99,7 @@ class PickerTests(EditCase):
         self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
         t.send(keys)
-        t.pump(0.3)
-        if "Only offer the chosen" in t.screen():
+        if "Only offer the chosen" in t.redraw():
             t.send("n")
         self.save(t)
         return self.text()
@@ -117,6 +117,20 @@ class PickerTests(EditCase):
 
     def test_untick_all(self):
         self.assertEqual(self.keys("Host a\n  User x\n  IdentityFile ~/.ssh/id_a\n", " \r"), "Host a\n  User x\n")
+
+    def test_esc_forgets_the_ticks(self):
+        t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/id_a\n")
+        self.pick(t, "Private keys")
+        t.wait_for("Esc cancel")
+        t.send(" j \x1b", "Esc back")
+        self.assertIn("Private keys id_a", t.redraw())
+        self.assertNotIn("unsaved", t.screen())
+
+    def test_public_half_is_pointed_out(self):
+        t = self.edit("a", "Host a\n")
+        self.pick(t, "Private keys")
+        self.pick(t, "Enter a path")
+        t.send("id_a.pub\r", "That's the public half. Space unticks it, then enter ~/.ssh/id_a instead")
 
     def test_full_path_over_the_prefill(self):
         t = self.edit("a", "Host a\n")
@@ -140,6 +154,15 @@ class JumpTests(EditCase):
         self.save(t)
         self.assertIn("  ProxyJump bastion\n", self.text())
 
+    def test_opting_out_of_an_inherited_jump(self):
+        text = "Host a\n  Port 1\n\nHost b\n  ProxyJump me@elsewhere:2\n\nHost *\n  ProxyJump a\n"
+        t = self.edit("b", text)
+        self.pick(t, "Jump through")
+        t.wait_for("> (*) me@elsewhere:2")
+        self.pick(t, "( ) none, connect directly")
+        self.save(t)
+        self.assertEqual(self.text(), text.replace("me@elsewhere:2", "none"))
+
     def test_typo_is_pointed_out(self):
         t = self.edit("web1")
         self.pick(t, "Jump through")
@@ -150,16 +173,7 @@ class JumpTests(EditCase):
     def test_delete_says_who_depends_on_it(self):
         t = self.start(JUMPS)
         t.send("d", "Delete gate?")
-        t.wait_for("db jumps through it")
-
-    def test_rename_can_follow(self):
-        t = self.edit("gate", JUMPS)
-        self.pick(t, "Alias")
-        self.type(t, "bast")
-        t.wait_for("db jumps through gate")
-        t.send("y", "> Alias bast")
-        self.save(t)
-        self.assertEqual(self.text(), JUMPS.replace("Host gate", "Host bast").replace("ProxyJump gate", "ProxyJump bast"))
+        t.wait_for("db jumps through it and will stop working.")
 
     def test_preview_shows_an_inherited_jump(self):
         t = self.start("Host a\n  Port 1\nHost gate\nHost a*\n  ProxyJump gate\n")
@@ -176,6 +190,20 @@ class EditingTests(EditCase):
         block = CONFIG[:CONFIG.index("Host bastion")]
         self.assertEqual(self.text(), block + block.replace("web1", "web2") + CONFIG[len(block):])
 
+    def test_copy_refuses_what_it_cannot_copy(self):
+        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
+        text = f"Include {inc}\nHost a\n\nHost *.x\n"
+        t = self.start(text)
+        for row in ("db1", "*.x"):
+            self.pick(t, row, "c")
+            t.wait_for(f"{row}: can only copy a host from this file.")
+        self.pick(t, "a", "c")
+        t.wait_for("Copy a")
+        self.type(t, "db1")
+        t.wait_for("db1 is already in ~/work")
+        t.send("\x1b", "Q quit")
+        self.assertNotIn("unsaved", t.redraw())
+
     def test_forwards_one_after_another(self):
         t = self.edit("bastion")
         self.pick(t, "Local forwards")
@@ -191,6 +219,9 @@ class EditingTests(EditCase):
         self.pick(t, "Address")
         self.type(t, "deploy@10.0.0.5:2222")
         t.wait_for("Split this up?")
+        t.send("n", "Enter accept")
+        self.assertNotIn("unsaved", t.redraw())
+        t.send("\r", "Split this up?")
         t.send("y", "Address 10.0.0.5")
         self.save(t)
         self.assertEqual(self.text(), "Host a\n  Port 2222\n  HostName 10.0.0.5\n  User deploy\n")
@@ -222,7 +253,6 @@ class EditingTests(EditCase):
         self.pick(t, "Port", "/")
         t.wait_for("Find:")
         t.resize(30, 90)
-        t.pump(0.3)
         self.assertIn("> Port", t.redraw())
 
     def test_unknown_option_is_refused_with_a_hint(self):
@@ -259,7 +289,6 @@ class InputTests(EditCase):
         t = self.start()
         t.send("a", "New host")
         t.send("foo\x1bd")
-        t.pump(0.2)
         self.assertIn("foo", t.redraw())
         self.assertIn("New host", t.screen())
         self.assertNotIn("Delete", t.screen())
@@ -274,16 +303,60 @@ class InputTests(EditCase):
     def test_paste_outside_a_field_does_nothing(self):
         t = self.start()
         t.send("\x1b[200~dy\x1b[201~")
-        t.pump(0.2)
         self.assertNotIn("unsaved", t.redraw())
         self.assertIn("web1", t.screen())
         self.assertNotIn("Delete web1", t.screen())
+
+    def test_pasting_one_letter_is_not_a_key(self):
+        t = self.start()
+        t.send("\x1b[200~d\x1b[201~")
+        self.assertNotIn("Delete", t.redraw())
+        t.send("d", "Delete web1?")
+        t.send("\x1b[200~y\x1b[201~")
+        self.assertIn("Delete web1?", t.redraw())
+
+    def test_paste_skips_blank_lines_and_control_characters(self):
+        t = self.start()
+        t.send("a", "New host")
+        t.send("\x1b[200~\n  \npas\x07ted\n\x1b[201~", "pasted")
+        t.send("x", "pastedx")  # typing goes on after it
 
     def test_paste_mode_is_switched_off(self):
         t = self.start()
         t.send("q")
         t.wait_exit()
         self.assertGreater(t.out.rfind(b"\x1b[?2004l"), t.out.rfind(b"\x1b[?2004h"))
+
+    def test_paste_mode_is_off_during_ssh(self):
+        t = self.start(FAKE_DO="echo ready")
+        t.send("\r")
+        t.until(lambda: b"ready" in t.out and "Q quit" in t.screen(), "list not back")
+        before, _, after = t.redraw() and t.out.partition(b"ready")
+        self.assertGreater(before.rfind(b"\x1b[?2004l"), before.rfind(b"\x1b[?2004h"))
+        self.assertIn(b"\x1b[?2004h", after)
+
+    def test_keys_ssh_left_over_are_not_commands(self):
+        t = self.start(FAKE_DO="echo ready; read x")
+        t.send("\r")
+        t.until(lambda: b"ready" in t.out, "ssh never ran")
+        t.send("\nd")
+        t.wait_for("Q quit")
+        self.assertNotIn("Delete", t.redraw())
+
+    def test_moving_around_in_a_field(self):
+        t = self.edit("web1")
+        self.pick(t, "Remote command")
+        left, right = "\x1b[D", "\x1b[C"
+        t.send(f"cd\x01{left}{left}ab")  # can't go past the start
+        t.wait_for("abcd")
+        t.send(f"\x05{right}e{left}{left}X")
+        t.wait_for("abcXde")
+        t.send("\x0b\r", "Remote command abcX")
+        self.assertNotIn("de", self.lines_with(t, "Remote command"))
+
+    def lines_with(self, t, text):
+        t.redraw()
+        return next(l for l in t.lines() if text in l)
 
     def test_word_delete(self):
         t = self.edit("web1")
@@ -301,7 +374,6 @@ class FilterTests(EditCase):
         t.send("\x15bas", "Filter: bas")
         t.redraw()
         t.send("\x1b")
-        t.pump(0.2)
         self.assertIn("> bastion", t.redraw())
         self.assertIn("web1", t.screen())
 
@@ -345,10 +417,8 @@ class LayoutTests(EditCase):
     def test_diff_opens_on_the_change(self):
         t = self.edit("web1")
         t.resize(10, 60)
-        t.pump(0.3)
         self.pick(t, "Address")
         self.type(t, "h")
-        t.pump(0.3)
         t.send("s", "Save these changes?")
         self.assertIn("- HostName 10.0.0.5", t.redraw())
 
@@ -374,18 +444,6 @@ class ReviewTests(EditCase):
         t.send("y", "changed again")
         self.assertEqual(self.text(), "Host theirs\n")
 
-    def test_unsetting_nothing_changes_nothing(self):
-        t = self.start("Host a\n")
-        t.send("g", "Esc back")
-        t.send("x")
-        self.assertNotIn("unsaved", t.redraw())
-
-    def test_adding_an_option_that_has_a_row(self):
-        t = self.edit("a", "Host a\n  Compression no\n")
-        self.pick(t, "Add an option")
-        self.type(t, "compression")
-        t.wait_for("> Compress traffic [ ] no")
-
     def test_unset_takes_the_right_duplicate(self):
         t = self.edit("a", "Host a\n  Ciphers aes128-ctr\n  Ciphers aes256-ctr\n  Ciphers aes128-ctr\n")
         self.pick(t, "Ciphers aes256-ctr ignored, see line 2", "")
@@ -396,14 +454,18 @@ class ReviewTests(EditCase):
     def test_duplicates_at_the_top_of_the_file(self):
         t = self.start("User a\nUser b\n\nHost x\n")
         t.send("g", "Top of file")
-        self.pick(t, "User b", "x")
+        self.pick(t, "User b")
+        self.type(t, "c")
+        self.save(t)
+        self.assertEqual(self.text(), "User a\nUser c\n\nHost x\n")
+        t.send("g", "Top of file")
+        self.pick(t, "User c", "x")
         self.save(t)
         self.assertEqual(self.text(), "User a\n\nHost x\n")
 
     def test_unknown_escape_sequence(self):
         t = self.edit("web1")
         t.send("\x1b[1;5D")
-        t.pump(0.2)
         self.assertIn("Esc back", t.redraw())
         self.assertNotIn("Delete", t.screen())
 
@@ -414,6 +476,10 @@ class ReviewTests(EditCase):
         t.wait_for("ssh doesn't accept this")
         t.send("jk")
         self.assertIn("ssh doesn't accept this", t.redraw())
+        t.send("\x1b", "Enter accept")  # Esc reverts, and asks again
+        t.send("\x1b", "Esc back")
+        self.assertNotIn("abc", t.redraw())
+        self.assertNotIn("unsaved", t.screen())
 
     def test_keys_that_add_up_are_all_listed(self):
         t = self.edit("a", "IdentityFile /k1\nHost b\n  IdentityFile /k3\nHost a\nHost *\n  IdentityFile /k2\n")
@@ -438,14 +504,14 @@ class ReviewTests(EditCase):
         t.send("/bas\ta", "New host")
         self.type(t, "zed")
         t.wait_for("> Address")
-        t.send("\x1b", "> zed")
+        t.send("\x1b", "Q quit")
+        self.assertIn("> zed", t.redraw())
 
     def test_tiny_terminal_with_a_form_open(self):
         t = self.edit("web1")
         t.resize(1, 1)
-        t.pump(0.3)
         t.send("j")
-        t.pump(0.2)
+        t.redraw()
         t.resize(24, 80)
         t.wait_for("Connection")
 
@@ -457,7 +523,7 @@ class ReviewTests(EditCase):
         t.resize(5, 40)
         t.wait_for("too small")
         t.send("\x03jn")
-        t.pump(0.2)
+        t.redraw()
         t.resize(24, 80)
         t.wait_for("D discard them")
         t.send("c", "Esc back")

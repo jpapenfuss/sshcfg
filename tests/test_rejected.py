@@ -1,3 +1,4 @@
+"""Values ssh rejects and the user kept anyway."""
 import os
 import tempfile
 import unittest
@@ -60,6 +61,7 @@ class AcceptedTests(AppCase):
         self.set(app, "a", "hostname", "%z")
         self.assertEqual(self.set(app, "b", "port", "99999"), 1)
         self.assertCountEqual(self.marked(app), ["HostName %z", "Port 99999"])
+        self.assertEqual(len([n for n in os.listdir(self.dir) if ".sshcfg-" in n]), 1)  # checking takes a second copy
         self.assertEqual(self.set(app, "b", "port", "23"), 0)
         self.assertEqual(self.marked(app), ["HostName %z"])
 
@@ -185,6 +187,14 @@ class SaveMessageTests(AppCase):
             app.save()
         self.assertEqual(app.note, "Can't save, ssh rejects this on a: nope")
         self.assertEqual(app.focus and app.focus.label, "a")
+
+    def test_unchecked_save_mentions_it(self):
+        app = self.app(TWO)
+        app.warn = app.good = app.bad = app.dim = 0
+        self.set(app, "a", "hostname", "%z")
+        with mock.patch.object(m, "validate", side_effect=m.NotChecked("too long")):
+            self.assertTrue(app.save())
+        self.assertIn("It rejected this before", app.asked[-1][0][0][0])
 
     def test_form_leaves_the_list_alone(self):
         app = self.app("Host a\n  Ciphers foo\n")

@@ -1,3 +1,4 @@
+"""App.apply() when things go wrong halfway."""
 import unittest
 from unittest import mock
 

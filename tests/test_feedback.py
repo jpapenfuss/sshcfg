@@ -1,3 +1,4 @@
+"""What it says after an edit, and undo inside popups."""
 import os
 import unittest
 
@@ -35,7 +36,13 @@ class ListPopupTests(EditCase):
         t = self.open("Host a\n  SetEnv A=1 B=2\n", "Set variables")
         self.pick(t, "A=1", "d")
         t.wait_for("Removed A=1. U brings it back.")
+        self.assertIn("> B=2", t.redraw())
         t.send("u", "> A=1")
+        self.pick(t, "A=1")
+        self.type(t, "A=3")
+        t.wait_for("> A=3")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a\n  SetEnv A=3 B=2\n")
 
     def test_undo_of_an_added_entry(self):
         t = self.open("Host a\n")
@@ -106,6 +113,7 @@ class UnsetTests(EditCase):
         t.send("g", "Esc back")
         self.pick(t, "Port", "x")
         t.wait_for("Already unset.")
+        self.assertNotIn("unsaved", t.redraw())
 
     def test_add_an_option(self):
         self.unset("Add an option", "Nothing to unset here.", SWAP)
@@ -206,7 +214,8 @@ class OtherTests(EditCase):
         t.wait_for("Written to the config as is.")
         self.type(t, "")
         t.wait_for("Left as it was. X removes it.")
-        t.wait_for("> LogLevel INFO")
+        self.assertIn("> LogLevel INFO", t.redraw())
+        self.assertNotIn("ssh doesn't accept this", t.screen())
 
     def test_read_only_form_refuses_every_edit_key(self):
         t = self.start("Host a\nMatch user git\n  Port 1\n")

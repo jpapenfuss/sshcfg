@@ -63,6 +63,7 @@ class BlockTests(unittest.TestCase):
         d = doc("Host *\n  User x\n"); before = d.to_bytes()
         self.assertEqual(m.defaults_block(d).index, 1)
         self.assertEqual(d.to_bytes(), before)
+        self.assertEqual(m.defaults_block(doc("Host *\nHost a\nHost *\nHost b\n")).index, 3)  # the one the form shows
 
     def test_delete_lines_match_what_goes(self):
         d = doc("Host a\n  User x\n\n# loose\n\nHost b\n")

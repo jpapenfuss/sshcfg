@@ -105,6 +105,7 @@ class Term:
 
     def __init__(self, rows, cols):
         self.text = ""
+        self.wiped = None  # what was on screen just before the last clear
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.resize(rows, cols)
 
@@ -175,6 +176,9 @@ class Term:
     @staticmethod
     def mend(row):
         """Overwriting half of a wide character takes the other half with it."""
+        text = "".join(row)
+        if text.isascii() and len(text) == len(row):  # hardly any row has one, and this runs for every character
+            return
         for x, c in enumerate(row):
             if c == "" and not (x and wide(row[x - 1])) or wide(c) and row[x + 1:x + 2] != [""]:
                 row[x] = " "
@@ -219,6 +223,8 @@ class Term:
             self.top, self.bottom = n - 1, ((nums + [0])[1] or self.rows) - 1
             self.y = self.x = 0
         elif code == "J":
+            if nums[0] == 2 or self.y == self.x == 0:
+                self.wiped = [r[:] for r in self.grid]
             for y in range(0 if nums[0] == 2 else self.y, self.rows):
                 a = self.x if y == self.y and nums[0] == 0 else 0
                 self.grid[y][a:] = [" "] * (self.cols - a)
@@ -231,6 +237,7 @@ class Tui:
 
     def __init__(self, config, home, path_dir, **env):
         self.out = b""
+        self.repaints = 0  # clears there have to have been, see resize()
         self.term = Term(24, 80)
         self.status = None
         self.log = os.path.join(home, "ssh.log")
@@ -289,15 +296,19 @@ class Tui:
         return len(re.findall(rb"\x1b\[H\x1b\[2?J", self.out))
 
     def redraw(self):
-        """Ctrl-L, so every key before it has been dealt with."""
-        self.pump()
-        n = self.clears()
-        self.send("\x0c")
-        self.until(lambda: self.clears() > n, "no redraw")
-        self.pump(0.02)
+        """Ctrl-L, so every key and resize before it has been dealt with. No need to wait first."""
+        self.pump(0)
+        want = max(self.clears(), self.repaints) + 2
+        # nothing says when a repaint is complete, so ask for two: the second starts when the first is done
+        self.send("\x0c\x0c")
+        self.until(lambda: self.clears() >= want, "no redraw")
+        self.term.grid = self.term.wiped  # the rest of the second only paints the same again
         return self.screen()
 
     def resize(self, rows, cols):
+        self.pump(0)
+        if (rows, cols) != (self.term.rows, self.term.cols):  # no signal otherwise
+            self.repaints = self.clears() + 1  # it can come late
         self.term.resize(rows, cols)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 

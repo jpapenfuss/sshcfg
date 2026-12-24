@@ -1,3 +1,4 @@
+"""Other people's machines: old ssh, odd locales, cut-down curses."""
 import os
 import shutil
 import unittest
@@ -72,11 +73,6 @@ class LocaleTests(UiCase):
     def test_one_bad_category_leaves_the_charset_alone(self):
         # python turns a plain C into UTF-8 by itself unless told not to
         t = self.start(self.TEXT, LC_ALL="", LANG="", LC_CTYPE="C", LC_TIME="xx_YY.UTF-8", PYTHONCOERCECLOCALE="0")
-        self.assertIn("-----", t.redraw())
-        self.assertTrue(t.out.isascii())
-
-    def test_c_locale_stays_ascii(self):
-        t = self.start(self.TEXT, LC_ALL="C")
         self.assertIn("-----", t.redraw())
         self.assertTrue(t.out.isascii())
 

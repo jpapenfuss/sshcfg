@@ -125,8 +125,8 @@ class ListTests(UiCase):
 
     def test_patterns_and_match_do_not_connect(self):
         t = self.start()
-        t.send("jj\r", "can't connect")
-        t.send("j\r", "can't connect")
+        t.send("jj\r", "*.x: can't connect")
+        t.send("j\r", "Match user git: can't connect")
         self.assertEqual(t.connects(), [])
 
     def test_included_host(self):
@@ -170,7 +170,6 @@ class ListTests(UiCase):
         self.assertEqual(m.scroll_top(30, 20, 20), 20)
         t = self.start("".join(f"Host h{n:03}\n" for n in range(100)))
         t.send("j" * 60)
-        t.pump(0.3)
         screen = t.redraw()
         self.assertIn("h060", screen)
         self.assertNotIn("h000", screen)
@@ -190,13 +189,10 @@ class ListTests(UiCase):
         t.resize(5, 40)
         t.wait_for("Terminal too small")
         t.send("dy")
-        t.pump(0.3)
+        t.redraw()
         t.resize(24, 80)
         t.wait_for("web1")
         self.assertNotIn("unsaved changes", t.redraw())
-
-    def test_unknown_locale(self):
-        self.start(LC_ALL="xx_YY.UTF-8").wait_for("bastion")
 
     def test_no_config_yet(self):
         t = self.start(None, "No hosts yet")

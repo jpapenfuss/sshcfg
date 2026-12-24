@@ -15,7 +15,6 @@ class ListCase(EditCase):
         self.assertIn(f" {host}, line {line} ", screen)
 
     def back(self, t):
-        t.pump(0.1)
         t.send("\x1b", "Q quit")
 
     def drop(self, t, host):
@@ -94,7 +93,6 @@ class FocusTests(ListCase):
         t.send("jj")
         self.at(t, "a", 6)
         t.send("\x1b")
-        t.pump(0.2)
         self.at(t, "a", 6)
 
     def test_new_host_renamed_before_going_back(self):
@@ -143,6 +141,17 @@ class FocusTests(ListCase):
         self.back(t)
         self.at(t, "z", 1)
 
+    def test_other_aliases_of_the_block_change(self):
+        for old, host, new, want in (("x a y", "a", "a y", "a"), ("a b", "b", "a z", "z")):
+            with self.subTest(old):
+                t = self.start(f"Host {old}\n\nHost c\n")
+                self.pick(t, host, "e")
+                self.pick(t, "Alias")
+                self.type(t, new)
+                t.wait_for(f"> Alias {new}")
+                self.back(t)
+                self.at(t, want, 1)
+
 
 class NoChangeTests(ListCase):
     def test_same_alias_adds_no_undo(self):
@@ -173,7 +182,7 @@ class WordingTests(ListCase):
         t.send("u", "Undid: Address, User and Port on b1")
 
     def test_undoing_an_add_goes_back(self):
-        t = self.start("Host a\n\nHost b\n\nHost c\n")
+        t = self.start("Host a\n\nHost b\n\nHost c\n\nHost *\n")
         t.send("j", "> b")
         t.send("a", "New host")
         self.type(t, "z")

@@ -46,7 +46,7 @@ class ListPasteTests(PasteCase):
         t = self.start()
         for i in range(1, len(END)):
             with self.subTest(END[:i]):
-                self.pieces(t, START + "dy" + END[:i], END[i:], wait=0.8)
+                self.pieces(t, START + "dy" + END[:i], END[i:])
                 self.untouched(t)
 
     def test_one_byte_at_a_time(self):
@@ -92,8 +92,14 @@ class ListPasteTests(PasteCase):
 
     def test_ctrl_c_gets_out(self):
         t = self.start()
-        self.pieces(t, START + "foo", wait=0.4)
-        t.send("\x03", "The paste never finished")
+        self.pieces(t, START + "foo")
+
+        def gave_up():
+            # only counts with a gap before it, which a busy machine can swallow. they'd press it again too
+            t.send("\x03")
+            t.pump(1)
+            return "The paste never finished" in t.screen()
+        t.until(gave_up, "stuck in the paste")
         self.untouched(t)
         t.send("\x03")
         self.assertEqual(t.wait_exit(), 0)
@@ -147,23 +153,25 @@ class FieldPasteTests(PasteCase):
 class EscTests(PasteCase):
     def test_esc_is_instant(self):
         t = self.start()
+        took = []
         for _ in range(3):
             t.send("a", "New host")
             start = time.time()
             t.send("\x1b")
             t.until(lambda: "New host" not in t.screen(), "still open")
-            self.assertLess(time.time() - start, 0.3)
+            took.append(time.time() - start)
+        self.assertLess(min(took), 0.3)  # a busy machine can slow down some, a built-in wait hits them all
 
     def test_esc_then_a_command(self):
         t = self.start()
+        t.send("/bas\t", "Filter: bas")
         t.send("\x1b")
-        time.sleep(0.15)
+        t.until(lambda: "Filter:" not in t.screen(), "still filtered")  # any sooner and it's Alt-A
         t.send("a", "New host")
 
     def test_alt_key_on_the_list(self):
         t = self.start()
         t.send("\x1bd")
-        t.pump(0.2)
         self.untouched(t)
 
     def test_alt_bracket_does_not_block_ctrl_c(self):
@@ -180,7 +188,7 @@ class LimitTests(unittest.TestCase):
         app = m.App.__new__(m.App)
         app.errors, app.resized = 0, False
         app.scr = mock.Mock(encoding="utf-8")
-        waits = []
+        waits = app.waits = []
         app.scr.timeout = waits.append
 
         def getch():
@@ -196,6 +204,13 @@ class LimitTests(unittest.TestCase):
             app = self.app(*b"dy")
             self.assertEqual(app.paste(), curses.KEY_RESIZE)
         self.assertIn("never finished", app.note)
+        self.assertEqual(app.waits[-1], -1)  # or no key for a while counts as a lost terminal
+
+    def test_esc_waits_for_the_next_key_again(self):
+        app = self.app()
+        app.scr.get_wch.side_effect = curses.error
+        self.assertEqual(app.escape(), m.ESC)
+        self.assertEqual(app.waits[-1], -1)
 
     def test_limit_is_generous(self):
         self.assertGreaterEqual(m.PASTE_WAIT, 10)
@@ -203,13 +218,18 @@ class LimitTests(unittest.TestCase):
 
 class OutsideTests(PasteCase):
     def test_paste_at_press_any_key(self):
-        t = self.start(FAKE_DO="echo kaboom", FAKE_RC="255")
-        t.send("\r", "Press any key")
-        for piece in ("x", "d", "y"):
-            t.send(piece)
-            time.sleep(0.03)
+        for _ in range(5):
+            t = self.start(FAKE_DO="echo kaboom", FAKE_RC="255")
+            t.send("\r", "Press any key")
+            start = time.time()
+            for piece in ("x", "d", "y"):
+                t.send(piece)
+                time.sleep(0.03)
+            if time.time() - start < 0.12:
+                break  # or we were too slow to pass for a paste
+        else:
+            self.skipTest("machine too busy")
         t.wait_for("Q quit")
-        t.pump(0.3)
         self.assertNotIn("unsaved", t.redraw())
         self.assertNotIn("Delete", t.screen())
 

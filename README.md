@@ -138,9 +138,11 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 ## Tests
 
 ```sh
-python3 -m unittest discover -s tests
+python3 tests/run.py
 ```
 
-They drive the real program in a pseudo-terminal, with a fake `ssh` for connecting and the real one for checking configs. Your own `~/.ssh` isn't touched. Takes a few minutes.
+They drive the real program in a pseudo-terminal, with a fake `ssh` for connecting and the real one for checking configs. Your own `~/.ssh` isn't touched.
+
+`run.py` runs several at a time and takes well under a minute. `python3 -m unittest discover -s tests` does the same one by one, in a minute or two. For a single class: `cd tests && python3 -m unittest test_edit.KeyTests`.
 
 The reasoning behind most decisions is in [the design doc](docs/superpowers/specs/2026-12-24-sshcfg-design.md).

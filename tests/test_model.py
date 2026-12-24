@@ -52,6 +52,13 @@ class ArgTests(unittest.TestCase):
         self.assertEqual(m.quote_arg("~/.ssh/id"), "~/.ssh/id")
 
 
+    def test_backslashes(self):
+        # ssh only drops one in front of a quote or another backslash, and before a space outside quotes
+        self.assertEqual(m.split_args(r'a\ b "a\ b" \n'), ["a b", r"a\ b", r"\n"])
+        for arg in ("a b\\", r"\\nas\my keys", r"a \' b", r'a \" b', r"a\b", ""):
+            with self.subTest(arg):
+                self.assertEqual(m.split_args(m.quote_arg(arg)), [arg])
+
     def test_leading_equals_survives_a_line(self):
         l = m.parse_line("User x\n").with_value(m.quote_arg("=y"))
         self.assertEqual(m.split_args(l.value), ["=y"])

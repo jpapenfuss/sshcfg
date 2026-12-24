@@ -1,0 +1,46 @@
+"""All tests, one process per class. python3 tests/run.py [how many at once]"""
+import os
+import re
+import subprocess
+import sys
+import unittest
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor, as_completed
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def cases(suite):
+    for test in suite:
+        yield from cases(test) if isinstance(test, unittest.TestSuite) else [test]
+
+
+def run(name):
+    return subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=HERE, stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True, errors="replace")
+
+
+def main():
+    sys.dont_write_bytecode = True
+    size = int(sys.argv[1]) if sys.argv[1:] else max(2, (os.cpu_count() or 1) // 2)
+    loader = unittest.TestLoader()
+    # biggest first, or one of them is still going when the rest is done
+    classes = Counter(t.id().rpartition(".")[0] for t in cases(loader.discover(HERE)))
+    if loader.errors:
+        sys.exit("\n".join(loader.errors))
+    ran, failed = 0, []
+    with ThreadPoolExecutor(size) as pool:
+        jobs = {pool.submit(run, name): name for name, _ in classes.most_common()}
+        for job in as_completed(jobs):
+            out = job.result()
+            ran += int((re.search(r"^Ran (\d+) test", out.stderr, re.M) or [0, 0])[1])
+            if out.returncode:
+                failed.append(jobs[job])
+                print(out.stderr, flush=True)
+    print(f"ran {ran} of {sum(classes.values())}, " + (f"failed in {', '.join(sorted(failed))}" if failed else "all good"))
+    # a crash can lose tests without a failure to show for it
+    return bool(failed) or ran != sum(classes.values())
+
+
+if __name__ == "__main__":
+    sys.exit(main())

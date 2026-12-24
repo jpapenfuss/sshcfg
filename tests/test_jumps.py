@@ -105,7 +105,6 @@ class RenameTests(EditCase):
     def test_giving_up_changes_nothing(self):
         t = self.rename(GATE + DB, expect="Rename gate?")
         t.send("\x1b", "Enter accept")
-        t.pump(0.1)
         t.send("\x1b", "> Alias gate")
         self.assertNotIn("unsaved changes", t.redraw())
 
