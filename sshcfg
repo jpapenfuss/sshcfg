@@ -499,11 +499,11 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
 
 
 def has_match_exec(doc: Document, sources: list[Source]) -> bool:
-    # loose on purpose: ssh takes ex"ec" and friends, and asking once too often is free
+    # loose on purpose: ssh takes ex"ec" and "Match"exec, and asking once too often is free
     for d in [doc] + [s.doc for s in sources]:
         for line in d.lines:
             text = re.sub(r"[\"'\\]", "", line.raw)
-            if line.kind != "comment" and re.search(r"match.*[\s=!]exec([\s=]|$)", text, re.I | re.S):
+            if line.kind != "comment" and re.search(r"match.*exec", text, re.I | re.S):
                 return True
     return False
 

@@ -63,12 +63,13 @@ class IncludeTests(unittest.TestCase):
     def test_match_exec_spellings(self):
         for text in ('Match exec="x"', 'Match !exec "x"', 'match EXEC "x"', 'Match host h !Exec="x"'):
             self.assertTrue(m.has_match_exec(doc(text + "\n"), []), text)
-        self.assertFalse(m.has_match_exec(doc("Match host exec.example.com\n"), []))
+        self.assertFalse(m.has_match_exec(doc("Match user git\n"), []))
         self.assertFalse(m.has_match_exec(doc("Host exec\n"), []))
 
     def test_match_exec_odd_spellings(self):
         # ssh ran the command for every one of these
         for text in ('=Match exec "x"', '""Match exec "x"', '"" Match exec "x"', '"Match" exec "x"',
+                     '"Match"exec "x"', 'Mat"ch"exec "x"', 'Match host "*"exec "x"',
                      'Match "exec" "x"', 'Match ex"ec" "x"', 'Match "exec=x"', "Match 'exec' x"):
             self.assertTrue(m.has_match_exec(doc(text + "\n"), []), text)
         self.assertFalse(m.has_match_exec(doc("# Match exec x\nHost a\n"), []))
