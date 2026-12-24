@@ -103,10 +103,10 @@ class BlockTests(unittest.TestCase):
                 "Host *\n  Compression yes\n  User late\nHost b\n  Ciphers x\n")
         a = d.blocks()[1]
         self.assertEqual(m.inherited(d, a, "user", "a"), (["top"], "top of file"))
-        self.assertEqual(m.inherited(d, a, "compression", "a"), (["yes"], "Host *"))
+        self.assertEqual(m.inherited(d, a, "compression", "a"), (["yes"], "Defaults"))
         self.assertEqual(m.inherited(d, a, "port", "a"), ([], ""))  # its own doesn't count
         self.assertEqual(m.inherited(d, a, "ciphers", "a"), ([], ""))
-        self.assertEqual(m.inherited(d, a, "compression", None), ([], ""))
+        self.assertEqual(m.inherited(d, a, "compression", None), (["yes"], "Defaults"))  # hits everyone
 
 
 if __name__ == "__main__":

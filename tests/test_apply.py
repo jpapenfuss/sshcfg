@@ -9,7 +9,7 @@ m = load()
 class ApplyTests(unittest.TestCase):
     def app(self):
         app = m.App.__new__(m.App)
-        app.doc, app.store, app.note = doc("Host a\n"), mock.Mock(), ""
+        app.doc, app.store, app.note, app.focus = doc("Host a\n"), mock.Mock(), "", None
         return app
 
     def test_unexpected_error_undoes_the_edit(self):

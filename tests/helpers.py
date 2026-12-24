@@ -1,6 +1,7 @@
 import codecs
 import fcntl
 import importlib.util
+import locale
 import os
 import pty
 import re
@@ -8,9 +9,11 @@ import select
 import shutil
 import signal
 import struct
+import subprocess
 import sys
 import termios
 import time
+import unicodedata
 from importlib.machinery import SourceFileLoader
 
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sshcfg")
@@ -33,30 +36,71 @@ def doc(text):
     return load().Document.from_bytes(text.encode())
 
 
+def utf8_locale():
+    """Slim linux images only have C.UTF-8, older macOS doesn't have that one."""
+    old = locale.setlocale(locale.LC_ALL)
+    try:
+        for name in ("en_US.UTF-8", "C.UTF-8"):
+            try:
+                locale.setlocale(locale.LC_ALL, name)
+                return name
+            except locale.Error:
+                pass
+    finally:
+        locale.setlocale(locale.LC_ALL, old)
+    return "C.UTF-8"
+
+
+UTF8 = utf8_locale()
+
+
+def takes_trailing_comments():
+    """8.5 and older call a # after an option garbage."""
+    return subprocess.run(["ssh", "-T", "-G", "-F", "/dev/null", "-o", "Port=1 # x", "h"],
+                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+
+
 def write(path, text, mode=0o600):
     """ssh rejects group-writable includes, so don't trust the umask."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.realpath(path) == STUB:
+        os.unlink(path)  # a test with its own ssh, don't write through fake_ssh's link
     with open(path, "wb") as f:
         f.write(text.encode() if isinstance(text, str) else text)
     os.chmod(path, mode)
     return path
 
 
-FAKE_SSH = """#!/bin/sh
+FAKE_SSH = """\
 case " $* " in *" -G "*) exec {real} "$@";; esac
 echo "$@" >> "$FAKE_LOG"
 eval "$FAKE_DO"
 exit ${{FAKE_RC:-0}}
 """
+STUB = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "ssh")
 
 
-def fake_ssh(path_dir):
-    """Real ssh -G, but connecting only logs."""
-    os.chmod(write(os.path.join(path_dir, "ssh"), FAKE_SSH.format(real=shutil.which("ssh"))), 0o700)
+def fake_ssh(path_dir, script=None):
+    """Real ssh -G, but connecting only logs. Or run script instead."""
+    # macOS scans every new executable before it runs, and now and then that hangs for 60s.
+    # So never write one: link to a stub that sources the script, which is just data
+    if not os.access(STUB, os.X_OK):
+        raise RuntimeError(f"{STUB} isn't executable, tests would run the real ssh")
+    write(os.path.join(path_dir, "ssh.sh"), script or FAKE_SSH.format(real=shutil.which("ssh")))
+    link = os.path.join(path_dir, "ssh")
+    if not os.path.lexists(link):
+        os.symlink(STUB, link)
+
+
+def wide(char):
+    return unicodedata.east_asian_width(char[0]) in "WF" if char else False
 
 
 class Term:
-    """Just enough of a terminal to know what's on screen."""
+    """Just enough of a terminal to know what's on screen.
+
+    A wide character sits in its first cell and leaves "" in the second, so a grid index is a real column.
+    """
     CODES = re.compile(r"\x1b\[([?>\d;]*)([A-Za-z@])|\x1b[()].|\x1b[=>78DEHM]")
 
     def __init__(self, rows, cols):
@@ -68,6 +112,14 @@ class Term:
         self.rows, self.cols = rows, cols
         self.grid = [[" "] * cols for _ in range(rows)]
         self.y = self.x = 0
+        self.top, self.bottom = 0, rows - 1  # scroll region
+        self.saved = 0, 0
+
+    def shift(self, a, b, n):
+        """Move rows a to b up by n, or down if negative."""
+        blank = [[" "] * self.cols for _ in range(min(abs(n), b - a + 1))]
+        rows = self.grid[a:b + 1]
+        self.grid[a:b + 1] = rows[n:] + blank if n > 0 else blank + rows[:n]
 
     def feed(self, data):
         self.text += self.decoder.decode(data)
@@ -77,6 +129,15 @@ class Term:
             if c == "\x1b":
                 code = self.CODES.match(self.text, i)
                 if code:
+                    if code.group(0) == "\x1b7":
+                        self.saved = self.y, self.x
+                    elif code.group(0) == "\x1b8":
+                        self.y, self.x = self.saved
+                    elif code.group(0) == "\x1bM":
+                        if self.y == self.top:
+                            self.shift(self.top, self.bottom, -1)
+                        else:
+                            self.y = max(0, self.y - 1)
                     self.escape(code.group(1), code.group(2))
                     i = code.end()
                     continue
@@ -86,19 +147,37 @@ class Term:
             if c == "\r":
                 self.x = 0
             elif c == "\n":
-                self.y += 1
-                if self.y == self.rows:
-                    self.y -= 1
-                    self.grid = self.grid[1:] + [[" "] * self.cols]
+                if self.y == self.bottom:
+                    self.shift(self.top, self.bottom, 1)
+                else:
+                    self.y = min(self.rows - 1, self.y + 1)
             elif c == "\b":
                 self.x = max(0, self.x - 1)
             elif c == "\t":
                 self.x = min(self.cols - 1, (self.x // 8 + 1) * 8)
             elif c >= " ":
-                if self.y < self.rows and self.x < self.cols:
-                    self.grid[self.y][self.x] = c
-                self.x += 1
+                self.draw(c)
         self.text = self.text[i:]
+
+    def draw(self, c):
+        inside = self.y < self.rows and self.x < self.cols
+        if unicodedata.category(c)[0] == "M" or "\u1160" <= c <= "\u11ff":  # goes on top of the one before
+            if inside and self.x:
+                row = self.grid[self.y]
+                row[self.x - (2 if row[self.x - 1] == "" and self.x > 1 else 1)] += c
+            return
+        size = 2 if wide(c) else 1
+        if inside:
+            self.grid[self.y][self.x:self.x + size] = [c, ""][:min(size, self.cols - self.x)]
+            self.mend(self.grid[self.y])
+        self.x += size
+
+    @staticmethod
+    def mend(row):
+        """Overwriting half of a wide character takes the other half with it."""
+        for x, c in enumerate(row):
+            if c == "" and not (x and wide(row[x - 1])) or wide(c) and row[x + 1:x + 2] != [""]:
+                row[x] = " "
 
     def escape(self, args, code):
         nums = [int(n) if n.isdigit() else 0 for n in (args or "").split(";")]
@@ -124,14 +203,26 @@ class Term:
         elif code == "X":
             end = min(self.cols, self.x + n)
             row[self.x:end] = [" "] * (end - self.x)
-        elif code in ("L", "M"):
-            for _ in range(n):  # insert or delete a line, the rest shifts
-                self.grid.insert(self.y if code == "L" else self.rows - 1, [" "] * self.cols)
-                self.grid.pop(self.rows if code == "L" else self.y)
+        elif code == "P":
+            row[self.x:] = row[self.x + n:] + [" "] * min(n, self.cols - self.x)
+        elif code == "@":
+            row[self.x:] = ([" "] * n + row[self.x:])[:self.cols - self.x]
+        elif code == "L":
+            self.shift(self.y, self.bottom, -n)
+        elif code == "M":
+            self.shift(self.y, self.bottom, n)
+        elif code == "S":
+            self.shift(self.top, self.bottom, n)
+        elif code == "T":
+            self.shift(self.top, self.bottom, -n)
+        elif code == "r":
+            self.top, self.bottom = n - 1, ((nums + [0])[1] or self.rows) - 1
+            self.y = self.x = 0
         elif code == "J":
             for y in range(0 if nums[0] == 2 else self.y, self.rows):
                 a = self.x if y == self.y and nums[0] == 0 else 0
                 self.grid[y][a:] = [" "] * (self.cols - a)
+        self.mend(row)
 
 
 class Tui:
@@ -143,7 +234,7 @@ class Tui:
         self.term = Term(24, 80)
         self.status = None
         self.log = os.path.join(home, "ssh.log")
-        env = {**os.environ, "HOME": home, "TERM": "vt100", "FAKE_LOG": self.log, "LC_ALL": "en_US.UTF-8",
+        env = {**os.environ, "HOME": home, "TERM": "vt100", "FAKE_LOG": self.log, "LC_ALL": UTF8,
                "PATH": path_dir + ":/usr/bin:/bin:/usr/sbin:/sbin", **env}
         for name in ("LINES", "COLUMNS", "ESCDELAY"):
             env.pop(name, None)

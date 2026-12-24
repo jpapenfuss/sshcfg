@@ -1,11 +1,10 @@
 import os
-import stat
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import doc, fake_ssh, load, write
 
 m = load()
 
@@ -20,8 +19,7 @@ class SshTests(unittest.TestCase):
         return write(os.path.join(self.dir, "c"), text)
 
     def fake_ssh(self, script):
-        path = write(os.path.join(self.dir, "bin", "ssh"), "#!/bin/sh\n" + script)
-        os.chmod(path, stat.S_IRWXU)
+        fake_ssh(os.path.join(self.dir, "bin"), script)
         return mock.patch.dict(os.environ, PATH=os.path.join(self.dir, "bin") + ":/bin:/usr/bin")
 
     def test_problems(self):

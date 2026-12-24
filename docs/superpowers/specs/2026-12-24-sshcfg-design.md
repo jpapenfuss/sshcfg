@@ -81,7 +81,7 @@ Host list. The bottom panel shows the selected block:
  -- web1, line 5 -------------------------------------------------------
  HostName 10.0.0.5
  User deploy
- Enter connect  E edit  A add  D delete  G defaults  / filter  S save  Q quit
+ Enter connect  E edit  A add  C copy  D delete  G defaults  / filter  Q quit
 ```
 
 Edit form. One scrolling form, not nested menus. Pickers and text fields pop up next to the row they edit:
@@ -103,9 +103,12 @@ Edit form. One scrolling form, not nested menus. Pickers and text fields pop up 
 ```
 
 - **[call]** The rule above the help names the ssh_config keyword.
-- **[call]** An unset option shows what it inherits from another `Host` block or the top of the file. A set one says when an earlier line wins. Both ignore `Match` and `Include`, like the warning below.
+- **[call]** An unset option shows what it inherits from another `Host` block or the top of the file. A set one says when an earlier line makes ssh ignore it, or that ssh rejects it. Options that add up show how many more come from elsewhere. These ignore `Match` and `Include`, like the warning below.
 - **[call]** Colors come from the terminal's own palette, and `NO_COLOR` turns them off. Line drawing falls back to ASCII outside UTF-8.
-- **[call]** `Tab` jumps between sections. `S` saves from the form too.
+- **[call]** `Tab` jumps between sections. `S` saves from the form too. `/` finds an option by label, ssh name or help text, `N` goes to the next match.
+- **[call]** `U` or `Ctrl-Z` undoes the last edit, `X` unsets. A form can't undo past the point where it was opened, its block may not have existed yet.
+- **[call]** `C` copies a host under a new alias, right below the original unless an earlier block would beat it there.
+- **[call]** Pasting puts the first line in the current field. Outside a field it does nothing, so pasted text never runs as commands. Unknown escape sequences are ignored too.
 
 **[call]** Behavior:
 
@@ -114,7 +117,7 @@ Edit form. One scrolling form, not nested menus. Pickers and text fields pop up 
 - HostName, User and Key columns show what the host's own block says, not values inherited from `Host *`.
 - `Enter` connects only on the host list. Inside forms it opens or edits the selected field, as in menuconfig.
 - Booleans are tri-state: `[*]` yes, `[ ]` no, `[-]` unset. Unset removes the line, which differs from writing `no`.
-- Letters work in either case. Arrows and `j`/`k` move. `/` filters on alias, hostname and user.
+- Letters work in either case. Arrows and `j`/`k` move. `/` filters on alias, hostname, user and key. Every word has to match.
 - Too-small terminals get a message rather than a crash. Resizing redraws. Color is optional.
 
 ## Fields
@@ -146,11 +149,18 @@ And each `list` option has a repeat rule:
 - At startup, probe the installed `ssh` for each option in the table, with `-F /dev/null` so the real config isn't read, and hide what it rejects. `UseKeychain` is Apple-only, for example. If a hidden option is already in the file, show it under Other.
 - The user picker lists `User` values already in the config plus the local username, plus "type a new one".
 
+### Jump hosts
+
+**[call]** `ProxyJump` gets a picker of known aliases, ones already used as jumps first.
+
+- A bare name that matches no `Host` gets a warning, not a refusal: it may be a real DNS name.
+- Deleting a host names the blocks that jump through it. Renaming one offers to update them.
+
 ### Keys
 
 - Candidates: regular files in `~/.ssh` whose first line is a private key header. Read only that line.
 - Show the file name, and type and fingerprint from `ssh-keygen -lf` on the `.pub` when there is one.
-- Multi-select, plus "enter a path" for keys elsewhere. Write paths under home as `~/...`.
+- `Enter` uses the highlighted key alone, `Space` picks several. Plus "enter a path" for keys elsewhere. Write paths under home as `~/...`.
 - `IdentityFile` entries accumulate, so picking a key doesn't stop ssh offering others. On a host's first key, offer to set `IdentitiesOnly yes`.
 - Warn, don't block, when an `IdentityFile` doesn't exist. Skip the check for values holding `%` tokens or `${}`.
 
@@ -184,7 +194,7 @@ ssh uses the first value it finds for most options.
 
 ## Startup check
 
-Before drawing anything, run the live config through `ssh -G`. If it fails, print ssh's error with file and line to stderr and exit 1. No UI, no temp copy, no repair mode: the user fixes it in an editor.
+Before drawing anything, read the config once into the working copy, then scan, check and open that copy. If `ssh -G` fails, print ssh's error with file and line to stderr and exit 1. No UI, no copy left behind, no repair mode: the user fixes it in an editor.
 
 - Check a dummy name, plus each concrete alias whose block contains a `%`, since bad tokens only show for the matching host
 - No `ssh` on `PATH` is also a refusal
@@ -196,7 +206,7 @@ Before drawing anything, run the live config through `ssh -G`. If it fails, prin
 1. On start, copy the config to a `0600` temp file in the same directory. All edits go to that copy. A missing config starts empty. If `~/.ssh` is missing or not writable, keep the copy in the system temp directory; on first save create a missing `~/.ssh` as `0700` and write a new temp file there to swap in.
 2. After each edit, update the copy and validate it with `ssh -G -F <copy> -- <alias>`, using the alias being edited, or a dummy name for globals and wildcard blocks. Give it a timeout, since `CanonicalizeHostname` may do DNS lookups. A timeout means not checked, not invalid. Show errors against the field when the line number maps to one.
 3. On `S`, show a diff and confirm. Refuse to save while validation fails.
-4. If the live file changed since it was loaded, say so. Offer overwrite (the backup keeps the other version) or cancel.
+4. The diff is against the live file, so it shows exactly what a save replaces. If that file changed since it was loaded, say so, and check once more after the diff is confirmed. Offer overwrite (the backup keeps the other version) or cancel.
 5. Copy the live file, if there is one, to `.config.bak-YYYYMMDD-HHMMSS` beside it (the prefix follows the config's name), never overwriting an existing backup. Never prune backups.
 6. fsync, set `0600`, `os.replace` onto the live path, start a fresh copy.
 
@@ -212,7 +222,8 @@ Tested on OpenSSH 10.2p1:
 - It accepts odd HostName and User values such as `-foo` or `"foo bar"`, so sshcfg rejects whitespace and a leading dash itself
 - It rejects some alias characters without a line number, so sshcfg applies the same rule when an alias is typed
 - It does not catch missing key files or shadowed values, so sshcfg checks those itself
-- It **runs** `Match exec` commands. If the config or a file it includes has one, ask once per session before validating. If declined, use only sshcfg's own checks and say so on the save screen
+- It **runs** `Match exec` commands. If the config or a file it includes has one, ask once per session before validating. If declined, use only sshcfg's own checks for the whole session and say so on the save screen
+- Includes can change while sshcfg is open, so `validate` rescans before every run. If that finds a `Match exec` nobody agreed to, or an include it can't read, ssh doesn't run and the config counts as not checked. It never asks mid-session. If nobody was ever asked, checking resumes once a scan is clean. Unless the user agreed, ssh also gets an unusable `$SHELL`, so a file that changes after the scan can't run anything
 
 ## Connecting
 

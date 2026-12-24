@@ -1,0 +1,218 @@
+import curses
+import os
+import signal
+import time
+import unittest
+from unittest import mock
+
+from helpers import load
+from test_edit import EditCase
+
+m = load()
+
+START, END = "\x1b[200~", "\x1b[201~"
+
+
+class PasteCase(EditCase):
+    def pieces(self, t, *pieces, wait=0.15):
+        for piece in pieces:
+            os.write(t.fd, piece if isinstance(piece, bytes) else piece.encode())
+            time.sleep(wait)
+        t.pump()
+
+    def untouched(self, t):
+        """Still on the list with nothing opened or changed."""
+        screen = t.redraw()
+        for word in ("Delete web1", "unsaved", "U undo", "New host"):
+            self.assertNotIn(word, screen)
+        self.assertIn("Q quit", screen)
+        self.assertIn("web1", screen)
+
+
+class ListPasteTests(PasteCase):
+    def test_stalled_paste(self):
+        t = self.start()
+        self.pieces(t, START + "foo\n", "dy" + END, wait=0.8)
+        self.untouched(t)
+
+    def test_split_start_marker(self):
+        t = self.start()
+        for i in range(1, len(START)):
+            with self.subTest(START[:i]):
+                self.pieces(t, START[:i], START[i:] + "dy" + END)
+                self.untouched(t)
+
+    def test_split_end_marker(self):
+        t = self.start()
+        for i in range(1, len(END)):
+            with self.subTest(END[:i]):
+                self.pieces(t, START + "dy" + END[:i], END[i:], wait=0.8)
+                self.untouched(t)
+
+    def test_one_byte_at_a_time(self):
+        t = self.start()
+        self.pieces(t, *(START + "dy" + END), wait=0.06)
+        self.untouched(t)
+
+    def test_resize(self):
+        t = self.start()
+        self.pieces(t, START + "foo\n")
+        t.resize(30, 90)
+        self.pieces(t, "dy" + END)
+        # no key needed for the repaint
+        t.until(lambda: "Q quit" in t.lines()[-1], "not laid out for the new size")
+        self.untouched(t)
+
+    def test_resize_inside_the_start_marker(self):
+        t = self.start()
+        self.pieces(t, START[:3])
+        t.resize(30, 90)
+        self.pieces(t, START[3:] + "dy" + END)
+        t.until(lambda: "Q quit" in t.lines()[-1], "not laid out for the new size")
+        self.untouched(t)
+
+    def test_stop_and_continue(self):
+        t = self.start()
+        self.pieces(t, START + "foo\n")
+        for sig in (signal.SIGSTOP, signal.SIGCONT):
+            os.kill(t.pid, sig)
+            time.sleep(0.1)
+        self.pieces(t, "dy" + END)
+        self.untouched(t)
+
+    def test_bytes_that_are_not_text(self):
+        t = self.start()
+        self.pieces(t, START.encode() + b"\xff\xfe" * 100 + b"\ndy", b"dy" + END.encode())
+        self.untouched(t)
+
+    def test_pasted_ctrl_c(self):
+        t = self.start()
+        self.pieces(t, START + "foo\x03dy" + END)
+        self.untouched(t)
+
+    def test_ctrl_c_gets_out(self):
+        t = self.start()
+        self.pieces(t, START + "foo", wait=0.4)
+        t.send("\x03", "The paste never finished")
+        self.untouched(t)
+        t.send("\x03")
+        self.assertEqual(t.wait_exit(), 0)
+
+    def test_hangup(self):
+        t = self.start()
+        self.pieces(t, START + "foo")
+        os.kill(t.pid, signal.SIGTERM)
+        self.assertEqual(t.wait_exit(), 128 + signal.SIGTERM)
+
+
+class FieldPasteTests(PasteCase):
+    def test_tab_becomes_a_space(self):
+        t = self.start()
+        t.send("a", "New host")
+        t.send(START + "\t8080\tlocalhost:80\t\n" + END, "8080 localhost:80")
+
+    def test_slow_paste_lands_in_the_field(self):
+        t = self.start()
+        t.send("a", "New host")
+        self.pieces(t, START + "past", "ed\nqdy" + END, wait=0.8)
+        self.assertIn("pasted", t.redraw())
+        self.assertIn("New host", t.screen())
+        self.assertNotIn("qdy", t.screen())
+
+    def test_resize_keeps_the_text(self):
+        t = self.start()
+        t.send("a", "New host")
+        self.pieces(t, START + "past")
+        t.resize(30, 90)
+        self.pieces(t, "\u00e9d" + END)
+        t.wait_for("past\u00e9d")
+        self.assertIn("New host", t.screen())
+
+    def test_login_as_alias(self):
+        t = self.start()
+        for login in ("jo@host:2200", "ssh jo@host", "host:2200"):
+            with self.subTest(login):
+                t.send("a", "New host")
+                t.send(START + login + END, login)
+                t.send("\r", "Paste this under Address in the next step.")
+                self.assertIn("New host", t.screen())
+                t.send("\x1b", "Q quit")
+
+    def test_other_bad_alias(self):
+        t = self.start()
+        t.send("a", "New host")
+        t.send("a,b\r", "alias can't contain ','")
+
+
+class EscTests(PasteCase):
+    def test_esc_is_instant(self):
+        t = self.start()
+        for _ in range(3):
+            t.send("a", "New host")
+            start = time.time()
+            t.send("\x1b")
+            t.until(lambda: "New host" not in t.screen(), "still open")
+            self.assertLess(time.time() - start, 0.3)
+
+    def test_esc_then_a_command(self):
+        t = self.start()
+        t.send("\x1b")
+        time.sleep(0.15)
+        t.send("a", "New host")
+
+    def test_alt_key_on_the_list(self):
+        t = self.start()
+        t.send("\x1bd")
+        t.pump(0.2)
+        self.untouched(t)
+
+    def test_alt_bracket_does_not_block_ctrl_c(self):
+        t = self.start()
+        self.pieces(t, "\x1b[")
+        t.send("\x03")
+        self.assertEqual(t.wait_exit(), 0)
+
+
+class LimitTests(unittest.TestCase):
+    def app(self, *keys):
+        """An App with a keyboard that goes quiet after keys."""
+        left = list(keys)
+        app = m.App.__new__(m.App)
+        app.errors, app.resized = 0, False
+        app.scr = mock.Mock(encoding="utf-8")
+        waits = []
+        app.scr.timeout = waits.append
+
+        def getch():
+            if left:
+                return left.pop(0)
+            time.sleep(max(0, waits[-1]) / 1000)
+            return -1
+        app.scr.getch = getch
+        return app
+
+    def test_paste_that_never_ends(self):
+        with mock.patch.object(m, "PASTE_WAIT", 0.2):
+            app = self.app(*b"dy")
+            self.assertEqual(app.paste(), curses.KEY_RESIZE)
+        self.assertIn("never finished", app.note)
+
+    def test_limit_is_generous(self):
+        self.assertGreaterEqual(m.PASTE_WAIT, 10)
+
+
+class OutsideTests(PasteCase):
+    def test_paste_at_press_any_key(self):
+        t = self.start(FAKE_DO="echo kaboom", FAKE_RC="255")
+        t.send("\r", "Press any key")
+        for piece in ("x", "d", "y"):
+            t.send(piece)
+            time.sleep(0.03)
+        t.wait_for("Q quit")
+        t.pump(0.3)
+        self.assertNotIn("unsaved", t.redraw())
+        self.assertNotIn("Delete", t.screen())
+
+
+if __name__ == "__main__":
+    unittest.main()

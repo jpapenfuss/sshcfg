@@ -104,6 +104,8 @@ class TableTests(unittest.TestCase):
             for c in f.choices or (("yes", "no") if f.type == "bool" else ()):
                 r = subprocess.run(["ssh", "-T", "-G", "-F", "/dev/null", "-o", f"{f.name}={c}", "h"],
                                    stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                if c in ("unbound", "host-bound") and "unsupported option" in r.stderr:
+                    continue  # older than 8.9
                 if "Bad configuration option" not in r.stderr:
                     self.assertEqual(r.returncode, 0, (f.name, c, r.stderr))
 

@@ -1,0 +1,321 @@
+import os
+import random
+import subprocess
+import tempfile
+import unittest
+
+from helpers import doc, load, write
+from test_edit import EditCase
+
+m = load()
+
+
+class CopyTests(unittest.TestCase):
+    def copy(self, text, alias="a", new="b"):
+        d = doc(text)
+        m.copy_host(d, next(b for b in d.blocks() if alias in b.patterns), new)
+        return d.to_bytes().decode()
+
+    def test_commented_out_options_stay_with_the_original(self):
+        old = "Host a\n    Port 1\n#   User old\n#   Port 9\n"
+        new = "\nHost b\n    Port 1\n"
+        self.assertEqual(self.copy(old), old + new)
+        self.assertEqual(self.copy(old[:-1]), old + new)
+        self.assertEqual(self.copy(old + "\nHost c\n"), old + new + "\nHost c\n")
+        self.assertEqual(self.copy(old + "\n# loose\n"), old + new + "\n# loose\n")
+
+    def test_next_hosts_comment_stays_with_it(self):
+        self.assertEqual(self.copy("Host a\n  Port 1\n# c\nHost c\n"),
+                         "Host a\n  Port 1\n\nHost b\n  Port 1\n\n# c\nHost c\n")
+
+    def test_goes_above_an_earlier_match(self):
+        old = "# git\nMatch user git\n  Port 9\n\nHost a\n  Port 1\n"
+        self.assertEqual(self.copy(old), "Host b\n  Port 1\n\n" + old)
+
+
+class LineTests(unittest.TestCase):
+    def test_lone_cr_at_the_end(self):
+        d = doc("Host a\r\n  Port 1\r")
+        m.set_values(d, d.blocks()[1], "user", ["x"])
+        self.assertEqual([l.key for l in m.Document.from_bytes(d.to_bytes()).lines], ["host", "port", "user"])
+
+    def test_replacement_is_verbatim(self):
+        d = doc('Host a\n  IdentityFile k\n  IdentityFile "my key" # x\n')
+        m.replace_value(d, d.blocks()[1], "identityfile", 1, '"my key2"')
+        self.assertEqual(d.to_bytes(), b'Host a\n  IdentityFile k\n  IdentityFile "my key2" # x\n')
+
+
+class AddOptionTests(EditCase):
+    def add_other(self, t, name, value, expect=""):
+        self.pick(t, "Add an option")
+        self.type(t, name)
+        t.wait_for(expect)
+        t.pump(0.1)
+        self.type(t, value)
+        t.wait_for(value)
+
+    def test_edits_the_line_that_counts(self):
+        t = self.edit("a", "Host a\n  LogLevel DEBUG # live\n  LogLevel QUIET\n")
+        self.add_other(t, "loglevel", "INFO", "line 2 already sets LogLevel DEBUG")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a\n  LogLevel INFO # live\n  LogLevel QUIET\n")
+
+    def test_options_that_add_up_get_a_line(self):
+        t = self.edit("a", "Host a\n  CertificateFile /1\n")
+        self.add_other(t, "CertificateFile", "/2")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a\n  CertificateFile /1\n  CertificateFile /2\n")
+
+    def test_hidden_option_keeps_one_value(self):
+        # an ssh that isn't Apple's
+        ssh = os.path.join(self.bin, "ssh.sh")
+        with open(ssh) as f:
+            script = f.read()
+        write(ssh, 'case "$*" in *UseKeychain=*) echo "Bad configuration option: usekeychain" >&2; exit 255;; esac\n'
+              + script)
+        t = self.edit("a", "IgnoreUnknown UseKeychain\nHost a\n  UseKeychain yes\n")
+        self.add_other(t, "UseKeychain", "no")
+        self.save(t)
+        self.assertEqual(self.text(), "IgnoreUnknown UseKeychain\nHost a\n  UseKeychain no\n")
+
+
+VALUES = {
+    "HostName": ["h.example.com", "10.0.0.5", "::1"],
+    "User": ["bob", "al#ice", "x"],
+    "Port": ["1", "22", "2222"],
+    "Compression": ["yes", "no"],
+    "LogLevel": ["DEBUG", "INFO", "QUIET"],
+    "IdentityFile": ["/k1", "/my key", "/k3", "/k#4"],
+    "CertificateFile": ["/c1", "/c2", "/c3"],
+    "LocalForward": ["8080 localhost:80", "8081 [::1]:81", "127.0.0.1:82 h:82"],
+    "SendEnv": ["LANG", "LC_* FOO", "BAR"],
+    "SetEnv": ["A=1", "B=x y", "C=#3"],
+    "ProxyCommand": ['nc "%h" %p # not a comment', "none", "sh -c 'x = y'"],
+}
+IN_G = {"hostname", "user", "port", "compression", "loglevel", "identityfile", "certificatefile"}
+
+
+class Fuzz:
+    """One random config, one random edit, then compare."""
+
+    def __init__(self, seed, include):
+        self.rng = random.Random(seed)
+        self.include = include
+
+    def some(self, *choices):
+        return self.rng.choice(choices)
+
+    def option(self):
+        name = self.rng.choice(list(VALUES))
+        value = self.rng.choice(VALUES[name])
+        if name in ("IdentityFile", "SetEnv") or (name in ("User", "Port", "HostName") and self.some(0, 0, 1)):
+            value = f'"{value}"'
+        trail = self.some("", "", "", " ", " # note", "\t# caf\udce9 \"")
+        return self.some(name, name, name.lower(), name.upper()) + self.some(" ", " ", "=", " = ", "\t") + value + trail
+
+    def config(self):
+        rng, lines, names = self.rng, [], ["a", "bb", "c1", "d"]
+        rng.shuffle(names)
+
+        def body(most):
+            indent = self.some("", "  ", "    ", "\t")
+            for _ in range(rng.randrange(most)):
+                kind = rng.random()
+                if kind < .7:
+                    lines.append(indent + self.option())
+                elif kind < .8:
+                    lines.append(indent + "# in\udcff " + self.option())
+                elif kind < .87:
+                    lines.append("#" + self.option())
+                elif kind < .93:
+                    lines.append(self.some("", "  "))
+                else:
+                    lines.append(f'{indent}Include "{self.include}"')
+
+        body(3)
+        for name in names[:rng.randrange(1, 5)]:
+            lines.extend([""] * self.some(0, 1, 1, 2))
+            if self.some(0, 0, 1):
+                lines.append(self.some("# own", "#Port 9", "# loose\n"))
+            if self.some(0, 0, 0, 1):
+                lines.append(self.some("Match all", "Match user nobody", "match originalhost=c1", "Match host a,bb # x"))
+                body(3)
+                lines.extend([""] * self.some(0, 1))
+            host = self.some(name, name, f'"{name}"', f"{name} {name}.x", f"{name} *.y !z", f"{name}*", f"{name} n*", f"{name} # x")
+            lines.append(self.some("Host ", "Host ", "host=", "  Host\t") + host)
+            body(6)
+        if self.some(0, 1):
+            lines.extend(["", "Host *"])
+            body(4)
+        eol = self.some("\n", "\n", "\r\n")
+        text = "\n".join(lines).replace("\n", eol) + self.some(eol, eol, eol + eol, "", "\r")
+        return text.encode("utf-8", "surrogateescape")
+
+    def edit(self, d, block):
+        """Do something to d. Returns what, the lines it may touch, and what ssh should say for which alias."""
+        rng = self.rng
+        alias = next((p for p in block.patterns if m.is_concrete(p)), None)
+        ops = ["add", "set", "set", "delete"] + ["copy", "copy"] * bool(alias)
+        ops += ["patterns"] * (block.kind == "host")
+        ops += ["replace", "drop"] * bool(block.options)
+        op = rng.choice(ops)
+        if op == "add":
+            m.add_host(d, "new")
+            return op, set(), "new", {}
+        if op == "copy":
+            want = {k: m.get_values(block, k) for k in IN_G}
+            m.copy_host(d, block, "new")
+            return op, set(), "new", want
+        if op == "delete":
+            gone = set(m.delete_lines(d, block))
+            m.delete_block(d, block)
+            return op, gone, None, {}
+        if op == "patterns":
+            new = [p for p in block.patterns if self.some(0, 1)] + ["new", "#x", "*.q"]
+            m.set_patterns(d, block, new)
+            return op, {block.header}, "new", {}
+        if op == "set":
+            name = rng.choice(list(VALUES))
+            field = m.FIELD.get(name.lower())
+            old = m.get_values(block, name)
+            keep = [v for v in old if self.some(0, 1, 1)]
+            many = not field or field.repeat
+            new = [v for v in rng.sample(VALUES[name], rng.randrange(3)) if v not in old]
+            values = keep + new if many else new[:1]
+            m.set_values(d, block, name, values)
+            return op, {l for l in block.options if l.key == name.lower()}, alias, {name.lower(): values}
+        line = rng.choice([l for l in block.options if l.key != "include"] or [None])
+        if line is None:
+            return "nothing", set(), None, {}
+        if op == "drop":
+            m.drop_line(d, line)
+            return op, {line}, None, {}
+        same = [l for l in block.options if l.key == line.key]
+        name = next(n for n in VALUES if n.lower() == line.key)
+        value = rng.choice(VALUES[name])
+        text = m.quote_arg(value) if name in ("IdentityFile", "SetEnv") else value
+        m.replace_value(d, block, name, same.index(line), text)
+        after = d.lines[next(i for i, l in enumerate(self.before) if l is line)]
+        assert (after.indent, after.keyword, after.sep.strip(" \t"), after.value, after.trail, after.eol) == \
+            (line.indent, line.keyword, line.sep.strip(" \t"), text, line.trail, line.eol), (line, after)
+        return op, {line}, None, {}
+
+    @staticmethod
+    def owned(d, skip):
+        """Every block's lines, minus some, with line endings only where a line follows."""
+        return [[l.raw.rstrip("\r\n") for l in d.lines[b.first:b.end] if l not in skip] for b in d.blocks()]
+
+    def run(self):
+        self.data, self.out = data, _ = self.config(), b""
+        d = m.Document.from_bytes(data)
+        assert d.to_bytes() == data
+        self.before = before = list(d.lines)
+        block = self.rng.choice(d.blocks()[1:])
+        owned = self.owned(d, set())
+        after_block = [l.raw for l in before[block.end:]]
+        self.op, touched, alias, want = op, touched, alias, want = self.edit(d, block)
+        self.out = out = d.to_bytes()
+
+        # reading it back has to give what we have in memory
+        again = m.Document.from_bytes(out)
+        assert again.to_bytes() == out
+        assert [l.raw for l in again.lines] == [l.raw for l in d.lines], "lines ran together"
+        assert [(b.kind, b.patterns, len(b.options)) for b in again.blocks()] == \
+            [(b.kind, b.patterns, len(b.options)) for b in d.blocks()]
+
+        # nobody else's bytes move. only a last line without \n may get one
+        old = [l.raw for l in before if l not in touched]
+        known = {id(l) for l in before if l not in touched}
+        kept = [l.raw for l in d.lines if id(l) in known]
+        if kept != old:
+            assert not before[-1].raw.endswith("\n") and kept == old[:-1], "other lines changed"
+            assert any(l.raw.rstrip("\r\n") == old[-1].rstrip("\r") and l.raw.endswith("\n") for l in d.lines), "last line lost"
+
+        # comments still belong to the same blocks
+        now = self.owned(d, set())
+        if op in ("add", "copy"):
+            i = next(b.index for b in d.blocks() if "new" in b.patterns)
+            copy = now.pop(i)
+            assert now == owned, "comments changed owner"
+            if op == "copy":
+                assert copy[1:] == [l.raw.rstrip("\r\n") for l in before[block.start + 1:block.end]]
+                tail = [l.raw for l in d.lines[d.blocks()[block.index].end:]] if i > block.index else after_block
+                run = after_block[:next((n for n, r in enumerate(after_block) if r[0] != "#"), 99)]
+                nxt = d.blocks()[i + 1:]
+                if not (nxt and nxt[0].first < nxt[0].start and i > block.index):
+                    assert [r.strip() for r in tail[:len(run)]] == [r.strip() for r in run], "comment stolen"
+        else:
+            others = [o for n, o in enumerate(owned) if n != block.index]
+            if op in ("set", "drop") and block.index + 1 < len(now):
+                # without the option between them, a comment can end up right above the next header
+                n = len(others[block.index])
+                now[block.index + 1] = now[block.index + 1][-n:]
+            assert others == [o for n, o in enumerate(now) if op == "delete" or n != block.index]
+
+        if op == "patterns":
+            assert again.blocks()[block.index].patterns[-3:] == ["new", "#x", "*.q"]
+        if op == "set":
+            for key, values in want.items():
+                assert again.blocks()[block.index] and m.get_values(again.blocks()[block.index], key) == values, \
+                    (key, values, m.get_values(again.blocks()[block.index], key))
+        self.check = d, block, alias, want
+
+    def ask_ssh(self, path):
+        def ask(data, alias):
+            write(path, data)
+            r = subprocess.run(["ssh", "-G", "-F", path, "--", alias], stdin=subprocess.DEVNULL,
+                               capture_output=True)
+            assert r.returncode == 0, r.stderr.decode()
+            return r.stdout.decode("utf-8", "surrogateescape").splitlines()
+
+        d, block, alias, want = self.check
+        # hosts we didn't touch get what they always got
+        for other in ("a", "c1", "zz") + (("new",) if self.op == "add" else ()):
+            hit = block.kind == "match" or m.host_matches(block.patterns, other)
+            if self.op in ("add", "copy") or not hit:
+                assert ask(self.data, other) == ask(self.out, other), f"{other} changed"
+        if not want or not alias:
+            return
+        got = ask(self.out, alias)
+        block = next(b for b in d.blocks() if alias in b.patterns)
+        above = d.blocks()[:block.index]
+        if self.op == "copy":
+            above = above[:1]  # nothing else up there may beat it
+        # can't follow these without being ssh
+        murky = any(b.kind == "match" or any(l.key == "include" for l in b.options) for b in above + [block])
+        beaten = {l.key for b in above if m.applies(b, alias) for l in b.options}
+        for key, values in want.items():
+            said = [l.split(" ", 1)[1] for l in got if l.startswith(key + " ")]
+            if key not in IN_G or not values:
+                continue
+            if m.adds_up(key):
+                assert set(values) <= set(said), (key, values, said)
+            elif not murky and key not in beaten:
+                assert said == values[:1], (key, values, said)
+
+
+def fuzz(seeds, ssh_every):
+    ops = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        include = write(os.path.join(tmp, "inc luded"), "Port 77\nHost c1\n  User included\n")
+        for seed in seeds:
+            f = Fuzz(seed, include)
+            try:
+                f.run()
+                if seed % ssh_every == 0:
+                    f.ask_ssh(os.path.join(tmp, "config"))
+            except Exception as e:
+                raise AssertionError(f"seed {seed}, {getattr(f, 'op', '?')}: {e!r}\n{f.data!r}\n"
+                                     f"{f.out!r}") from e
+            ops[f.op] = ops.get(f.op, 0) + 1
+    return ops
+
+
+class FuzzTests(unittest.TestCase):
+    def test_random_edits(self):
+        """More: python3 -c 'import test_document as t; print(t.fuzz(range(5000), 10))' from tests/"""
+        fuzz(range(400), 40)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,3 @@
+#!/bin/sh
+# see fake_ssh in helpers.py
+. "${0%/*}/ssh.sh"
