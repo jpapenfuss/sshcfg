@@ -1280,7 +1280,7 @@ class App:
         self.agreed = agreed
         self.checked = agreed is not False  # did ssh get to look last time
         self.doc = store.load()
-        self.note, self.note_good = "", False
+        self.note, self.note_good, self.note_bad = "", False, False
         self.filter = ""
         self.errors = 0
         self.quitting = False
@@ -1310,7 +1310,10 @@ class App:
             curses.use_default_colors()  # or curses paints everything white on black
         if curses.has_colors() and not os.environ.get("NO_COLOR"):
             # the terminal's own palette, so it fits whatever theme they run
-            names = (curses.COLOR_CYAN, curses.COLOR_YELLOW, curses.COLOR_GREEN, curses.COLOR_RED)
+            # yellow on white is nearly invisible. Few terminals set this, the rest keep yellow
+            light = os.environ.get("COLORFGBG", "").rpartition(";")[2] in ("7", "15")
+            names = (curses.COLOR_CYAN, curses.COLOR_MAGENTA if light else curses.COLOR_YELLOW,
+                     curses.COLOR_GREEN, curses.COLOR_RED)
             for n, color in enumerate(names, 1):
                 curses.init_pair(n, color, -1)
             self.accent, self.warn, self.good, self.bad = (curses.color_pair(n) for n in range(1, 5))
@@ -1351,8 +1354,9 @@ class App:
         nth = before.index(row.label) if row.label in before else 0
         return after[min(nth, len(after) - 1)] if after else None
 
-    def message(self, text: str, good: bool = False) -> None:
-        self.note, self.note_good = text, good
+    def message(self, text: str, good: bool = False, bad: bool = False) -> None:
+        """good: it's done. bad: can't save. Neither: a heads-up."""
+        self.note, self.note_good, self.note_bad = text, good, bad
 
     # widgets
 
@@ -1577,7 +1581,7 @@ class App:
         top = next((l for l in reversed(self.layers) if l.help), None)
         if top:
             caption, help = top.caption, top.help
-        color = self.good if self.note_good else self.warn
+        color = self.good if self.note_good else self.bad if self.note_bad else self.warn
         note = wrap(self.note, w - 3) if self.note else []
         if len(note) > 4:
             note[3:] = [fit(note[3], w - 4) + "~"]
@@ -1913,7 +1917,8 @@ class App:
             self.message("Nothing to undo here, go back to the host list first." if self.undos else "Nothing to undo.")
             return
         before, self.problems, what, gone, came_from = self.undos.pop()
-        self.revert(before, f"Undid: {what}")
+        self.revert(before)
+        self.message(f"Undid: {what}", good=True)
         self.focus = gone or self.focus
         self.refresh_rows()
         if came_from and not self.focus:  # took back an added host, so return to where they were
@@ -1963,7 +1968,7 @@ class App:
             if self.problems:
                 self.refresh_rows()  # an included file may have changed
                 text, row = self.blame(self.problems[0])
-                self.message(f"Can't save, ssh rejects {text}")
+                self.message(f"Can't save, ssh rejects {text}", bad=True)
                 if row and len(self.layers) == 1:  # not from inside a form
                     self.focus = row
                     self.filter = self.filter if row in self.visible() else ""
@@ -1975,7 +1980,7 @@ class App:
                 known = "It rejected this before, make sure it's fixed: " + self.problems[0].text
                 lines = [[(known, self.warn)]] + lines
         except OSError as e:
-            self.message(f"Can't save: {e.strerror}")
+            self.message(f"Can't save: {e.strerror}", bad=True)
             return False
         try:
             if self.store.changed_on_disk() and self.confirm("The config changed on disk", [
@@ -1997,7 +2002,7 @@ class App:
                 return False
             backup = self.store.save(self.doc)
         except OSError as e:
-            self.message(f"Can't save: {e.strerror}")
+            self.message(f"Can't save: {e.strerror}", bad=True)
             return False
         self.changed = None
         self.message(f"Saved. Backup: {tilde(backup)}" if backup else "Saved.", good=True)
@@ -2097,7 +2102,7 @@ class App:
                             {"y": "remove", "n": "cancel"}) == "y" and self.apply(
                     lambda: set_patterns(self.doc, self.doc.blocks()[index], rest), None, f"removing {row.alias}",
                     row):
-                self.message(gone)
+                self.message(gone, good=True)
             return
         lines = [l.raw.rstrip("\r\n") for l in delete_lines(self.doc, row.block)]
         if any(l.key == "include" for l in row.block.options):
@@ -2105,7 +2110,7 @@ class App:
         actions = {"y": "delete", "n": "cancel"}
         if self.confirm(f"Delete {row.label}?", warning + lines, actions) == "y" and self.apply(
                 lambda: delete_block(self.doc, self.doc.blocks()[index]), None, f"deleting {row.label}", row):
-            self.message(gone)
+            self.message(gone, good=True)
 
     # forms. index None is the Host * block, which may not exist yet
 
@@ -2165,7 +2170,8 @@ class App:
     def removed(self, done: bool, what: str) -> None:
         if done and not self.note:
             # a long one would push the undo part off the screen
-            self.message(f"Removed {what if cells(what) <= 100 else fit(what, 100) + '...'}. U brings it back.")
+            self.message(f"Removed {what if cells(what) <= 100 else fit(what, 100) + '...'}. U brings it back.",
+                         good=True)
 
     def unset(self, index: int | None, field: Field, alias: str | None) -> bool:
         """False, with the reason on screen, if there's nothing here to unset."""
@@ -2362,7 +2368,7 @@ class App:
                     if unset() and len(self.undos) > before and not self.note:
                         name = items[at].caption
                         name = FIELD[name.lower()].label if name.lower() in FIELD else name
-                        self.message(f"{name} unset. U brings it back.")
+                        self.message(f"{name} unset. U brings it back.", good=True)
                 elif key in ENTER or key == " ":
                     row_to = edit()
                     if isinstance(row_to, str):  # it has a row of its own
@@ -2533,9 +2539,11 @@ class App:
             while True:
                 wide, _ = column_widths([(name, info) for name, _, info, _ in rows] or [("", "")],
                                         self.scr.getmaxyx()[1] - 14)
-                items = [Item(f"[{'*' if on else ' '}] {pad(name, wide)}  {info}") for name, _, info, on in rows]
+                items = [Item([(f"[{'*' if on else ' '}] {pad(name, wide)}  ", 0),
+                               (info, self.bad if info == "not found" else 0)]) for name, _, info, on in rows]
+                size = wide + 10 + max((cells(clean(r[2])) for r in rows), default=0), len(rows) + 1
                 at, key = self.popup(field.label, items + [Item("    Enter a path...")],
-                                     "Enter use  Space pick several  Esc cancel", at)
+                                     "Enter use  Space pick several  Esc cancel", at, size=size)
                 if key == ESC:
                     return
                 if at == len(rows) and (key in ENTER or key == " "):
@@ -2576,10 +2584,11 @@ class App:
     def say_switched(self, name: str, dropped: list[str], kept: bool, more: bool) -> None:
         """kept: name was in use before. more: other blocks add keys, so it isn't the only one."""
         if len(dropped) == 1 and not kept:
-            self.message(f"Now using {name} instead of {dropped[0]}. U switches back.")
+            self.message(f"Now using {name} instead of {dropped[0]}. U switches back.", good=True)
             return
         what, them = (dropped[0], "it") if len(dropped) == 1 else (f"{len(dropped)} others", "them")
-        self.message(f"Now using {'' if more else 'only '}{name}, removed {what}. U brings {them} back.")
+        self.message(f"Now using {'' if more else 'only '}{name}, removed {what}. U brings {them} back.",
+                     good=True)
 
     def edit_list(self, index: int | None, field: Field, alias: str | None) -> None:
         at = 0
@@ -2722,8 +2731,10 @@ class App:
                 selected = next(i for i, r in enumerate(rows) if r is self.focus)
             names = ("Alias", "Address", "User", "Key")
             # sized for every row, so filtering doesn't move the columns
-            widths = column_widths([names] + [r.text() for r in self.rows], self.scr.getmaxyx()[1] - 6)
-            table = [(" " * GAP).join(pad(c, n) for c, n in zip(cols, widths))
+            # a row that's only a label can run across, or a long Match squeezes every address
+            widths = column_widths([names] + [r.text() for r in self.rows if any(r.text()[1:])],
+                                   self.scr.getmaxyx()[1] - 6)
+            table = [(" " * GAP).join(pad(c, n) for c, n in zip(cols, widths)) if any(cols[1:]) else cols[0]
                      for cols in [names] + [r.text() for r in rows]]
             # looked up now, an edit can replace the lines while we're still painted under a popup
             docs = [self.doc] + [s.doc for s in self.sources]

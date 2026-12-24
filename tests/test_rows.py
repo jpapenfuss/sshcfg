@@ -1,4 +1,5 @@
 import os
+import re
 import unittest
 
 from helpers import Term, load, write
@@ -264,6 +265,75 @@ class TextTests(RowCase):
         t.send("/", "Find:")
         t.send("q" * 90 + "END")
         self.assertIn("qEND no match", t.redraw())
+
+
+class ColorTests(RowCase):
+    """Green: done. Yellow: heads-up. Red: broken."""
+    RED, GREEN, YELLOW, MAGENTA = "31", "32", "33", "35"
+    TERM = {"TERM": "xterm-256color", "NO_COLOR": "", "COLORFGBG": ""}
+
+    def color(self, t, text):
+        t.redraw()
+        screen = t.out[max(t.out.rfind(b"\x1b[H\x1b[J"), t.out.rfind(b"\x1b[H\x1b[2J")):].decode()
+        self.assertIn(text, screen)
+        return re.findall(r"\x1b\[(3\d|)m", screen[:screen.index(text)])[-1]  # "" is a reset
+
+    def test_done_is_green(self):
+        t = self.start("Host web1\n  User u\n  Port 22\nHost b\n  User u\n", **self.TERM)
+        self.pick(t, "b", "d")
+        t.wait_for("Delete b?")
+        t.send("y", "Deleted b")
+        self.assertEqual(self.color(t, "Deleted b"), self.GREEN)
+        t.send("u", "Undid")
+        self.assertEqual(self.color(t, "Undid"), self.GREEN)
+        t.send("u", "Nothing to undo")
+        self.assertEqual(self.color(t, "Nothing to undo"), self.YELLOW)
+        self.pick(t, "web1", "e")
+        self.pick(t, "Port", "x")
+        t.wait_for("Port unset")
+        self.assertEqual(self.color(t, "Port unset"), self.GREEN)
+
+    def test_cannot_save_is_as_red_as_the_title_says(self):
+        t = self.edit("web1", "Host web1\n  User u\n", **self.TERM)
+        self.pick(t, "Connect timeout")
+        self.type(t, "abc")
+        t.wait_for("ssh doesn't accept this")
+        t.send("a", "can't save")
+        t.send("s", "Can't save, ssh rejects")
+        self.assertEqual(self.color(t, "1 error, can't save"), self.RED)
+        self.assertEqual(self.color(t, "Can't save, ssh rejects"), self.RED)
+        t.send("j")
+        t.send("x", "Already unset")
+        self.assertEqual(self.color(t, "Already unset"), self.YELLOW)
+
+    def test_missing_key_is_red_in_the_picker_too(self):
+        t = self.edit("web1", "Host web1\n  IdentityFile ~/.ssh/one\n  IdentityFile ~/.ssh/two\n", **self.TERM)
+        self.pick(t, "Identity files")
+        t.wait_for("Esc cancel")
+        t.send("j", "> [*] ~/.ssh/two")
+        t.redraw()
+        self.box(t)
+        self.assertEqual(self.color(t, "not found\x1b"), self.RED)
+
+    def test_no_yellow_on_white(self):
+        for value, color in (("0;15", self.MAGENTA), ("0;default;15", self.MAGENTA), ("15;0", self.YELLOW)):
+            t = self.start("Host web1\n  User u\n", **{**self.TERM, "COLORFGBG": value})
+            t.send("s", "Nothing to save")
+            self.assertEqual(self.color(t, "Nothing to save"), color, value)
+            t.close()
+
+
+class ColumnTests(RowCase):
+    def test_labels_do_not_squeeze_the_addresses(self):
+        address = "api.prod.us-east-1.example.com"
+        label = "Match originalhost git user someone"
+        t = self.start(f"Host api\n  HostName {address}\n  User ops\n  IdentityFile ~/.ssh/id_work\n"
+                       f"{label}\n  Port 22\nHost *.x\n  User u\n")
+        self.size(t, 60, 24)
+        self.assertIn(address + " ops", t.screen())
+        self.assertIn(label, t.screen())
+        user = next(l for l in t.lines() if "Alias" in l).index("User")
+        self.assertEqual(next(l for l in t.lines() if " *.x " in l)[user:], "u")
 
 
 if __name__ == "__main__":

@@ -133,7 +133,7 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
 - The smallest usable terminal is 60x10. The help text needs a few more rows than that.
 
-`NO_COLOR` turns colors off.
+`NO_COLOR` turns colors off. Yellow turns magenta on a light background if the terminal announces it in `COLORFGBG`, like iTerm2 does.
 
 ## Tests
 
