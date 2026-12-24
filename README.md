@@ -140,7 +140,7 @@ Until you save, the next host you edit opens at the setting you changed last. Ha
 
 ## Finding a host
 
-Press `/`, type part of the name and press `Enter`. The best match is on top and selected: the exact alias first, then aliases that start with what you typed, then ones with a word that does (after `-`, `.` or `_`), then ones that have it anywhere, then matches in the address, user or key.
+Press `/`, type part of the name and press `Enter`. The best match is on top and selected: the exact alias first, then aliases that start with what you typed, then ones with a word that does (after `-`, `.` or `_`), then ones that have it anywhere, then matches in the address, user, key or note.
 
 With several words all of them have to match, and the first one decides the order. What matched is underlined. `Ctrl-N` and `Ctrl-P` move while you type, in pickers and in the form's search too. `Tab` keeps the filter so you can use the other keys.
 
@@ -152,6 +152,12 @@ With several words all of them have to match, and the first one decides the orde
 sshcfg remembers which hosts you connect to from its list, so `O` can put those on top and the preview can say when you last used one. It's in `~/.local/state/sshcfg/state.json`, or under `$XDG_STATE_HOME`, and only you can read it. It holds the alias, last use and number of uses per config, plus the order you picked. Nothing goes in your ssh config.
 
 `O` also has `Forget recent hosts` and `Turn history off`, which forgets them too. Deleting the file is fine as well, but turns history back on.
+
+## Undo and changes
+
+`U` undoes one step at a time, `Ctrl-R` redoes it. On the list, undo and redo select the host they changed. A new change clears what you could redo.
+
+`H` lists every change since the last save with its diff, newest first. `B` goes back to before the selected one, after asking, and that undoes the newer ones too. Undone changes stay in the list until you change something else.
 
 ## Backups
 
@@ -165,10 +171,6 @@ sshcfg remembers which hosts you connect to from its list, so `O` can put those 
 Restoring is an edit like any other: `U` undoes it, and the real file stays as it is until you save.
 
 Dates come from the file names. If your clock was wrong when you saved, so is the order.
-
-On the list, undo and redo select the host they changed. A new change clears what you could redo.
-
-`H` lists every change since the last save with its diff, newest first. `B` goes back to before the selected one, after asking, and that undoes the newer ones too. Undone changes stay in the list until you change something else.
 
 ## Changing several hosts
 
@@ -295,7 +297,7 @@ Switched-off settings like `#Port 2222`, headings like `#### PROD ####` and edit
 ```
 
 - On `Defaults` or a wildcard like `*.example.com` it asks for a name to try. That works for any name, also one that isn't in the config.
-- `from` names the line a value comes from. If a `Match` block could have set it, or one setting changes another, there's no `from`.
+- `from` names the line a value comes from, and `L` opens it. If a `Match` block could have set it, or one setting changes another, there's no `from`.
 - Nothing connects and nothing gets looked up. If `CanonicalizeHostname` is on, ssh asks DNS for the full name first, and the view says so.
 - It needs a config ssh accepts, and permission to check it if there's a `Match exec`.
 

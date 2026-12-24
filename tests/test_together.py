@@ -70,6 +70,19 @@ class ScreenTests(EditCase):
         self.pick(t, "Port", "l")
         t.wait_for("No line sets this")
 
+    def test_filter_finds_notes_after_everything_else(self):
+        t = self.start("# the billing box\nHost web1\n\nHost db\n  User billing\n\nHost other\n")
+        t.send("/bill", "Filter: bill")
+        text = t.redraw()
+        self.assertLess(text.index("> db"), text.index("web1"))
+        self.assertNotIn("other", text)
+
+    def test_shared_settings_never_beat_a_host(self):
+        t = self.start("Host web*\n  User x\n\nHost my-web\n")
+        t.send("/web", "Filter: web")
+        self.assertIn("> my-web", t.redraw())
+        self.assertIn("web*", t.screen())
+
     def test_every_new_host_gets_checked(self):
         write(os.path.join(self.home, ".zsh_history"), "ssh u@one.lan\nssh -o ControlPath=%Z u@two.lan\n")
         t = self.start("Host a\n")

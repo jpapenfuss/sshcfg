@@ -24,7 +24,8 @@ End goal: manage the whole ssh config environment. v1 focuses on `~/.ssh/config`
 
 ## Non-goals (v1)
 
-- Editing `Match` blocks or `Include`d files: shown read-only. Editing included files is a later goal, so don't bake in a one-file assumption where avoiding it is free
+- Editing `Include`d files: shown read-only for now. That's a later goal, so don't bake in a one-file assumption where avoiding it is free
+- **[call]** Editing `Match` blocks: shown read-only
 - Generating, deleting or copying keys
 - Managing `known_hosts`, `authorized_keys` or the agent
 - Reordering blocks, except moving `Host *` to the end as a fix under Problems
