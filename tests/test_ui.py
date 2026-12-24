@@ -1,0 +1,212 @@
+import os
+import signal
+import tempfile
+import unittest
+
+from helpers import Tui, fake_ssh, load, write
+
+m = load()
+
+CONFIG = """\
+Host web1
+  HostName 10.0.0.5
+  User deploy
+  IdentityFile ~/.ssh/id_work
+
+Host bastion
+  HostName b.example.com
+
+Host *.x
+  User u
+
+Match user git
+  Port 22
+
+Host *
+  Compression yes
+"""
+
+
+class UiCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = os.path.realpath(tmp.name)
+        self.ssh_dir = os.path.join(self.home, ".ssh")
+        os.mkdir(self.ssh_dir, 0o700)
+        self.config = os.path.join(self.ssh_dir, "config")
+        self.bin = os.path.join(self.home, "bin")
+        fake_ssh(self.bin)
+
+    def start(self, text=CONFIG, expect="Enter", **env):
+        if text is not None:
+            write(self.config, text)
+        tui = Tui(self.config, self.home, self.bin, **env)
+        self.addCleanup(tui.close)
+        if expect:
+            tui.wait_for(expect)
+        return tui
+
+    def temps(self):
+        return [n for n in os.listdir(self.ssh_dir) if ".sshcfg-" in n]
+
+    def text(self):
+        with open(self.config) as f:
+            return f.read()
+
+
+class ListTests(UiCase):
+    def test_columns_and_connect(self):
+        t = self.start()
+        t.wait_for("bastion")
+        for word in ("web1", "10.0.0.5", "deploy", "id_work", "Defaults (Host *)", "Match user git"):
+            self.assertIn(word, t.screen())
+        t.send("\r")
+        t.until(lambda: t.connects() == [f"-F {self.config} -- web1"], "no connect")
+        t.wait_for("bastion")
+        t.send("j\r")
+        t.until(lambda: t.connects()[1:] == [f"-F {self.config} -- bastion"], "list not back")
+
+    def test_ssh_failure_waits(self):
+        t = self.start(FAKE_DO="echo kaboom", FAKE_RC="255")
+        t.send("\r", "Press any key")
+        self.assertIn("kaboom", t.screen())
+        t.send("x", "bastion")
+
+    def test_remote_failure_does_not_wait(self):
+        t = self.start(FAKE_DO="echo hello", FAKE_RC="1")
+        t.send("\r")
+        t.until(lambda: b"hello" in t.out and "bastion" in t.screen(), "list not back")
+        self.assertNotIn(b"Press any key", t.out)
+
+    def test_ctrl_c_stops_ssh_only(self):
+        t = self.start(FAKE_DO="echo ready; exec sleep 20")
+        t.send("\r")
+        t.until(lambda: b"ready" in t.out, "ssh never ran")
+        t.send("\x03")
+        t.until(lambda: "bastion" in t.screen(), "list not back")
+
+    def test_patterns_and_match_do_not_connect(self):
+        t = self.start()
+        t.send("jj\r", "can't connect")
+        t.send("j\r", "can't connect")
+        self.assertEqual(t.connects(), [])
+
+    def test_included_host(self):
+        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
+        t = self.start(f"Include {inc}\nHost a\n")
+        t.wait_for("db1")
+        t.wait_for("[ro]")
+        t.send("j\r")
+        t.until(lambda: t.connects() == [f"-F {self.config} -- db1"], "no connect")
+
+    def test_filter(self):
+        t = self.start()
+        t.send("/bas")
+        t.wait_for("Filter: bas")
+        screen = t.redraw()
+        self.assertIn("bastion", screen)
+        self.assertNotIn("web1", screen)
+        t.send("\r")
+        t.until(lambda: len(t.connects()) == 1, "no connect")
+        self.assertTrue(t.connects()[0].endswith("bastion"))
+        t.wait_for("bastion")
+        t.send("\x1b", "web1")
+
+    def test_filter_matches_address_and_user(self):
+        t = self.start()
+        t.send("/10.0")
+        t.wait_for("Filter: 10.0")
+        self.assertNotIn("bastion", t.redraw())
+
+    def test_signals_clean_up(self):
+        for sig in (signal.SIGHUP, signal.SIGTERM):
+            t = self.start()
+            self.assertEqual(len(self.temps()), 1)
+            os.kill(t.pid, sig)
+            self.assertEqual(t.wait_exit(), 128 + sig)
+            self.assertEqual(self.temps(), [])
+
+    def test_long_list_scrolls(self):
+        self.assertEqual(m.scroll_top(60, 0, 20), 41)
+        self.assertEqual(m.scroll_top(5, 41, 20), 5)
+        self.assertEqual(m.scroll_top(30, 20, 20), 20)
+        t = self.start("".join(f"Host h{n:03}\n" for n in range(100)))
+        t.send("j" * 60)
+        t.pump(0.3)
+        screen = t.redraw()
+        self.assertIn("h060", screen)
+        self.assertNotIn("h000", screen)
+        t.send("\r")
+        t.until(lambda: len(t.connects()) == 1, "no connect")
+        self.assertTrue(t.connects()[0].endswith("h060"))
+
+    def test_resize(self):
+        t = self.start()
+        t.resize(5, 40)
+        t.wait_for("Terminal too small")
+        t.resize(24, 80)
+        t.wait_for("bastion")
+
+    def test_no_config_yet(self):
+        t = self.start(None, "No hosts yet")
+        t.send("q")
+        self.assertEqual(t.wait_exit(), 0)
+        self.assertFalse(os.path.exists(self.config))
+        self.assertEqual(self.temps(), [])
+
+    def test_ctrl_c_quits(self):
+        t = self.start()
+        t.send("\x03")
+        self.assertEqual(t.wait_exit(), 0)
+
+
+class StartupTests(UiCase):
+    def refused(self, t):
+        self.assertEqual(t.wait_exit(), 1)
+        self.assertNotIn(Tui.CLEAR, t.out)
+        self.assertEqual(self.temps(), [])
+
+    def test_bad_config_is_refused(self):
+        t = self.start("Host a\n  Prot 22\n", "line 2")
+        self.assertIn("prot", t.screen())
+        self.refused(t)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_unreadable_include_is_refused(self):
+        inc = write(os.path.join(self.home, "inc"), "", 0)
+        self.refused(self.start(f"Include {inc}\n", inc))
+
+    def test_no_ssh_is_refused(self):
+        write(self.config, CONFIG)
+        os.remove(os.path.join(self.bin, "ssh"))
+        run = m.subprocess.run([m.sys.executable, m.__file__, "-F", self.config], capture_output=True, text=True,
+                               env={"PATH": self.bin, "HOME": self.home})
+        self.assertEqual(run.returncode, 1)
+        self.assertIn("ssh not found", run.stderr)
+
+    def exec_config(self):
+        self.marker = os.path.join(self.home, "marker")
+        return f'Match exec "touch {self.marker}"\n  User x\n'
+
+    def test_match_exec_declined(self):
+        t = self.start(self.exec_config(), "[y/N]")
+        self.assertNotIn(Tui.CLEAR, t.out)
+        t.send("n\r", "Not checked by ssh")
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_match_exec_accepted(self):
+        t = self.start(self.exec_config(), "[y/N]")
+        t.send("y\r", "Match exec")
+        t.wait_for("Enter")
+        self.assertTrue(os.path.exists(self.marker))
+        self.assertNotIn("Not checked", t.screen())
+
+    def test_bad_config_never_opens_after_consent(self):
+        t = self.start(self.exec_config() + "  Prot 1\n", "[y/N]")
+        t.send("y\r", "line 3")
+        self.refused(t)
+
+
+if __name__ == "__main__":
+    unittest.main()

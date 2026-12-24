@@ -2,15 +2,25 @@
 """Manage ~/.ssh/config from the terminal."""
 from __future__ import annotations
 
+import argparse
+import curses
 import difflib
 import getpass
 import glob
+import locale
 import os
 import pwd
 import re
+import shutil
+import signal
 import subprocess
+import sys
 import tempfile
+import termios
+import textwrap
 import time
+import tty
+import unicodedata
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -751,3 +761,319 @@ class Store:
             os.unlink(self.copy)
         except FileNotFoundError:
             pass
+
+
+# --- interface ---
+
+ENTER = ("\n", "\r", curses.KEY_ENTER)
+BACKSPACE = ("\b", "\x7f", curses.KEY_BACKSPACE)
+ESC, CTRL_C, CTRL_L = "\x1b", "\x03", "\x0c"
+NOT_CHECKED = "Not checked by ssh"
+
+
+def scroll_top(selected: int, top: int, height: int) -> int:
+    if selected < top:
+        return selected
+    return max(top, selected - height + 1)
+
+
+def clean(text: str) -> str:
+    """Config text can hold anything, don't let it near the terminal raw."""
+    return "".join(c if c.isprintable() else " " if c == "\t" else "?" for c in text)
+
+
+def fit(text: str, width: int) -> str:
+    out, used = [], 0
+    for c in clean(text):
+        used += 0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in "WF" else 1
+        if used > width:
+            break
+        out.append(c)
+    return "".join(out)
+
+
+def columns(cells: list[tuple[str, int]]) -> str:
+    out = []
+    for text, width in cells:
+        text = clean(text)
+        if len(text) > width:
+            text = text[:width - 1] + "~"
+        out.append(text.ljust(width))
+    return "  ".join(out)
+
+
+class App:
+    def __init__(self, stdscr, store: Store, config_arg: str | None, checked: bool = True):
+        self.scr = stdscr
+        self.store = store
+        self.config_arg = config_arg
+        self.checked = checked
+        self.doc = store.load()
+        self.note = ""
+        self.filter = ""
+        self.errors = 0
+        self.refresh_rows()
+        curses.raw()  # ctrl-c arrives as a key, and ssh still gets the real thing
+        self.cursor(0)
+        self.title_attr = curses.A_REVERSE
+        if curses.has_colors():
+            curses.use_default_colors()
+            curses.init_pair(1, curses.COLOR_YELLOW, -1)
+            self.note_attr = curses.color_pair(1) | curses.A_BOLD
+        else:
+            self.note_attr = curses.A_BOLD
+
+    def refresh_rows(self) -> None:
+        self.sources = load_includes(self.doc, os.path.join(ssh_home(), ".ssh"))[0]
+        self.rows = host_rows(self.doc, self.sources)
+
+    def message(self, text: str) -> None:
+        self.note = text
+
+    # widgets
+
+    def cursor(self, how: int) -> None:
+        try:
+            curses.curs_set(how)
+        except curses.error:
+            pass
+
+    def key(self) -> str | int:
+        try:
+            key = self.scr.get_wch()
+        except curses.error:
+            # interrupted, or the terminal is gone for good
+            self.errors += 1
+            if self.errors > 50:
+                raise SystemExit(1)
+            return curses.KEY_RESIZE
+        self.errors = 0
+        return key
+
+    def put(self, y: int, text: str, attr: int = 0, x: int = 0) -> None:
+        width = self.scr.getmaxyx()[1]
+        try:
+            self.scr.addstr(y, x, fit(text, width - x - 1), attr)
+        except (curses.error, UnicodeEncodeError):
+            pass
+
+    def frame(self, title: str, footer: str) -> tuple[int, int] | None:
+        """Draw the chrome. Returns the body's first row and height."""
+        self.scr.erase()
+        h, w = self.scr.getmaxyx()
+        if h < 10 or w < 60:
+            self.put(0, "Terminal too small")
+            return None
+        tag = "" if self.checked else f"  [{NOT_CHECKED}]"
+        self.put(0, f" {title}{tag}".ljust(w), self.title_attr)
+        foot = textwrap.wrap(footer, w - 3) or [""]
+        note = textwrap.wrap(clean(self.note), w - 3)[:4]
+        for i, line in enumerate(note):
+            self.put(h - len(foot) - len(note) + i, " " + line, self.note_attr)
+        for i, line in enumerate(foot):
+            self.put(h - len(foot) + i, " " + line, curses.A_DIM)
+        return 2, h - 2 - len(foot) - len(note)
+
+    def menu(self, title: str, items: list[str], footer: str, selected: int = 0, header: str = "",
+             empty: str = "", typing: bool = False) -> tuple[int, str | int]:
+        """Move around until some other key is pressed. Returns the selection and that key."""
+        top, full = 0, True
+        while True:
+            if full:
+                self.scr.clear()
+            selected = max(0, min(selected, len(items) - 1))
+            body = self.frame(title, footer)
+            page = 1
+            if body:
+                y, page = body
+                self.put(1, " " + header, curses.A_BOLD)
+                top = scroll_top(selected, min(top, max(0, len(items) - page)), page)
+                for i, item in enumerate(items[top:top + page]):
+                    here = top + i == selected
+                    self.put(y + i, ("> " if here else "  ") + item, curses.A_REVERSE if here else 0)
+                if not items:
+                    self.put(y, "  " + empty)
+            self.scr.refresh()
+            key = self.key()
+            full = key in (curses.KEY_RESIZE, CTRL_L)
+            if full:
+                continue
+            self.note = ""
+            moves = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page,
+                     curses.KEY_HOME: -len(items), curses.KEY_END: len(items)}
+            if not typing:
+                moves.update({"k": -1, "j": 1})
+            if key not in moves:
+                return selected, key
+            selected += moves[key]
+
+    # host list
+
+    def visible(self) -> list[Row]:
+        want = self.filter.lower()
+        return [r for r in self.rows if any(want in x.lower() for x in (r.label, r.hostname, r.user))]
+
+    def row_text(self, row: Row) -> str:
+        return self.list_columns(row.label, row.hostname, row.user, row.key) + self.row_tag(row)
+
+    def row_tag(self, row: Row) -> str:
+        if row.source:
+            return f"  [ro] {tilde(row.source)}"
+        return "  [ro]" if row.block.kind == "match" else ""
+
+    def list_columns(self, *cells: str) -> str:
+        w = self.scr.getmaxyx()[1]
+        return columns([(c, max(8, int(w * share))) for c, share in zip(cells, (.22, .24, .13, .14))])
+
+    def run(self) -> None:
+        selected, typing = 0, False
+        while True:
+            rows = self.visible()
+            title = f"sshcfg  {tilde(self.store.target)}"
+            if self.store.modified(self.doc):
+                title += "  [modified]"
+            if typing or self.filter:
+                title += f"  Filter: {self.filter}"
+            footer = "Enter connect  Tab keep filter  Esc clear" if typing else self.FOOTER
+            empty = "Nothing matches." if self.filter else "No hosts yet. Press A to add one."
+            selected, key = self.menu(title, [self.row_text(r) for r in rows], footer, selected,
+                                      self.list_columns(" Host", " HostName", " User", " Key"), empty, typing)
+            row = rows[selected] if rows else None
+            if key in ENTER:
+                typing = False
+                if row:
+                    self.connect(row)
+            elif key == ESC:
+                self.filter, typing = "", False
+            elif key == CTRL_C:
+                if self.quit():
+                    return
+            elif typing:
+                if key == "\t":
+                    typing = False
+                elif key in BACKSPACE:
+                    self.filter = self.filter[:-1]
+                elif isinstance(key, str) and key.isprintable():
+                    self.filter += key
+                    selected = 0
+            elif key == "/":
+                typing = True
+            elif isinstance(key, str) and self.command(key.lower(), row):
+                return
+
+    FOOTER = "Enter connect  / filter  Q quit"
+
+    def command(self, key: str, row: Row | None) -> bool:
+        """Returns True to leave the program."""
+        return key == "q" and self.quit()
+
+    def quit(self) -> bool:
+        return True
+
+    def connect(self, row: Row) -> None:
+        if not row.alias:
+            self.message(f"{row.label}: can't connect, it isn't a single host")
+            return
+        self.scr.erase()
+        self.scr.refresh()
+        curses.endwin()
+        # a handler, not SIG_IGN: ssh would inherit that and shrug off ctrl-c
+        old = signal.signal(signal.SIGINT, lambda *_: None)
+        try:
+            status = subprocess.call(ssh_command(row.alias, self.config_arg))
+            if status == 255:  # ssh's own failure, not the remote command's
+                self.any_key("\nPress any key to go back.")
+        except OSError as e:
+            self.message(f"can't run ssh: {e.strerror}")
+        finally:
+            signal.signal(signal.SIGINT, old)
+            self.scr.refresh()
+            curses.flushinp()
+            self.cursor(0)
+
+    @staticmethod
+    def any_key(prompt: str) -> None:
+        saved = termios.tcgetattr(0)
+        try:
+            tty.setcbreak(0)  # flushes input, so do it before asking
+            print(prompt, end="", flush=True)
+            os.read(0, 1)
+        finally:
+            termios.tcsetattr(0, termios.TCSADRAIN, saved)
+
+
+# --- startup ---
+
+def fail(text: str) -> int:
+    print(f"sshcfg: {text}", file=sys.stderr)
+    return 1
+
+
+def ask_match_exec() -> bool:
+    print("This config has Match exec, or an Include sshcfg can't follow.\n"
+          "Checking it with ssh runs any Match exec commands in it.")
+    return input("Check it? [y/N] ").strip().lower() in ("y", "yes")
+
+
+def _terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="sshcfg", description="Manage ~/.ssh/config.")
+    parser.add_argument("-F", metavar="file", dest="config", help="use this config instead of ~/.ssh/config")
+    config = parser.parse_args(argv).config
+    path = config or os.path.join(ssh_home(), ".ssh", "config")
+    locale.setlocale(locale.LC_ALL, "")
+
+    if not shutil.which("ssh"):
+        return fail("ssh not found")
+    exists = os.path.exists(path)
+    checked = True
+    try:
+        data = b""
+        if exists:
+            with open(path, "rb") as f:
+                data = f.read()
+        doc = Document.from_bytes(data)
+        sources, errors, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"))
+        if has_match_exec(doc, sources) or notes:
+            checked = ask_match_exec()
+        problems = [Problem(None, e) for e in errors]
+        if checked:
+            try:
+                problems = check_config(path, doc) if exists else []
+            except NotChecked:
+                checked = False
+    except OSError as e:
+        return fail(f"{path}: {e.strerror}")
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return 1
+    if problems:
+        fail(f"ssh rejects {path}, fix it in an editor first:")
+        for p in problems:
+            print(f"  line {p.line}: {p.text}" if p.line else f"  {p.text}", file=sys.stderr)
+        return 1
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        return fail("needs a terminal")
+
+    os.environ.setdefault("ESCDELAY", "25")
+    for sig in (signal.SIGHUP, signal.SIGTERM):
+        signal.signal(sig, _terminate)
+    store = None
+    try:
+        store = Store(path)
+        curses.wrapper(lambda scr: App(scr, store, config, checked).run())
+    except OSError as e:
+        return fail(f"{path}: {e.strerror}")
+    except curses.error as e:
+        return fail(f"can't use this terminal: {e}")
+    finally:
+        if store:
+            store.close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
