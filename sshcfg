@@ -2488,7 +2488,8 @@ def way_forward(text: str) -> str:
     match = _FORWARD.fullmatch(text)
     if not match:
         raise ValueError("Type a port like 5432, two like 8080:80, or port:host:port like 8080:db1:80.")
-    if any(not 0 < int(port) < 65536 for port in re.findall(r"(?:^|:)(\d+)$", match[1]) + re.findall(r":(\d+)$", match[2])):
+    ports = re.findall(r"(?:^|:)(\d+)$", match[1]) + re.findall(r":(\d+)$", match[2])
+    if any(not 0 < int(port) < 65536 for port in ports):
         raise ValueError("Ports go from 1 to 65535.")
     return text
 
@@ -2505,7 +2506,8 @@ def way_overrides(way: Way, got: dict[str, list[str]]) -> dict[str, str]:
     def says(key: str) -> str:
         return got.get(key, ["none"])[0].lower()
     out = {}
-    if says("controlpath") != "none" and (way.user or way.key or way.jump or way.port or way.debug or way.do == "forward"):
+    alone = way.user or way.key or way.jump or way.port or way.debug or way.do == "forward"
+    if alone and says("controlpath") != "none":
         # over a connection that's already open these do nothing, and a forward could outlive us
         out["controlpath"] = "ControlPath=none"
     if way.do != "connect":
@@ -2679,7 +2681,8 @@ class Ways:
         if f'Shell "{NO_SHELL}"' in run.stderr:
             raise NotChecked("there's a Match exec nobody agreed to run")
         # -v talks on stderr too, and so does a missing terminal
-        said = [l.strip() for l in run.stderr.splitlines() if l.strip() and not re.match(r"debug\d|Pseudo-t|OpenSSH_", l)]
+        said = [l.strip() for l in run.stderr.splitlines()
+                if l.strip() and not re.match(r"debug\d|Pseudo-t|OpenSSH_", l)]
         raise Rejected(Problem(None, said[-1] if said else f"ssh exited with status {run.returncode}"))
 
     def offered(self, got: dict[str, list[str]]) -> list[str]:
@@ -8857,7 +8860,8 @@ class App:
         """
         w = self.scr.getmaxyx()[1]
         command: list[Text] = [[(part, curses.A_BOLD)] for part in wrap(way_text(plan.args), w - 3)]
-        said = [(f"ssh won't take this: {plan.error}", self.bad)] * bool(plan.error) + [(n, self.warn) for n in plan.notes]
+        said = [(f"ssh won't take this: {plan.error}", self.bad)] * bool(plan.error)
+        said += [(n, self.warn) for n in plan.notes]
         more: list[Text] = [[(part, color)] for text, color in said for part in wrap(text, w - 3)]
         room = max(1, height - 1 - min(wanted, max(3, height // 2)))
         more = more[:max(0, room - 1)]  # a warning matters more than the end of the command
@@ -8895,7 +8899,8 @@ class App:
             "run": ("Run it", "When it's done you see what it said, and a key brings you back."),
             "browse": ("Browse files", "ls and cd look around, get and put copy files, bye brings you back."),
             "forward": ("Open the forwards", "They stay open until you press Ctrl-C.")}[way.do]
-        rows.append(("go", Item([(start, curses.A_BOLD)], "", start, f"Logs in to {' '.join([ways.alias, *how])}. {then}")))
+        rows.append(("go", Item([(start, curses.A_BOLD)], "", start,
+                                f"Logs in to {' '.join([ways.alias, *how])}. {then}")))
 
         own = now.get("remotecommand", ["none"])[0]
         ports = [f"{k.replace('forward', '')} {v}" for k in FORWARDS for v in now.get(k, [])]
@@ -8909,8 +8914,8 @@ class App:
                     f"In the config: {', '.join(ports)}." if ports else
                     "" if self.has_forwards(ways) else "The config has none for this host, so it asks for a port."))):
             on = way.do == do
-            rows.append((f"do:{do}", Item([(f"({'*' if on else ' '}) {label}", 0), (f"  {extra}" * (on and bool(extra)),
-                                                                                   curses.A_BOLD)], "What to do", label, help)))
+            text: Text = [(f"({'*' if on else ' '}) {label}", 0), (f"  {extra}" * (on and bool(extra)), curses.A_BOLD)]
+            rows.append((f"do:{do}", Item(text, "What to do", label, help)))
         if way.do == "run":
             rows.append(("terminal", Item(f"    [{'*' if way.terminal else ' '}] Needs a terminal", "What to do",
                                           "Needs a terminal", "For commands that fill the screen or ask you something, "
@@ -8924,21 +8929,21 @@ class App:
         setting("key", "Key", tilde(way.key), with_keys,
                 "Log in with just this key. ssh offers the server no other one, not from the config and not from your "
                 "agent. If the server doesn't want it, it may still ask for a password." + (
-                    " Next to the config ssh would offer its keys too, so the command does without and spells out the rest."
+                    " Next to the config ssh would offer its keys too, so the command does without it and spells out "
+                    "the rest."
                     if NO_CONFIG in ways.plan(way).args else ""))
         setting("jump", "Jump through", "nothing, directly" if way.jump == "none" else way.jump, via or "nothing",
                 "Go through another host, or straight there if there's one in between now. The jump host itself logs in "
                 "with its own settings.")
         if way.do != "browse":
-            where = way.port.rpartition(":")
+            ends = re.fullmatch(r"((?:[\w.*-]+:)?\d+):([\w.-]+:\d+)", way.port)
             setting("port", "Forward a port", way.port, "none extra", (
-                f"What connects to {where[0].rpartition(':')[0]} on this machine ends up at {where[0].rpartition(':')[2]}:"
-                f"{where[2]}, as {ways.alias} sees it." if re.fullmatch(r"(?:[\w.*-]+:)?\d+:[\w.-]+:\d+", way.port) else
+                f"What connects to {ends[1]} on this machine ends up at {ends[2]}, as {ways.alias} sees it." if ends else
                 "Reach a port on the server, or on a machine behind it, from here for as long as you're connected.")
                 + " Forwards in the config open too.")
-        rows.append(("debug", Item([(pad("Debugging output", LABEL - 1) + " ", 0), (f"[{'*' if way.debug else ' '}]", 0)],
-                                   here, "Debugging output", "ssh tells what it does: the address, the keys it tries, what "
-                                   "the server answers. To find out why a login fails.")))
+        rows.append(("debug", Item(f"{pad('Debugging output', LABEL - 1)} [{'*' if way.debug else ' '}]", here,
+                                   "Debugging output", "ssh tells what it does: the address, the keys it tries, what the "
+                                   "server answers. To find out why a login fails.")))
         return rows
 
     def way_change(self, name: str, ways: Ways, way: Way) -> Way:
@@ -8970,8 +8975,8 @@ class App:
         now = ways.now.get("user", [""])[0]
         users = list(dict.fromkeys(filter(None, [now, way.user, *known_users(self.doc, self.sources)])))
         help = "Only this time. X on the row goes back to what the config says."
-        picked = self.choose("User", users + ["Someone else..."], users.index(way.user or now) if way.user or now else None,
-                             "User", help)
+        at = users.index(way.user or now) if way.user or now else None
+        picked = self.choose("User", users + ["Someone else..."], at, "User", help)
         if picked is None:
             return way
         user = users[picked] if picked < len(users) else self.prompt("User", "", "User", help)
@@ -9008,7 +9013,8 @@ class App:
             if not said:
                 return way
             text = said
-            full = os.path.abspath(os.path.expanduser(re.sub(r"^~/\.ssh/(?=[~/])", "", said)))  # typed after the prefill
+            said = re.sub(r"^~/\.ssh/(?=[~/])", "", said)  # typed after the prefill
+            full = os.path.abspath(os.path.expanduser(said))
             if "${" in full:
                 self.message("ssh would fill in the ${ in there. Rename the file, or pick another.")
             elif os.path.isdir(full):
@@ -9093,7 +9099,8 @@ class App:
             status = subprocess.call(plan.args)
             stopped = status in (-signal.SIGINT, 128 + signal.SIGINT)
             # going back wipes what's on the screen, so wait if there's something to read
-            if status == 255 or not stopped and (way.do in ("run", "forward") or way.debug or way.do == "browse" and status):
+            read = way.do in ("run", "forward") or way.debug or way.do == "browse" and status
+            if status == 255 or read and not stopped:
                 ended = f"Ended with status {status}. " if status and way.do == "run" else ""
                 self.any_key(f"\n{ended}Press any key to go back.")
         except OSError as e:
@@ -9106,7 +9113,7 @@ class App:
             self.full = True
 
     def way_copy(self, plan: Plan) -> None:
-        """Offer the command to the terminal's clipboard. Shows it too, there's no telling if the terminal went along."""
+        """Offer the command to the terminal's clipboard. Shows it too, there's no telling if that worked."""
         text = way_text(plan.args)
         if not text.isprintable():  # what they'd paste isn't what they see
             self.message("There are characters in it that don't show, so it isn't safe to paste.")
@@ -9124,8 +9131,9 @@ class App:
         curses.endwin()
         self.bracketed_paste(False)
         try:
-            print(f"\n{text}\n\n" + ("Sent to your terminal's clipboard. Some terminals ignore that and sshcfg can't tell.\n"
-                                     "If pasting gives you something else, select the command above.\n" if sent else
+            print(f"\n{text}\n\n" + ("Sent to your terminal's clipboard. Some terminals\n"
+                                     "ignore that and sshcfg can't tell. If pasting gives you\n"
+                                     "something else, select the command above.\n" if sent else
                                      "This terminal has no clipboard. Select the command above to copy it.\n"))
             self.any_key("Press any key to go back.")
         finally:
@@ -9180,7 +9188,8 @@ class App:
                 continue
             new = [v for v in values if v not in old]
             gone = [v for v in old if v not in values]
-            lines.append(f"{label}: {', '.join(new) or 'unset'}" + (f", instead of {', '.join(gone)}" if gone and new else ""))
+            instead = f", instead of {', '.join(gone)}" if gone and new else ""
+            lines.append(f"{label}: {', '.join(new) or 'unset'}{instead}")
         if not options:
             self.message(" ".join(str(l) for l in lines))
             return
@@ -9190,8 +9199,8 @@ class App:
         others = [p for p in row.block.patterns if p != row.alias]
         if others:
             lines += ["", f"{few(others)} {'share' if len(others) > 1 else 'shares'} these settings and changes too."]
-        if self.confirm(f"Put this in the config for {row.alias}?", lines, {"y": "put it in", "n": "cancel"}) == "y" and \
-                self.set_all(row.block.index, options, row.alias) and not self.note:
+        answer = self.confirm(f"Put this in the config for {row.alias}?", lines, {"y": "put it in", "n": "cancel"})
+        if answer == "y" and self.set_all(row.block.index, options, row.alias) and not self.note:
             self.message("It's in the config now. In the host list, S saves it and U takes it back.", good=True)
 
 
