@@ -87,6 +87,28 @@ class CommandTests(WaysCase):
             _, got = self.result(CONFIG, m.Way(jump="none"), alias)
             self.assertFalse({"proxyjump", "proxycommand"} & set(got), alias)
 
+    def test_directly_works_on_older_ssh(self):
+        """Up to 9.6 at least, -J none leaves a ProxyCommand alone."""
+        for do in ("connect", "browse"):
+            args = m.way_options(m.Way(do=do, jump="none"), {})
+            self.assertEqual(args, ["-o", "ProxyCommand=none"])
+
+    def test_directly_in_the_config(self):
+        host, proxy = "Host web1\n  HostName h\n", "\nHost *\n  ProxyCommand nc %h %p\n"
+        jump = "  ProxyJump b\n"
+        for text, want in ((host + jump, {"proxyjump": ["none"]}),
+                           (host + proxy, {"proxycommand": ["none"]}),
+                           (host + jump + proxy, {"proxycommand": ["none"], "proxyjump": []}),
+                           (host + "  ProxyCommand x\n", {"proxycommand": [], "proxyjump": ["none"]})):
+            with self.subTest(text):
+                row = m.host_rows(doc(text), [])[0]
+                self.assertEqual(m.App.way_keeps(m.App.__new__(m.App), row, m.Way(jump="none")), want)
+                for key, values in want.items():
+                    m.set_values(row.doc, row.doc.blocks()[1], key, values)
+                write(self.config, row.doc.to_bytes().decode())
+                got = self.said(["ssh", "-F", self.config, "--", "web1"])
+                self.assertFalse({"proxyjump", "proxycommand"} & set(got))
+
     def test_i_alone_would_offer_the_configs_keys_too(self):
         """Why way_flat() exists. If ssh ever changes this, it can go."""
         self.ways(CONFIG)

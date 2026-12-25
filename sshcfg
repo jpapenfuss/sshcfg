@@ -2755,7 +2755,7 @@ def find_keys(ssh_dir: str) -> list[Key]:
         return []
     # here because it's slow to import. One ssh-keygen per key adds up, so run several at once
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+    with ThreadPoolExecutor(AT_ONCE) as pool:
         infos = pool.map(lambda k: _key_info(k[0] + ".pub"), keys)
         return [Key(path, name, info) for (path, name), info in zip(keys, infos)]
 
@@ -3631,6 +3631,7 @@ def days_ago(when: int) -> str:
 # --- talking to ssh ---
 
 SSH_TIMEOUT = 5  # CanonicalizeHostname can sit in DNS
+AT_ONCE = min(8, max(4, os.cpu_count() or 1))  # ssh and ssh-keygen we run side by side. They may just be waiting
 
 
 class Problem(NamedTuple):
@@ -3780,7 +3781,7 @@ def check_config(path: str, doc: Document, agreed: bool | None = None,
              for p in b.patterns if is_concrete(p)]
     names = list(dict.fromkeys(names + [a for a in also if a]))
     # several at once, unless that would run their Match exec commands on top of each other
-    size = 1 if agreed else min(8, os.cpu_count() or 1)
+    size = 1 if agreed else AT_ONCE
     if names:
         # here because it's slow to import and most configs don't need it
         from concurrent.futures import ThreadPoolExecutor
@@ -4103,7 +4104,7 @@ def jump_chain(value: str, name: str,
             user, port = ((m[2] or "")[:-1], (m[4] or "").strip(":/")) if m else ("", "")
             more = (("-l", user) if user else ()) + (("-p", port) if port else ())
             if n:  # ssh only reaches the first one by its own rules, the rest go through the one before
-                more += ("-o", "ProxyJump=none")
+                more += ("-o", "ProxyCommand=none")  # see way_options()
             got = ask(host, more) if host else {}
             user, address, port = (got.get(k, [d])[0] for k, d in (("user", user), ("hostname", ""), ("port", port)))
             new.append((Hop(host or part, user, address, port, owner, got.get("proxycommand", [""])[0], "loop" in got), got))
@@ -4294,7 +4295,9 @@ def way_options(way: Way, got: dict[str, list[str]], flat: list[str] | None = No
         # ssh fills in % either way, but -i looks for the file before it does
         args += ["-o", f"IdentityFile={quote_arg(way.key.replace('%', '%%'))}"] if "%" in way.key else ["-i", way.key]
         args += ["-o", "IdentitiesOnly=yes"]
-    if way.jump and flat is None:
+    if way.jump == "none" and flat is None:
+        args += ["-o", "ProxyCommand=none"]  # stops a ProxyJump too. -J none leaves a ProxyCommand alone in 9.6
+    elif way.jump and flat is None:
         args += ["-o", f"ProxyJump={way.jump}"] if sftp else ["-J", way.jump]
     if way.port and not sftp:
         # we say it's for this machine, so never leave that to GatewayPorts
@@ -8539,6 +8542,8 @@ class App:
             self.scr.move(*self.caret)
         self.scr.refresh()
         self.pasting = False
+        if self.outgrown():
+            return None
         key = self.key()
         if self.resized:
             self.resized = False
@@ -8547,6 +8552,18 @@ class App:
             key = ""
         self.full = key in (curses.KEY_RESIZE, CTRL_L)
         return key if ok and not self.full else None
+
+    def outgrown(self) -> bool:
+        """Whether the window got another size while we painted. curses only tells us with the next key then."""
+        try:
+            w, h = os.get_terminal_size(1)
+        except OSError:
+            return False
+        if not w or not h or (h, w) == self.scr.getmaxyx():  # some serial lines say 0
+            return False
+        curses.resizeterm(h, w)
+        self.full = True
+        return True
 
     def put(self, y: int, text: Text, attr: int = 0, x: int = 0, width: int | None = None) -> int:
         """Write text at y, x, cut off at width or the edge of the screen. Returns the column after the text.
@@ -11165,7 +11182,7 @@ class App:
                 if validate(p, names[0], self.agreed, None, more):
                     raise NotChecked(f"it rejects the config for {names[0]}")
             from concurrent.futures import ThreadPoolExecutor  # slow to import, like in check_config
-            with ThreadPoolExecutor(1 if self.agreed else min(8, os.cpu_count() or 1)) as pool:
+            with ThreadPoolExecutor(1 if self.agreed else AT_ONCE) as pool:
                 was, now = (list(pool.map(ask, [(p, n) for n in names])) for p in (self.store.copy, path))
         finally:
             with suppress(OSError):
@@ -15502,7 +15519,12 @@ class App:
             if [os.path.expanduser(v) for v in has("identityfile")] != [way.key.replace("%", "%%")]:
                 out["identityfile"] = [tilde(way.key).replace("%", "%%")]
             out["identitiesonly"] = ["yes"]
-        if way.jump:
+        others = [b for b in relevant(row.doc.blocks(), row.block, row.alias) if b.index != row.block.index]
+        if way.jump == "none" and any(get_values(b, "proxycommand") for b in others):
+            out["proxycommand"] = ["none"]  # ProxyJump none doesn't stop those in OpenSSH 9.6
+            if has("proxyjump"):
+                out["proxyjump"] = []
+        elif way.jump:
             out["proxyjump"] = [way.jump]
             if has("proxycommand"):
                 out["proxycommand"] = []  # whichever comes first wins
