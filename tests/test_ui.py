@@ -235,7 +235,7 @@ class StartupTests(UiCase):
     def test_no_ssh_is_refused(self):
         write(self.config, CONFIG)
         os.remove(os.path.join(self.bin, "ssh"))
-        run = m.subprocess.run([m.sys.executable, m.__file__, "-F", self.config], capture_output=True, text=True,
+        run = m.subprocess.run([m.sys.executable, "-B", m.__file__, "-F", self.config], capture_output=True, text=True,
                                env={"PATH": self.bin, "HOME": self.home})
         self.assertEqual(run.returncode, 1)
         self.assertIn("ssh not found", run.stderr)

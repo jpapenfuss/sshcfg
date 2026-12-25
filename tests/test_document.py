@@ -456,7 +456,7 @@ def fuzz(seeds: Iterable[int], ssh_every: int) -> dict[str, int]:
 
 class FuzzTests(unittest.TestCase):
     def test_random_edits(self):
-        """More: python3 -c 'import test_document as t; print(t.fuzz(range(5000), 10))' from tests/"""
+        """More: python3 -B -c 'import test_document as t; print(t.fuzz(range(5000), 10))' from tests/"""
         fuzz(range(400), 40)
 
 
