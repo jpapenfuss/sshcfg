@@ -237,7 +237,10 @@ class Field(NamedTuple):
 
 def _f(name: str, group: str, label: str, help: str, type: str = "text", syntax: str = "single",
        repeat: str | None = None, choices: str = "", custom: bool = False) -> Field:
-    """A Field with the usual defaults. choices is one string, split at spaces."""
+    """A Field with the usual defaults. The arguments are its attributes, see there.
+
+    choices is one string, split at spaces.
+    """
     return Field(name.lower(), name, group, label, type, syntax, repeat,
                  tuple(choices.split()), custom, help)
 
@@ -377,7 +380,7 @@ class Option(NamedTuple):
 
 
 def _o(name: str, help: str, choices: str = "", custom: bool = False) -> Option:
-    """An Option, with choices as one string like in _f()."""
+    """An Option, see there for the arguments. choices is one string like in _f()."""
     return Option(name, help, tuple(choices.split()), custom)
 
 
@@ -597,7 +600,7 @@ def read_time(text: str) -> int | None:
 
 
 def say_time(seconds: int) -> str:
-    """1 hour 30 minutes"""
+    """Seconds in words, like 1 hour 30 minutes."""
     parts = []
     for name, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
         n, seconds = divmod(seconds, size)
@@ -622,7 +625,10 @@ def _one_word(text: str) -> str:
 
 
 def _number(one: str, low: int = 0, why: str = "", many: str = "") -> Callable[[str], str]:
-    """A whole number of something, low or more. why says what's special about going below that."""
+    """A check for a whole number of something, low or more. It returns the number with its unit.
+
+    one is the unit, many its plural if that isn't just an s. why says what's special about going below low.
+    """
     def read(text: str) -> str:
         """The number with its unit."""
         if not re.fullmatch(r"[0-9]+", text) or int(text) > INT_MAX or int(text) < low:
@@ -991,7 +997,10 @@ def split_algorithms(value: str) -> tuple[str, list[str]]:
 
 
 def algorithms_used(value: str, own: list[str], known: list[str]) -> list[str]:
-    """What ssh ends up with for a value, best first. own is its built-in list."""
+    """What ssh ends up with for a value, best first.
+
+    own is its built-in list, known are all it could do, for wildcards.
+    """
     sign, names = split_algorithms(value)
     if not value:
         return own
@@ -1021,7 +1030,10 @@ def _rules(key: str) -> tuple[str, str | None]:
 
 
 def _decode(line: Line, syntax: str) -> str:
-    """A line's value the way the form shows it. Unquoted if single, and true and false become yes and no."""
+    """A line's value the way the form shows it. syntax is Field.syntax.
+
+    Unquoted if single, and true and false become yes and no.
+    """
     if syntax != "single":
         return line.value
     value = (split_args(line.value) or [""])[0]
@@ -1114,7 +1126,7 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
 def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> None:
     """Rewrite the nth line of an option where it stands, value verbatim. Order can decide which one wins.
 
-    One past the last adds a line.
+    n counts from 0. One past the last adds a line.
     """
     lines = [l for l in block.options if l.key == key.lower()]
     if n == len(lines):
@@ -1304,7 +1316,7 @@ def in_words(what: str, went: list[Line], came: list[Line]) -> str:
 
 
 def _insert_header(doc: Document, at: int, raw: str) -> None:
-    """Start a block at this index, with blank lines around it where there are none."""
+    """Start a block at this index, with blank lines around it where there are none. raw is its Host line."""
     if at < len(doc.lines) and doc.lines[at].kind != "blank":
         doc.lines.insert(at, parse_line(doc.eol))
     _insert(doc, at, raw)
@@ -1968,7 +1980,10 @@ class Part:
 
 
 def _title(line: Line, boxed: bool = False) -> str:
-    """The title if this line is a heading, or if it would be one in a box. Empty when that's not clear."""
+    """The title if this line is a heading, or with boxed if it would be one between two lines of dashes.
+
+    Empty when that's not clear.
+    """
     kind, text = _comment_kind(line), _split_comment(line)[1]
     if line.kind != "comment" or line.indent or kind not in ("other", "note") or (kind == "note" and not boxed) \
             or _MARKER.search(text):
@@ -1981,7 +1996,10 @@ def _title(line: Line, boxed: bool = False) -> str:
 
 
 def _titles(run: list[Line]) -> list[tuple[int, int, Line, str]]:
-    """The headings in one comment: where each starts and ends, lines of dashes included, its line and its title."""
+    """The headings in run, which is one comment.
+
+    For each where it starts and ends, lines of dashes included, its line and its title.
+    """
     kinds, out, at = [_comment_kind(l) for l in run], [], 0
     while at < len(run):
         n = at
@@ -2009,7 +2027,8 @@ def _titles(run: list[Line]) -> list[tuple[int, int, Line, str]]:
 def _above(run: list[Line], patterns: list[str]) -> int:
     """How many lines of the comment on top of a Host line aren't about that host, like the heading of its group.
 
-    A heading that only repeats the alias is a label, and those go with their host.
+    run is that comment, patterns are the host's. A heading that only repeats the alias is a label, and those go with
+    their host.
     """
     found = _titles(run)
     return found[-1][0] if found and found[-1][3] in patterns else _heading(run)
@@ -2115,7 +2134,10 @@ BAD_TITLE = "sshcfg wouldn't recognize that as the name of a group later. Try ot
 
 
 def rename_group(doc: Document, n: int, title: str) -> None:
-    """Give the nth group another title, the look of the heading stays. ValueError if that title won't do."""
+    """Give the nth group another title, counting from 0. The look of the heading stays.
+
+    ValueError if that title won't do.
+    """
     title = _check_title(doc, title, n)
     before, parts, old = list(doc.lines), split_parts(doc), group_titles(doc)
     for part in parts:
@@ -2148,7 +2170,7 @@ class MovePlan:
         self.together = kept[first:first + len(self.moving)] == self.moving
 
     def group_at(self, at: int) -> int:
-        """Which group a place is in, -1 for none."""
+        """Which group a place is in, -1 for none. at is one of places()."""
         above = self.anchors[at - 1] if at else None
         return above.group if above and above.kind != "close" else -1
 
@@ -2176,7 +2198,7 @@ class MovePlan:
         return next(at for at in self.places(True) if at >= last)
 
     def order(self, at: int) -> list[Block]:
-        """All blocks as they'd be in the file."""
+        """All blocks as they'd be in the file with the moving ones at that place, see places()."""
         parts = self.anchors[:at] + self.moving + self.anchors[at:]
         return [p.block for p in [self.parts[0], *parts] if p.block]
 
@@ -2546,7 +2568,10 @@ def _expand_env(path: str) -> str:
 
 
 def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str], list[str]]:
-    """Included files in ssh's order, errors that sink the config, and harmless notes."""
+    """Included files in ssh's order, errors that sink the config, and harmless notes.
+
+    ssh_dir is what relative paths start from.
+    """
     sources, errors, notes = [], [], []
 
     def walk(current: Document, listed: bool, depth: int) -> None:
@@ -2905,7 +2930,10 @@ def has_passphrase(head: bytes) -> bool | None:
 
 
 def agent_keys(socket: str) -> tuple[list[PublicKey], str]:
-    """The public keys an ssh-agent holds, and in words why there are none to show. Asks nothing else of it."""
+    """The public keys an ssh-agent holds, and in words why there are none to show. socket is its SSH_AUTH_SOCK.
+
+    Asks nothing else of it.
+    """
     if not socket:
         return [], "No ssh-agent is running here."
     try:
@@ -3479,7 +3507,10 @@ def history_files() -> list[str]:
 
 
 def history_entries(path: str, data: bytes) -> list[tuple[int, str]]:
-    """When, or 0, and what. Oldest first."""
+    """The commands in a shell's history file, oldest first: when, in epoch seconds or 0, and what.
+
+    path only tells which shell it is, data is what's in the file.
+    """
     name = os.path.basename(path)
     if name == "fish_history":
         text = data.decode(errors="replace")
@@ -3589,8 +3620,9 @@ NEEDS_CONSENT = ("the config now has Match exec, or an Include sshcfg can't foll
 
 
 def _ssh_g(args: list[str], commands: bool = False, tty: bool = False) -> subprocess.CompletedProcess[str]:
-    """Run ssh -G, which prints settings and never connects. commands lets it run Match exec.
+    """Run ssh -G, which prints settings and never connects. args go after -G.
 
+    commands lets it run Match exec. tty leaves out our -T, which would hide what RequestTTY says.
     Raises NotChecked if it takes too long, OSError if it won't start.
     """
     # ssh hands Match exec to $SHELL and dies if it can't, so nothing runs even if a file changed after the scan
@@ -3648,7 +3680,10 @@ def validate(path: str, alias: str | None, agreed: bool | None = None, out: list
 
 def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | None = None,
            more: tuple[str, ...] = ()) -> list[Problem]:
-    """validate() without the scan, for more hosts right after one. Unless they agreed ssh gets no shell anyway."""
+    """validate() without the scan, for more hosts right after one. The arguments are the same.
+
+    Unless they agreed ssh gets no shell anyway.
+    """
     try:
         run = _ssh_g(["-F", path, *more, "--", alias or "sshcfg-check"], commands=bool(agreed), tty=out is not None)
     except OSError as e:
@@ -3699,7 +3734,8 @@ def check_config(path: str, doc: Document, agreed: bool | None = None,
                  also: tuple[str | None, ...] = ()) -> list[Problem]:
     """validate() for all hosts that could have trouble of their own. doc is what's in path.
 
-    also names more to try. NotChecked if ssh can't judge, unless there's already something wrong.
+    agreed is as for validate(), also names more to try.
+    NotChecked if ssh can't judge, unless there's already something wrong.
     """
     problems = validate(path, None, agreed)
     if any(p.line for p in problems):
@@ -3838,7 +3874,7 @@ def option_hint(name: str) -> str | None:
 
 
 def check_value(key: str, value: str) -> str | None:
-    """Things ssh -G lets through that can't work."""
+    """What's wrong with a value that ssh -G lets through but can't work. None if it's fine."""
     if "\n" in value or "\r" in value:
         return "can't contain a line break"
     if key.lower() in ("hostname", "user") and value:
@@ -3921,7 +3957,10 @@ def system_config() -> str | None:
 
 
 def with_system(doc: Document, path: str, ssh_dir: str) -> Document | None:
-    """doc with the system-wide config behind it. None if we can't read that one safely."""
+    """doc with the system-wide config behind it. None if we can't read that one safely.
+
+    path is the system-wide one. ssh_dir is as for load_includes().
+    """
     extra = Document.from_bytes(f"Host *\nInclude {quote_arg(path)}\n".encode("utf-8", "surrogateescape"))
     sources, errors, notes = load_includes(extra, ssh_dir)
     # nobody was asked about its Match exec. And relative paths mean another folder in there
@@ -3975,7 +4014,11 @@ def _read_g(text: str) -> dict[str, list[str]]:
 
 def _origins(lines: list[tuple[Origin, bool]], values: dict[str, list[str]], name: str,
              more: tuple[str, ...]) -> dict[str, list[Origin | None]]:
-    """Which line each value comes from, None where we can't be sure."""
+    """Which line each value comes from, None where we can't be sure.
+
+    lines are the ones that count for name, in ssh's order, and whether each is certain to. values is what ssh -G says.
+    more is extra arguments for asking it again.
+    """
     sure: dict[str, list[Origin]] = {}
     seen = set()
     for origin, certain in lines:
@@ -4040,7 +4083,10 @@ def jump_chain(value: str, name: str,
 
 
 def effective(path: str, doc: Document, name: str, agreed: bool | None = None, unread: str = "") -> Effective:
-    """What ssh would do with name, by its own account. doc is what's in path. Raises Rejected or NotChecked."""
+    """What ssh would do with name, by its own account. doc is what's in path. Raises Rejected or NotChecked.
+
+    agreed is as for validate(). unread is a system-wide config that path leaves out, to mention it.
+    """
     sources, _, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"))
     host = name.rpartition("@")[2]
     lines = reach(doc, sources, host)
@@ -4099,7 +4145,10 @@ def effective(path: str, doc: Document, name: str, agreed: bool | None = None, u
 
 
 def fill_tokens(path: str, name: str, values: dict[str, list[str]]) -> str | None:
-    """A key's path as ssh will open it. None if it has a token we don't know."""
+    """A key's path as ssh will open it. None if it has a token we don't know.
+
+    values is what ssh -G says for name, tokens like %h come from there.
+    """
     known = {"%": "%", "d": "~", "n": name.rpartition("@")[2], "i": str(os.getuid()),
              **{t: values.get(k, [""])[0] for t, k in (("h", "hostname"), ("p", "port"), ("r", "user"))}}
     with suppress(KeyError, OSError):
@@ -4220,7 +4269,7 @@ def way_options(way: Way, got: dict[str, list[str]], flat: list[str] | None = No
 
 
 def way_through(jump: str, config: str | None, debug: bool = False) -> str:
-    """The proxy command ssh itself makes of a ProxyJump, but one that still reads the config.
+    """The proxy command ssh itself makes of a ProxyJump, but one that still reads the config. debug adds -v.
 
     ValueError if it isn't a jump host we understand.
     """
@@ -4325,7 +4374,7 @@ class Ways:
             self.quiet = way_quiet(whole or doc, sources, alias, {*self.now, *self.usual})
 
     def args(self, way: Way, options: list[str], config: str | None = None) -> list[str]:
-        """The whole command. config replaces the one ssh would use."""
+        """The whole command. options go in front of the alias. config replaces the one ssh would use."""
         config, sftp = config or self.config, way.do == "browse"
         # sftp takes what's behind a colon for a path
         name = f"[{self.alias}]" if sftp and ":" in self.alias else self.alias
@@ -4333,7 +4382,10 @@ class Ways:
             [way.command] * (way.do == "run")
 
     def ask(self, way: Way, options: list[str], config: str | None = None) -> dict[str, list[str]]:
-        """What ssh -G makes of that command. Rejected if ssh wouldn't run it, NotChecked if it can't say."""
+        """What ssh -G makes of args() with the same arguments.
+
+        Rejected if ssh wouldn't run it, NotChecked if it can't say.
+        """
         args = self.args(way._replace(do="connect") if way.do == "browse" else way, options, config)
         if way.do == "browse":  # that's how sftp runs it
             at = args.index("--")
@@ -4353,7 +4405,7 @@ class Ways:
         raise Rejected(Problem(None, said[-1] if said else f"ssh exited with status {run.returncode}"))
 
     def offered(self, got: dict[str, list[str]]) -> list[str]:
-        """Every key and certificate ssh would offer, as full paths."""
+        """Every key and certificate ssh would offer, as full paths. got is what ask() said."""
         return [os.path.expanduser(p.replace("%%", "%")) for k in ("identityfile", "certificatefile")
                 for p in got.get(k, []) if p.lower() != "none"]
 
@@ -5019,7 +5071,7 @@ def _find_copies(s: Survey) -> Iterator[Finding]:
 
 
 def _find_outdated(s: Survey, outdated: set[str]) -> Iterator[Finding]:
-    """Options this ssh has dropped, one finding for each."""
+    """Options this ssh has dropped, one finding for each. outdated is what outdated() said."""
     old: dict[str, list[Line]] = {}
     for b in s.blocks:
         for l in b.options if b.kind != "match" else []:
@@ -5117,7 +5169,8 @@ class Try(NamedTuple):
 def probe_config(live: bytes, system: str | None, fork: bool) -> bytes:
     """The config for the second try: theirs, unable to ask, forward, share or write anything.
 
-    system is the system-wide file, None with -F. fork: they use ForkAfterAuthentication, which older ssh don't know.
+    live is their file. system is the system-wide one, None with -F. fork: they use ForkAfterAuthentication, which older
+    ssh don't know.
     """
     first = PROBE_FIRST + (("ForkAfterAuthentication no",) if fork else ())
     text = live if not live or live.endswith(b"\n") else live + b"\n"
@@ -5256,7 +5309,10 @@ def read_failure(text: str, target: str, path: str = "", late: bool = False) -> 
 
 
 def old_algorithm(option: str, offer: tuple[str, ...]) -> str:
-    """The first of a server's algorithms this ssh can still do. Empty if there's none."""
+    """The first of a server's algorithms this ssh can still do. Empty if there's none.
+
+    option is the setting it's for, one of those in _ALGORITHMS. offer is the server's list.
+    """
     query = next(q for name, q, _ in _ALGORITHMS.values() if name == option)
     try:
         run = subprocess.run(["ssh", "-Q", query], stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -5268,7 +5324,7 @@ def old_algorithm(option: str, offer: tuple[str, ...]) -> str:
 
 
 def allow_too(now: str, algorithm: str) -> str:
-    """An algorithm list with one more in it. Empty if it's a kind of list that can't take it."""
+    """An algorithm list with one more in it. now is the setting's value. Empty if it's a list that can't take it."""
     if not now:
         return f"+{algorithm}"
     return "" if now[0] in "-^" else now if algorithm in now.lstrip("+").split(",") else f"{now},{algorithm}"
@@ -5437,7 +5493,7 @@ def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tupl
 
 
 def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[str], list[Try]]:
-    """advise() for a login the server turned down."""
+    """advise() for a login the server turned down. Takes and returns the same."""
     host, user = f.host, f.user
     tried = f"None is set, so ssh tried {user}, your name on this machine. " \
         if user == local_user() and not value("user") else f"ssh tried {user}. "
@@ -5556,7 +5612,10 @@ class _NotAsked(Exception):
 
 
 def _with_reason(reason: str, port: str) -> tuple[str, str, str]:
-    """Why a connection failed: for the list, in full, and the setting to look at. reason is the system's text."""
+    """Why a connection failed: for the list, in full, and the setting to look at.
+
+    reason is the system's text, port is what we tried and only for the explanation.
+    """
     low = reason.lower()
     if "refused" in low:
         return "connection refused", (f"The machine is there, but nothing listens on port {port}. ssh may not be "
@@ -5783,7 +5842,10 @@ class Tester:
             raise
 
     def load(self, data: bytes, commands: bool) -> None:
-        """Take this version of the config from now on, and forget what ssh -G said about the last one."""
+        """Take this version of the config from now on, and forget what ssh -G said about the last one.
+
+        data is the whole file. commands: they agreed that it may run its commands.
+        """
         self.data, self.commands = data, commands
         self.config = os.path.join(self.dir, "config")
         with open(self.config, "wb") as f:
@@ -5894,7 +5956,10 @@ class Tester:
 
     def _start(self, t: HostTest, args: list[str], limit: float,
                asking: tuple[str, tuple[str, ...]] | None = None, log: str = "") -> bool:
-        """Run ssh for a test. False if it won't start, and then the test is over. The rest is for TestRun."""
+        """Run ssh with args for a test, and stop it after limit seconds.
+
+        False if it won't start, and then the test is over. asking and log are as in TestRun.
+        """
         self.count += 1
         files = os.path.join(self.dir, str(self.count))
         # same trick as in _ssh_g(). For the real thing a proxy command needs the shell
@@ -5939,7 +6004,7 @@ class Tester:
             self._done(run.test, judge_test(said, self._slurp(run.files + ".err"), run.test.plan, late))
 
     def _refused(self, err: str, late: bool) -> Verdict:
-        """Why ssh -G had nothing to say."""
+        """Why ssh -G had nothing to say. err is what it printed, late means we stopped waiting for it."""
         if late:
             return Verdict("none", "not tested", "ssh took too long to read the config.")
         if f'Shell "{NO_SHELL}"' in err:
@@ -5969,7 +6034,7 @@ class Tester:
             os.killpg(process.pid, signum)
 
     def _stop(self, process: subprocess.Popen[bytes]) -> None:
-        """Ask nicely, pump() makes sure of it."""
+        """Ask it to quit. pump() makes sure of it."""
         with signals_later():
             self._signal(process, signal.SIGTERM)
             self.ending.append((process, time.monotonic() + 0.5))
@@ -6064,7 +6129,10 @@ class Ledger:
 
     def one_pass(self, name: str, doc: Document | None = None,
                  when: tuple[str, ...] = ()) -> Iterator[tuple[Block, Line, tuple[str, ...]]]:
-        """lines() for ssh going over the config once. doc is the included file we're in, if any."""
+        """lines() for ssh going over the config once.
+
+        doc is the included file we're in, if any. when are the Match lines that got us there.
+        """
         doc = doc or self.doc
         if id(doc) not in self.known:
             blocks = doc.blocks()
@@ -6219,6 +6287,7 @@ def common_settings(blocks: list[Block]) -> list[Common]:
 def share_places(blocks: list[Block], last: int) -> list[int | None]:
     """Where a shared block could go, best first. It goes in front of the block with that index, None is the end.
 
+    last is the index of the last block that has these settings now, it has to go behind that one.
     Right before Defaults is what people expect. But a wildcard on the way there may set the same thing.
     """
     behind = blocks[last + 1:]
@@ -6229,8 +6298,9 @@ def share_places(blocks: list[Block], last: int) -> list[int | None]:
 
 
 def move_shared(doc: Document, picks: list[Common], to: list[str] | int, place: int | None = None) -> Document:
-    """A new document with these settings in one place. to is the patterns of a new block, or one that's there.
+    """A new document with these settings in one place. picks are from common_settings().
 
+    to is the patterns of a new block, or the index of one that's there.
     place is one of share_places(), for a new block.
     """
     drop = {id(l) for c in picks for l in c.lines}
@@ -6352,7 +6422,7 @@ def follow_names(doc: Document, sources: list[Source], change: Callable[[], obje
                  new: dict[str, list[str]]) -> None:
     """Run an edit that renames, copies or deletes hosts, and do the same to the lines that share settings by name.
 
-    new is what each name becomes: itself and a copy, another one, or nothing.
+    change is the edit. new is what each name becomes: itself and a copy, another one, or nothing.
     """
     headers = [b.header for b in name_lists(doc.blocks(), listed_names(sources)) if set(new) & set(b.patterns)]
     change()
@@ -6541,7 +6611,7 @@ class Store:
         return doc.to_bytes() != self.original
 
     def changed_on_disk(self) -> bool:
-        """Did somebody else change the live file since we last took it in? Deleting it counts too."""
+        """Whether somebody else changed the live file since we last took it in. Deleting it counts too."""
         return self.live() != self.original
 
     def gone(self) -> bool:
@@ -6790,7 +6860,7 @@ class Store:
             return f.read()
 
     def _old_base(self, copy: str) -> bytes | None:
-        """What a leftover's edits started from. None if we can't tell."""
+        """What a leftover's edits started from. copy is its working copy. None if we can't tell."""
         try:
             fd = self._open_ours(self._base(copy))
         except OSError:
@@ -7024,7 +7094,7 @@ class Backup(NamedTuple):
 
 
 def _identity(st: os.stat_result) -> tuple[int, ...]:
-    """Differs once somebody edits the file or puts another one in its place."""
+    """What to compare to see if somebody edited the file or put another one in its place."""
     return st.st_mode, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
 
 
@@ -7622,7 +7692,10 @@ class History:
             self._update(change)
 
     def move(self, names: dict[str, str | None]) -> None:
-        """After a save, old alias to new one. None forgets it. If the new one has a history they add up."""
+        """After a save, move what we know to the new aliases. names is old to new, None forgets it.
+
+        If the new one has a history they add up.
+        """
         def change(data: State) -> None:
             """Carry the counts over to the new names. None as a new name forgets the host."""
             hosts = data["hosts"].get(self.config, {})
@@ -7646,7 +7719,7 @@ class History:
         return self._update(lambda data: data["hosts"].clear())
 
     def turn(self, on: bool) -> str:
-        """Off forgets everything too."""
+        """Switch it on or off. Off forgets everything too. Returns what went wrong, like sort()."""
         def change(data: State) -> None:
             """Off also forgets every host, for all configs."""
             data["history"] = on
@@ -7740,7 +7813,10 @@ def undisturbed(values: dict[str, list[str]]) -> list[str]:
 
 
 def allow_password(values: dict[str, list[str]]) -> list[str]:
-    """Options that let ssh ask for a password, if the config keeps it from that. Mostly nothing."""
+    """Options that let ssh ask for a password, if the config keeps it from that. Mostly nothing.
+
+    values is what ssh -G says.
+    """
     def off(key: str) -> bool:
         return values.get(key, ["yes"])[0].lower() in ("no", "false")
     out = []
@@ -7753,7 +7829,7 @@ def allow_password(values: dict[str, list[str]]) -> list[str]:
 
 
 def keys_off(values: dict[str, list[str]]) -> bool:
-    """Whether the config keeps ssh from logging in with any key at all."""
+    """Whether the config keeps ssh from logging in with any key at all. values is what ssh -G says."""
     methods = values.get("preferredauthentications", [""])[0]
     return values.get("pubkeyauthentication", [""])[0].lower() in ("no", "false") or \
         bool(methods) and "publickey" not in methods.split(",")
@@ -7813,7 +7889,10 @@ PASTE_WAIT = 30  # seconds of silence before we stop waiting for the rest of a p
 
 
 def scroll_top(selected: int, top: int, height: int) -> int:
-    """The first row to show so that selected is on screen, scrolling as little as possible from top."""
+    """The first row to show so that selected is on screen, scrolling as little as possible from top.
+
+    height is how many rows fit.
+    """
     if selected < top:
         return selected
     return max(top, selected - height + 1)
@@ -8051,7 +8130,10 @@ HELP = "  ? help"
 class Layer:
     """One screen or popup. The ones below stay painted underneath."""
     def __init__(self, caption: str = "", help: str | Sequence[Text] = "") -> None:
-        """Whoever opens it sets paint once it knows what to draw."""
+        """caption and help go at the bottom of the screen, for popups.
+
+        Whoever opens it sets paint once it knows what to draw.
+        """
         self.caption, self.help = caption, help  # if there's help, frame() shows these instead of its own
         self.paint: Callable[[], None] = lambda: None  # draws all of it, runs again for every key
         self.top = 0  # how far the list is scrolled
@@ -8094,9 +8176,10 @@ class App:
 
     def __init__(self, stdscr: curses.window, store: Store, config_arg: str | None, agreed: bool | None = None,
                  filter: str = "") -> None:
-        """Set everything up without drawing. agreed is whether ssh accepted the config, None if it wasn't asked.
+        """Set everything up without drawing.
 
-        filter is what the host list starts out with, from the command line.
+        config_arg is the path from -F, None without. agreed is whether ssh may run the config's commands, None if
+        nobody asked. filter is what the host list starts out with, from the command line.
         """
         self.scr = stdscr
         self.store = store
@@ -8347,7 +8430,10 @@ class App:
 
     @contextmanager
     def layer(self, caption: str = "", help: str | Sequence[Text] = "") -> Iterator[Layer]:
-        """Put a layer on top for as long as the with block runs. Anything still above it goes too."""
+        """Put a layer on top for as long as the with block runs. Anything still above it goes too.
+
+        caption and help are as for Layer.
+        """
         layer = Layer(caption, help)
         self.layers.append(layer)
         try:
@@ -8929,7 +9015,11 @@ class App:
         self.step_back()
 
     def redo(self, ceiling: tuple[list[Undone], int] | None = None) -> None:
-        """Forms only get back what was undone in them, anything else could be another host's."""
+        """Do the last undone edit again.
+
+        Forms only get back what was undone in them, anything else could be another host's.
+        ceiling is where that starts, see can_redo().
+        """
         if not self.can_redo(ceiling):
             self.message("Nothing to redo here, go back first." if self.redos else "Nothing to redo.")
             return
@@ -8955,7 +9045,10 @@ class App:
         self.message(f"Undid: {what}{self.now(was)}. Ctrl-R redoes it.{self.still_there(was)}", good=True)
 
     def still_there(self, was: list[Line]) -> str:
-        """For undo's message: it only took a key we made out of the config, not off the disk."""
+        """For undo's message: it only took a key we made out of the config, not off the disk. Empty if it didn't.
+
+        was are the lines before undo.
+        """
         values = [_decode(l, _rules(l.key)[0]) for l in line_diff(was, self.doc.lines)[0] if l.key == "identityfile"]
         files = {v for v in values if os.path.expanduser(v) in self.made}
         return f" The key file{'s stay' if files - {values[0]} else ' stays'}." if files else ""
@@ -8979,7 +9072,10 @@ class App:
         self.message(f"Redid: {what}{self.now(was)}. U undoes it.", good=True)
 
     def settle(self, was: list[Line], gone: Row | None = None) -> None:
-        """Bring the list up to date and select the host that changed."""
+        """Bring the list up to date and select the host that changed.
+
+        was are the lines from before. gone is the row the undone edit had deleted, if any.
+        """
         old = [r.label for r in self.rows]
         self.refresh_rows()
         rows = self.touched(was)
@@ -9254,7 +9350,7 @@ class App:
         return self.theirs not in (None, self.store.original)
 
     def look(self) -> bool:
-        """Did the config on disk change? Cheap enough for every key."""
+        """Whether the config on disk changed. Cheap enough for every key."""
         try:
             st = os.stat(self.store.path)
             stamp = st.st_mtime_ns, st.st_size, st.st_ino
@@ -9269,7 +9365,10 @@ class App:
         return self.outdated()
 
     def news(self, typing: bool = False) -> bool:
-        """Bring up what happened to the config behind our back. True if that took over the screen."""
+        """Bring up what happened to the config behind our back. True if that took over the screen.
+
+        typing: they're in the middle of a word, so don't ask anything now.
+        """
         if len(self.layers) > 1:
             # a form can't have its block swapped out from under it, so only say it
             if self.started and not self.note and self.look() and self.told != self.theirs:
@@ -9307,7 +9406,10 @@ class App:
         return True
 
     def offer(self, old: Leftover, nth: str) -> None:
-        """Ask what to do with the edits of a session that died. Lets go of old, one way or the other."""
+        """Ask what to do with the edits of a session that died. Lets go of old, one way or the other.
+
+        nth goes in the title, it says how many are left.
+        """
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(old.when))
         kept = False
         try:
@@ -9361,7 +9463,10 @@ class App:
         return [[(l, colors.get(l[:1], 0))] for l in lines] or ["Only line endings change."]
 
     def confirm_change(self, title: str, lines: list[Text], old: bytes, new: bytes, actions: dict[str, str]) -> str:
-        """confirm() with the diff a key away. On top of it, it would push the explanation off a small screen."""
+        """confirm() with the diff from old to new a key away.
+
+        On top it would push the explanation off a small screen.
+        """
         keys = list(actions)
         shown = {}
         for k in keys:
@@ -9570,7 +9675,10 @@ class App:
         return [[(pad(label, LABEL - 1) + " ", self.dim), (value, 0)] for label, value in rows]
 
     def add_command(self, login: Login, here: bool = True) -> bool:
-        """Ask for an alias, add the host and open its form. False if they back out."""
+        """Ask for an alias, add the host and open its form. False if they back out.
+
+        here is as for usable(): it's a command they just typed, not one from the history.
+        """
         login = self.usable(login, here)
         row = find_login(self.rows, login)
         if row and row.alias:  # find_login() only returns ones that have it
@@ -9874,7 +9982,10 @@ class App:
                     return
 
     def keep_place(self, plan: MovePlan, check: OrderCheck, at: int, title: str, name: str, row: Row) -> bool:
-        """Make the move they picked. False if they'd rather look for another place."""
+        """Make the move they picked. False if they'd rather look for another place.
+
+        at and title are as for MovePlan.take(). name is what to call the hosts, row the one to select.
+        """
         if at == plan.start and plan.together and not title:
             self.message(f"{name} stays where it was." if len(plan.moving) == 1 else f"{name} stay where they were.")
             return True
@@ -10040,7 +10151,10 @@ class App:
         return (at if title else plan.new_place(), new) if new else (at, title)
 
     def name_group(self, plan: MovePlan, ask: str, name: str) -> str | None:
-        """Ask what to call a new group until it's a name that works as a heading. None if they back out."""
+        """Ask what to call a new group until it's a name that works as a heading. None if they back out.
+
+        ask is the question, name what's filled in already.
+        """
         while True:
             name = self.prompt(ask, name, "Name", "Like work or production. It becomes a heading in the config, a "
                                "comment that ssh ignores.") or ""
@@ -10193,7 +10307,11 @@ class App:
 
     def restore(self, new: Document, title: str, what: str, done: str, alias: str | None = None,
                 label: str = "") -> bool:
-        """Show what going to new changes, then make it one edit. Saving is still up to them."""
+        """Show what going to new changes, then make it one edit. Saving is still up to them.
+
+        what is the edit's name for undo, done the message after it. alias is the host ssh gets asked about, label the
+        row to select. False if it didn't happen.
+        """
         if new.to_bytes() == self.doc.to_bytes():
             self.message("That's what you have now, nothing to restore.")
             return False
@@ -10813,7 +10931,10 @@ class App:
 
     def place_shared(self, before: Ledger, picks: list[Common], to: list[str] | int,
                      everyone: list[str]) -> tuple[Document, Changed]:
-        """Try the places for a shared block. The first that changes nothing for anyone, or else the least bad one."""
+        """Try the places for a shared block. The first that changes nothing for anyone, or else the least bad one.
+
+        picks and to are as for move_shared(), everyone is every_name().
+        """
         blocks, best = self.doc.blocks(), None
         gone = {id(l) for c in picks for l in c.lines}
         last = max((b.index for b in blocks for l in b.options if id(l) in gone), default=len(blocks) - 1)
@@ -10828,7 +10949,10 @@ class App:
         return best
 
     def share_with(self, before: Ledger, picks: list[Common], names: list[str], everyone: list[str]) -> bool:
-        """Ask how the shared block should name its hosts, prove it and do it. True if it's done."""
+        """Ask how the shared block should name its hosts, prove it and do it. True if it's done.
+
+        picks is what to share and names the hosts that have it. everyone is every_name().
+        """
         options: list[tuple[str, list[str] | int, Document | None]] = []
         lists = {b.index for b in name_lists(self.doc.blocks(), listed_names(self.sources))}
         gone = {id(l) for c in picks for l in c.lines}
@@ -10885,7 +11009,10 @@ class App:
 
     def share_now(self, before: Ledger, new: Document, changed: Changed, to: list[str] | int,
                   picks: list[Common]) -> bool:
-        """The last step: refuse if someone would get something else, otherwise show the diff and apply it."""
+        """The last step: refuse if someone would get something else, otherwise show the diff and apply it.
+
+        new and changed are from place_shared(), picks and to are what it got.
+        """
         after = Ledger(new, self.sources)
         if changed:
             name, keys = next(iter(changed.items()))
@@ -10912,7 +11039,11 @@ class App:
         self.doc.lines[:] = new.lines
 
     def confirm_same(self, title: str, new: Document, touched: list[str], yes: str, also: str = "") -> bool:
-        """Show the diff to a config that sshcfg found to do the same, once ssh had a look at it too."""
+        """Show the diff to a config that sshcfg found to do the same, once ssh had a look at it too.
+
+        touched are the hosts to ask ssh about. yes is the label for going ahead,
+        also one more thing to warn about.
+        """
         try:
             wrong, asked = self.ask_same(new, touched)
         except NotChecked as e:
@@ -11071,7 +11202,10 @@ class App:
         self.take_lines(move_shared(self.doc, [], patterns, share_places(blocks, last)[0]))
 
     def type_patterns(self, title: str, text: str, tip: str) -> list[str] | None:
-        """Ask which hosts, by name or wildcard, and list the matches while they type. None if they back out."""
+        """Ask which hosts, by name or wildcard, and list the matches while they type. None if they back out.
+
+        text is what's filled in already, tip goes below the explanation of wildcards.
+        """
         hosts = list({r.alias: r for r in self.rows if r.alias}.values())
         names, at = {r.alias or "" for r in hosts}, 0
 
@@ -11132,7 +11266,8 @@ class App:
                 nth: int | None = None) -> bool:
         """Set several options as one undo step, creating Host * if the defaults need it.
 
-        alias is the host ssh gets asked about. False if a value is no good or they took it back.
+        options is the new values by option. alias is the host ssh gets asked about. nth is for set_marked().
+        False if a value is no good or they took it back.
         """
         if isinstance(index, tuple):
             return self.set_marked(index, options, nth)
@@ -11900,7 +12035,7 @@ class App:
         return shown
 
     def pick_key_type(self) -> KeyType | None:
-        """Choose from what ssh-keygen can make here. The bottom of the screen explains each."""
+        """Choose from what ssh-keygen can make here. The bottom of the screen explains each. None if they back out."""
         kinds = key_types()
         items = [Item(k.label + ("  (suggested)" if k is KEY_TYPES[0] else ""), "", k.label, k.help) for k in kinds]
         at = 0
@@ -12369,7 +12504,10 @@ class App:
                     f = now
 
     def ask_forward(self, part: str, label: str, help: str, f: Forward, scene: Scene) -> Forward:
-        """Ask for one row of the form, until it's a good answer. Returns f as it is if they back out."""
+        """Ask for one row of the form, until it's a good answer. Returns f as it is if they back out.
+
+        part is which one: kind, port, host, to or who. label and help are that row's.
+        """
         if part == "kind":
             kinds = list(FORWARD_KINDS)
             picked = self.choose(label, [FORWARD_KINDS[k][1].format(scene.name) for k in kinds], kinds.index(f.kind),
@@ -12503,7 +12641,10 @@ class App:
         return quote_arg(value)
 
     def found_here(self, key: str, widget: Widget) -> tuple[tuple[str, str], ...]:
-        """Values worth offering because this machine or the config has them."""
+        """Values worth offering because this machine or the config has them, each with what it is.
+
+        Empty if there's nothing.
+        """
         if key == "bindinterface":
             import socket  # nothing else needs it
             try:
@@ -12603,7 +12744,10 @@ class App:
             return [(str(e), self.warn if text else self.dim)]
 
     def ask_two(self, name: str, text: str, args: list[str], widget: Widget) -> str | None:
-        """IPQoS: one value for shells, and maybe another for the rest."""
+        """IPQoS: one value for shells, and maybe another for the rest. None if they back out.
+
+        text is the setting's value now, args the same taken apart.
+        """
         key, now = name.lower(), (args * 2)[:2] or ["", ""]
         while True:
             first = self.pick_value(name, key, f"{name} for shells", now[0], widget.picks, "Type both...")
@@ -12708,7 +12852,10 @@ class App:
             at = signs.index(sign) + 1 if value else 0
 
     def tick_algorithms(self, title: str, key: str, sign: str, names: list[str]) -> list[str] | None:
-        """The checklist. names are ticked and keep their order and spelling, even ones this ssh doesn't know."""
+        """The checklist. names are ticked and keep their order and spelling, even ones this ssh doesn't know.
+
+        sign is what the list does to ssh's own: + adds, - takes out, ^ goes first, and without one it replaces it.
+        """
         known, own = self.algorithms(key)
         offered = own if sign == "-" else [n for n in known if n not in own] if sign == "+" else \
             own + [n for n in known if n not in own]
@@ -12926,7 +13073,10 @@ class App:
 
     def note_row(self, doc: Document, block: Block, index: int | None,
                  alias: str | None) -> tuple[str, str, str, str, Change, Change]:
-        """What the form's row() takes."""
+        """What the form's row() takes: label, value, caption, help, and what Enter and X do.
+
+        alias is the host in the form.
+        """
         text, more = " ".join(get_note(doc, block)), other_comments(doc, block)
         help = NOTE_HELP
         wide = self.scr.getmaxyx()[1] - 3
@@ -13150,7 +13300,10 @@ class App:
             f"{file}, line {origin.lineno}" + ("" if block.kind == "preamble" else f", under Host {' '.join(block.patterns)}")
 
     def view_items(self, found: Effective, listed: bool) -> tuple[list[Item], list[Origin | None]]:
-        """The rows for V, and the line behind each: the way there, then what's not ssh's default, then the rest."""
+        """The rows for V, and the line behind each: the way there, then what's not ssh's default, then the rest.
+
+        listed is as for look_up().
+        """
         items: list[Item] = []
         origins: list[Origin | None] = []
         by_key: dict[str, list[Setting]] = {}
@@ -13236,7 +13389,10 @@ class App:
 
     def view_route(self, found: Effective, head: str, one: Callable[[str], Setting],
                    add: Callable[..., None]) -> None:
-        """Rows for the jump hosts and the proxy command. one and add are view_items()'s."""
+        """Rows for the jump hosts and the proxy command.
+
+        head is the section they go in, one and add are view_items()'s.
+        """
         jump, command = one("proxyjump"), one("proxycommand")
         for n, hop in enumerate(found.hops, 1):
             where = f"[{hop.address}]" if ":" in hop.address else hop.address
@@ -13261,7 +13417,10 @@ class App:
 
     def view_keys(self, found: Effective, head: str, by_key: dict[str, list[Setting]],
                   add: Callable[..., None]) -> None:
-        """Rows for what ssh logs in with, in the order it tries them. add is view_items()'s."""
+        """Rows for what ssh logs in with, in the order it tries them.
+
+        head is the section they go in, by_key found.settings by option. add is view_items()'s.
+        """
         def value(key: str, default: str = "") -> str:
             return found.values.get(key, [default])[0]
 
@@ -14553,7 +14712,7 @@ class App:
                   others: list[str] | None) -> tuple[list[str], str, str]:
         """What to run, what to feed it and how to explain that. Nothing to feed means it's ssh-copy-id.
 
-        others are the host's other keys, None if we don't know them.
+        values is what ssh -G says for alias. others are the host's other keys, None if we don't know them.
         """
         config = ["-F", self.config_arg] if self.config_arg else []
         extra = undisturbed(values) + allow_password(values)
@@ -14649,7 +14808,10 @@ class App:
                 self.full = True
 
     def run_install(self, alias: str, pick: Installing, command: list[str], send: str) -> bool | None:
-        """Do it. True if the key was there already, False if it's new, None if it failed, with the reason on screen."""
+        """Do it. True if the key was there already, False if it's new, None if it failed, with the reason on screen.
+
+        command and send are from installer().
+        """
         status, out = self.in_terminal(command, send, f"Installing {pick.name}.pub on {alias}")
         if status is None:
             return None
@@ -14673,7 +14835,10 @@ class App:
         return None
 
     def offer_check(self, alias: str, pick: Installing, values: dict[str, list[str]], there: bool) -> str:
-        """Log in with the key if they want that. Returns what to tell them about it all."""
+        """Log in with the key if they want that. Returns what to tell them about it all.
+
+        values is what ssh -G says for alias. there: the server had the key already.
+        """
         done = f"{alias} already had {pick.name}" if there else f"Installed {pick.name} on {alias}"
         if self.confirm("Check that it works?", [
                 f"{alias} already had {pick.name}." if there else f"{pick.name} is on {alias} now.", "",
@@ -14846,7 +15011,10 @@ class App:
                 self.open_test(tester, t, v)
 
     def reload_tests(self, tester: Tester, data: bytes, commands: bool) -> None:
-        """Have the tests that are still to come use this config. The ones running start over if it's another one."""
+        """Have the tests that are still to come use this config. The ones running start over if it's another one.
+
+        data and commands are as for Tester.load().
+        """
         try:
             if data != tester.data or commands != tester.commands:
                 tester.pause()
@@ -15471,7 +15639,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Everything up to the interface and the cleanup after it. Returns the exit code."""
+    """Everything up to the interface and the cleanup after it. Returns the exit code.
+
+    argv is without the program's name, None takes what the program was started with.
+    """
     args = parse_args(argv)
     config = args.config
     path = config or os.path.join(ssh_home(), ".ssh", "config")
