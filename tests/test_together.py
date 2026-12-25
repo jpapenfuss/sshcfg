@@ -61,6 +61,58 @@ class SharedTests(unittest.TestCase):
         self.assertIn("Host a bb\n  User x\n", d.to_bytes().decode())
 
 
+    def follow(self, text: str, name: str, *new: str) -> str:
+        """The file after deleting, renaming or copying a host, new is what the name becomes."""
+        d = doc(text)
+
+        def change() -> None:
+            """The edit itself, on the host's own block."""
+            block = m.own_block(d, name)
+            if name in new:
+                m.copy_host(d, block, new[-1])
+            elif new:
+                m.set_patterns(d, block, list(new))
+            else:
+                m.delete_block(d, block)
+        m.follow_names(d, [], change, {name: list(new)})
+        return d.to_bytes().decode()
+
+    def test_the_last_one_takes_settings_from_above(self):
+        text = self.follow("Host a b\n  Port 9\n\nHost a\n  Port 1\n\nHost b\n", "b")
+        self.assertEqual(text, "Host a\n  Port 9\n  Port 1\n\n")
+
+    def test_the_last_one_keeps_its_note(self):
+        text = self.follow("Host a b\n  Port 9\n\nHost a\n  # ask Sam\n  Port 1\n\nHost b\n", "b")
+        self.assertEqual(text, "Host a\n  # ask Sam\n  Port 9\n  Port 1\n\n")
+
+    def test_the_last_one_doesnt_change_others(self):
+        text = self.follow("Host a c\n\nHost a b\n  User x\n\nHost a\n  Port 1\n\nHost b\n\nHost c\n", "b")
+        self.assertEqual(text, "Host a c\n\nHost a\n  User x\n  Port 1\n\nHost c\n")
+
+    def test_a_copy_has_its_own_block(self):
+        d = doc(self.follow(self.BOTH + self.A + self.B, "a", "a", "c"))
+        self.assertEqual(m.own_block(d, "c").patterns, ["c"])
+        self.assertIn("Host a c b\n", d.to_bytes().decode())
+
+    def restore(self, now: str, text: str, index: int) -> str:
+        """The file after bringing back one block of text."""
+        d = doc(now)
+        m.put_back(d, doc(text), index)
+        return d.to_bytes().decode()
+
+    def test_restoring_below_what_it_shares(self):
+        old = "Host a b c\n  User x\n\n" + self.A + self.B + "Host c\n"
+        self.assertEqual(self.restore(self.follow(old, "a"), old, 2).strip(), old.strip())
+        # the list is still there, so it doesn't get them twice
+        self.assertEqual(self.restore(old.replace("Port 1", "Port 5"), old, 2), old)
+
+    def test_restoring_shared_settings_makes_no_hosts(self):
+        three = "Host c\n\nHost a b c\n  User x\n"
+        old = self.A + self.B + three
+        self.assertEqual(self.restore(self.A + self.B, old, 4), self.A + self.B + "Host a b\n  User x\n")
+        self.assertEqual([h[1] for h in m.lost_hosts(doc(old), doc(self.A))], ["b", "c"])  # nobody left to share it
+
+
 class MoveTests(unittest.TestCase):
     def test_a_key_thats_there_twice_only_counts_once(self):
         d = doc("Host a\n  IdentityFile x\n  IdentityFile y\n\nHost *\n  IdentityFile x\n")
