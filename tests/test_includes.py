@@ -121,6 +121,47 @@ class IncludeTests(unittest.TestCase):
         self.assertEqual(rows[-1].source, os.path.join(self.dir, "x"))
 
 
+class SeveralFilesTests(unittest.TestCase):
+    """The same file read twice is one document, and edits take the place of what's on disk."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+
+    def file(self, name: str, text: str) -> str:
+        return write(os.path.join(self.dir, name), text)
+
+    def test_read_twice_is_one_document(self):
+        a = self.file("a", "Host x\n  Port 1\n")
+        os.symlink(a, self.dir + "/link")
+        d = doc("Include a link\nInclude a\n")
+        sources, errors, _ = m.load_includes(d, self.dir)
+        self.assertEqual((len(sources), len({id(s.doc) for s in sources}), errors), (3, 1, []))
+        self.assertEqual([r.alias for r in m.host_rows(d, sources) if r.alias], ["x"])
+
+    def test_edits_instead_of_the_disk(self):
+        inner = self.file("inner", "Host x\n  Port 1\n")
+        self.file("outer", "Include inner\n")
+        self.file("new", "Host new\n")
+        for edited, want in (("Host y\n", ["y"]), ("Include new\n", ["new"])):
+            mine, d = doc(edited), doc("Include outer\n")
+            sources = m.load_includes(d, self.dir, {inner: mine})[0]
+            self.assertIs(sources[1].doc, mine)
+            self.assertEqual([r.alias for r in m.host_rows(d, sources) if r.alias], want)
+
+    def test_nested_include_counts_once_per_reading(self):
+        self.file("inner", "Host x\n  LocalForward 1 a:1\n")
+        self.file("outer", "Include inner\n")
+        d = doc("Include outer\nInclude outer\n")
+        sources = m.load_includes(d, self.dir)[0]
+        self.assertEqual(len(sources), 4)
+        for lines in ([ln for _, ln, _ in m.Ledger(d, sources).lines("x")], [o.line for o, _ in m.reach(d, sources, "x")]):
+            self.assertEqual([ln.key for ln in lines], ["localforward"] * 2)
+        wins = m.OrderCheck(d, sources).wins(d.blocks(), "x")
+        self.assertEqual(len(wins["localforward"]), 2)
+
+
 class StandInTests(unittest.TestCase):
     """Edited files get checked by way of the main config, before any of them is saved."""
 

@@ -2372,9 +2372,7 @@ class OrderCheck:
         """Look everything up once, the screen asks again for every key."""
         self.doc, self.blocks = doc, doc.blocks()
         self.reach = Reach([b for b in self.blocks if b.kind != "match"])
-        self.pulled: dict[int, list[Document]] = {}  # by the id() of the Include line
-        for s in sources:
-            self.pulled.setdefault(id(s.line), []).append(s.doc)
+        self.pulled = pulled_in(sources)
         self.inside: dict[int, list[Block]] = {}  # an included document's blocks, by id()
         every = self.blocks + [b for s in sources for b in self.within(s.doc)]
         self.names = list(dict.fromkeys(p for b in every for p in b.patterns if is_concrete(p)))
@@ -2410,8 +2408,8 @@ class OrderCheck:
             """Add one block's lines, going into its includes where they stand."""
             for line in block.options:
                 if line.key == "include":
-                    for doc in self.pulled.get(id(line), []):
-                        for b in self.within(doc):
+                    for s in self.pulled.get(id(line), []):
+                        for b in self.within(s.doc):
                             if b.kind == "preamble" or b.kind == "host" and host_matches(b.patterns, name):
                                 walk(b)
                 elif adds_up(line.key) or self.slot(line) not in out:
@@ -2435,8 +2433,8 @@ class OrderCheck:
             sure = sure and b.kind != "match"
             for line in b.options:
                 if line.key == "include":
-                    for doc in self.pulled.get(id(line), []):
-                        for inner in self.within(doc):
+                    for s in self.pulled.get(id(line), []):
+                        for inner in self.within(s.doc):
                             walk(inner, sure)
                     if not set(line.value) & set("%[\\"):
                         continue
@@ -2556,6 +2554,16 @@ class Source(NamedTuple):
     doc: Document
     listed: bool  # False when ssh only reads it for some hosts
     line: Line | None = None  # the Include that names it
+    again: bool = False  # the file with that Include got read before, so its line has a Source like this already
+
+
+def pulled_in(sources: list[Source]) -> dict[int, list[Source]]:
+    """What each Include line reads, in order, by the line's id()."""
+    out: dict[int, list[Source]] = {}
+    for s in sources:
+        if not s.again:
+            out.setdefault(id(s.line), []).append(s)
+    return out
 
 
 class _BadInclude(Exception):
@@ -2593,15 +2601,20 @@ def included_files(arg: str, ssh_dir: str) -> list[str] | None:
     return sorted(glob.glob(os.path.join(ssh_dir, os.path.expanduser(path))))
 
 
-def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str], list[str]]:
+def load_includes(doc: Document, ssh_dir: str,
+                  edited: Mapping[str, Document] | None = None) -> tuple[list[Source], list[str], list[str]]:
     """Included files in ssh's order, errors that sink the config, and harmless notes.
 
-    ssh_dir is what relative paths start from.
+    ssh_dir is what relative paths start from. edited has documents to use instead of what's on disk, by real path.
     """
     sources, errors, notes = [], [], []
+    docs = dict(edited or {})  # one per file, however often and by whatever name ssh reads it
+    seen: set[int] = set()  # the ones walk() has been through, by id()
 
     def walk(current: Document, listed: bool, depth: int) -> None:
         """Load everything a file includes, in order. listed is whether its hosts go in the host list."""
+        again = id(current) in seen
+        seen.add(id(current))
         for block in current.blocks():
             # an Include under some other host only counts for that host, so its hosts aren't ours to list
             here = listed and (block.kind == "preamble" or block.patterns == ["*"])
@@ -2617,22 +2630,24 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
                     if names is None:
                         notes.append(f"{arg}: unresolved, only ssh knows which file this is")
                     for name in names or []:
-                        load(name, here, depth, line)
+                        load(name, here, depth, line, again)
 
-    def load(path: str, listed: bool, depth: int, line: Line) -> None:
+    def load(path: str, listed: bool, depth: int, line: Line, again: bool) -> None:
         """One included file and what that includes in turn. ssh skips files that don't exist, so we do too."""
         if depth > MAX_NESTING:
             raise _BadInclude(f"{path}: includes nested too deep")
         if not os.path.isfile(path):
             return
-        try:
-            with open(path, "rb") as f:
-                included = Document.from_bytes(f.read())
-        except OSError as e:
-            errors.append(f"{path}: {e.strerror}")
-            return
-        sources.append(Source(path, included, listed, line))
-        walk(included, listed, depth + 1)
+        real = os.path.realpath(path)
+        if real not in docs:
+            try:
+                with open(path, "rb") as f:
+                    docs[real] = Document.from_bytes(f.read())
+            except OSError as e:
+                errors.append(f"{path}: {e.strerror}")
+                return
+        sources.append(Source(path, docs[real], listed, line, again))
+        walk(docs[real], listed, depth + 1)
 
     try:
         walk(doc, True, 1)
@@ -2765,7 +2780,9 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
         else:
             loose.append(b)
 
-    for path, d in [(None, doc)] + [(s.path, s.doc) for s in sources if s.listed]:
+    # a file that's read twice still has its hosts only once
+    once = {id(s.doc): s for s in reversed(sources) if s.listed}
+    for path, d in [(None, doc)] + [(s.path, s.doc) for s in sources if once.get(id(s.doc)) is s]:
         groups = block_groups(d)
         for block in d.blocks():
             if d is doc and block.index in lists:
@@ -4082,9 +4099,7 @@ def with_system(doc: Document, path: str, ssh_dir: str) -> Document | None:
 
 def reach(doc: Document, sources: list[Source], name: str) -> list[tuple[Origin, bool]]:
     """Every line that counts for name, in the order ssh reads them. False for the ones a Match decides on."""
-    pulled: dict[int, list[Source]] = {}
-    for s in sources:
-        pulled.setdefault(id(s.line), []).append(s)
+    pulled = pulled_in(sources)
     out: list[tuple[Origin, bool]] = []
 
     def walk(current: Document, path: str | None, sure: bool) -> None:
@@ -6218,9 +6233,7 @@ class Ledger:
 
     def __init__(self, doc: Document, sources: list[Source]) -> None:
         """sources are the included files. They still fit after an edit, as long as no Include line changed."""
-        self.doc, self.pulled = doc, dict[int, List[Source]]()
-        for s in sources:
-            self.pulled.setdefault(id(s.line), []).append(s)
+        self.doc, self.pulled = doc, pulled_in(sources)
         self.known: dict[int, tuple[Reach, list[Block]]] = {}  # by document: how to find blocks, and the Match ones
         self.canonical = full_names(doc, sources)
         self.twice = self.canonical or any(ln.key == "match" and "final" in ln.value.lower()
