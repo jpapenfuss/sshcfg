@@ -322,7 +322,7 @@ class FilterTests(ListCase):
         script = write(os.path.join(self.home, "start.py"), text)
         with mock.patch("helpers.SCRIPT", script), mock.patch(
                 "os.execve", lambda exe, args, env, run=os.execve: run(
-                    exe, [exe, script, os.path.dirname(os.path.abspath(__file__))] + args[2:], env)):
+                    exe, [exe, "-B", script, os.path.dirname(os.path.abspath(__file__))] + args[3:], env)):
             t = self.start(HOSTS, "Filter: web")
         self.assertIn("Tab keep filter", t.redraw())
         self.connect(t, "web")

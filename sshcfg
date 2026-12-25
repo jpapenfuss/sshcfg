@@ -7292,7 +7292,7 @@ class Journal:
         ours = {config} | {os.path.realpath(s.path) for s in sources}
         for s in self.swaps:
             # one that's gone by now can't be looked up, but settle() doesn't touch that either
-            if s.path not in ours and (s.old is None or os.path.lexists(s.path)):
+            if s.path not in ours and (s.old is None or os.path.lexists(s.path) or not os.path.isabs(s.path)):
                 raise ValueError(f"{s.path} isn't part of this config")
 
     def states(self) -> list[tuple[str, str]]:
