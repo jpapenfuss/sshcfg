@@ -3139,8 +3139,8 @@ def _with_reason(reason: str, port: str) -> tuple[str, str, str]:
     """Why a connection failed: for the list, in full, and the setting to look at. reason is the system's text."""
     low = reason.lower()
     if "refused" in low:
-        return "connection refused", (f"The machine is there, but nothing listens on port {port}. ssh may not be running, "
-                                      "or it uses another port."), "port"
+        return "connection refused", (f"The machine is there, but nothing listens on port {port}. ssh may not be "
+                                      "running, or it uses another port."), "port"
     if "timed out" in low:
         return "timed out", "The machine may be off, the address wrong, or a firewall in between.", "hostname"
     if re.search("no route|unreachable|host is down", low):
@@ -3157,8 +3157,8 @@ def clean_end(text: str) -> str:
 
 def _key_names(log: str, what: str) -> list[str]:
     """The keys in ssh's debug lines that start with what, by file or by their comment in the agent."""
-    names = re.findall(rf"^debug1: {what} public key: (.+?) \S+ SHA256:|^debug1: {what} key: (.+?) \S+ SHA256:", log, re.M)
-    return list(dict.fromkeys(tilde(a or b) for a, b in names))
+    names = re.findall(rf"^debug1: {what} (?:public )?key: (.+?) \S+ SHA256:", log, re.M)
+    return list(dict.fromkeys(tilde(name) for name in names))
 
 
 def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
@@ -3181,13 +3181,15 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         via = hops[-1].name if hops else "the jump host"
         if "prohibited" in m[1]:
             return Verdict("fails", f"not reachable from {via}, not allowed",
-                           f"{via} lets you in, but doesn't let you go on to this host. Ask whoever runs it.", "proxyjump")
+                           f"{via} lets you in, but doesn't let you go on to this host. Ask whoever runs it.",
+                           "proxyjump")
         short, why, key = _with_reason(m[2] or m[1], port)
-        return Verdict("fails", f"not reachable from {via}, {short}", f"{via} works, but can't get to this host. {why}", key)
+        return Verdict("fails", f"not reachable from {via}, {short}",
+                       f"{via} works, but can't get to this host. {why}", key)
     m = find(r"Could not resolve hostname (.*?): ")
     if m:
-        return Verdict("fails", f"{whose}name not found", f"There's no address for {m[1]}. Check the spelling, and that "
-                       "you're on the right network or VPN.", "proxyjump" if hop else "hostname")
+        return Verdict("fails", f"{whose}name not found", f"There's no address for {m[1]}. Check the spelling, and "
+                       "that you're on the right network or VPN.", "proxyjump" if hop else "hostname")
     m = find(r"^ssh: connect to host (.+) port (\d+): (.+)$")
     if m:
         short, why, key = _with_reason(m[3], m[2])
@@ -3195,13 +3197,14 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         return Verdict("fails", f"{whose}{short}" if late else f"{whose}not reachable, {short}",
                        f"{named(m[1])}, port {m[2]}: {clean_end(m[3])}. {why}", "proxyjump" if hop else key)
     if find("REVOKED HOST KEY"):
-        return Verdict("fails", f"{whose or 'host '}key revoked", "The server's key is on a list of ones not to trust anymore. "
-                       "Don't connect before you've asked whoever runs it.", "hostname")
+        return Verdict("fails", f"{whose or 'host '}key revoked", "The server's key is on a list of ones not to trust "
+                       "anymore. Don't connect before you've asked whoever runs it.", "hostname")
     if find("HOST IDENTIFICATION HAS CHANGED"):
         m = find(r"^Offending .*key in (.+):(\d+)")
         at = f" The old one is in {tilde(m[1])}, line {m[2]}." if m else ""
-        return Verdict("fails", f"{whose or 'host '}key changed", "This isn't the key the server had before. It may have been set "
-                       f"up again, or something else is answering in its place. Ask whoever runs it first.{at}",
+        return Verdict("fails", f"{whose or 'host '}key changed", "This isn't the key the server had before. It may "
+                       "have been set up again, or something else is answering in its place. Ask whoever runs it "
+                       f"first.{at}",
                        "proxyjump" if hop else "hostname")
     m = find(r"^No (\S+) host key is known for (.+?) and you")
     if m or find("^Host key verification failed"):
@@ -3223,31 +3226,32 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
             cant += f" Signing with the key failed: {clean_end(failed[1])}."
         by = f"The jump host {named(m[1])}" if hop else "The server"
         if find(r"^(?:debug1: )?Authenticated using .* with partial success"):
-            return Verdict("asks", "needs a password or code", "The server took your key, and wants a second step after that. "
-                           "Connect and it asks.")
+            return Verdict("asks", "needs a password or code", "The server took your key, and wants a second step "
+                           "after that. Connect and it asks.")
         if good and not cant:
-            return Verdict("asks", "needs a passphrase", f"The server takes {good[-1]}. ssh asks for that key's passphrase "
-                           "when you connect.")
+            return Verdict("asks", "needs a passphrase", f"The server takes {good[-1]}. ssh asks for that key's "
+                           "passphrase when you connect.")
         if {"password", "keyboard-interactive"} & set(ways):
             tried = f" It didn't take {few(keys)}." if keys and not good else ""
-            return Verdict("asks", f"{whose}needs a password", f"{by} answers, and asks for one when you connect.{tried}{cant}")
+            return Verdict("asks", f"{whose}needs a password",
+                           f"{by} answers, and asks for one when you connect.{tried}{cant}")
         if hop:
-            return Verdict("fails", "jump host refused your key", f"{by} only takes keys, and yours isn't one it knows. "
-                           "Test or edit it by itself.", "proxyjump")
+            return Verdict("fails", "jump host refused your key", f"{by} only takes keys, and yours isn't one it "
+                           "knows. Test or edit it by itself.", "proxyjump")
         offered = f"none of these is one it knows: {few(keys, 5)}" if keys else "ssh had none to offer"
         return Verdict("fails", "key refused", f"The server only takes keys, and " + (
             offered if not cant else "yours can't be used") + f".{cant} Check the key and the user, "
             f"{values.get('user', ['?'])[0]}. The server needs the .pub half.", "identityfile")
     if find("Too many authentication failures"):
-        return Verdict("fails", f"{whose}too many wrong keys", "ssh offered more keys than the server puts up with. Pick the "
-                       "right one, and turn on Only offer these keys.", "proxyjump" if hop else "identityfile")
+        return Verdict("fails", f"{whose}too many wrong keys", "ssh offered more keys than the server puts up with. "
+                       "Pick the right one, and turn on Only offer these keys.", "proxyjump" if hop else "identityfile")
     m = find(r"^Unable to negotiate with .*?: (no matching .*?) found\. Their offer: (.*)$")
     if m:
-        return Verdict("fails", f"{whose}{m[1]}", "ssh and the server have nothing in common there, usually because one is "
-                       f"a lot older. The server offers {m[2]}.", "proxyjump" if hop else "hostname")
+        return Verdict("fails", f"{whose}{m[1]}", "ssh and the server have nothing in common there, usually because "
+                       f"one is a lot older. The server offers {m[2]}.", "proxyjump" if hop else "hostname")
     if find("timed out during banner exchange"):
-        return Verdict("fails", f"{whose}timed out", "Something accepts the connection but doesn't answer like an ssh server. "
-                       "Check the port.", "proxyjump" if hop else "port")
+        return Verdict("fails", f"{whose}timed out", "Something accepts the connection but doesn't answer like an ssh "
+                       "server. Check the port.", "proxyjump" if hop else "port")
     return None
 
 
@@ -3259,10 +3263,11 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
     log, err = log.replace("\r", ""), err.replace("\r", "")
     values = plan.values
     user, host, port = (values.get(k, ["?"])[0] for k in ("user", "hostname", "port"))
-    said = tuple([l for l in log.split("\n") if l and not l.startswith("debug")] + [l for l in err.split("\n") if l])[-40:]
+    said = tuple(l for l in f"{log}\n{err}".split("\n") if l and not l.startswith("debug"))[-40:]
     if re.search("^Authenticated to ", log, re.M):
         keys = _key_names(log, "Server accepts")
-        return Verdict("works", "works", f"Logged in as {user} at {host}, port {port}" + (f", with {keys[-1]}" if keys else "")
+        return Verdict("works", "works", f"Logged in as {user} at {host}, port {port}"
+                       + (f", with {keys[-1]}" if keys else "")
                        + (f", through {' and '.join(h.name for h in plan.hops)}" if plan.hops else "")
                        + ". It left again without running anything.", said=said)
     met = re.search("^debug1: Remote protocol version", log, re.M)
@@ -3272,23 +3277,25 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
     if late and (not found or found.kind != "asks"):
         keys = _key_names(log, "Server accepts")
         if keys:
-            found = Verdict("asks", "waits for your key", f"The server takes {keys[-1]}, but nothing confirmed using it. "
-                            "If it's a security key it wants a touch, so connect and do that.")
+            found = Verdict("asks", "waits for your key", f"The server takes {keys[-1]}, but nothing confirmed "
+                            "using it. If it's a security key it wants a touch, so connect and do that.")
         elif met:
             found = Verdict("fails", "timed out", "The server answered, but logging in took too long. It may be busy.")
         elif not found:
-            found = Verdict("fails", "timed out", f"No answer from {host}, port {port}. The machine may be off, the address "
-                            "wrong, or a firewall in between.", "proxyjump" if plan.hops else "hostname")
+            found = Verdict("fails", "timed out", f"No answer from {host}, port {port}. The machine may be off, the "
+                            "address wrong, or a firewall in between.", "proxyjump" if plan.hops else "hostname")
     if not found and proxied and not met:
         last = next((clean_end(l) for l in reversed(err.split("\n")) if l.strip()), "")
         what = "jump host failed" if plan.hops else "proxy command failed"
         found = Verdict("fails", what, f"It ended before the server answered{': ' + last if last else ''}.",
                         "proxyjump" if plan.hops else "proxycommand")
-    if not found and re.search("^(kex_exchange_identification|Connection (closed|reset)|Received disconnect)", log, re.M):
-        found = Verdict("fails", "server hung up", "It answered and closed the connection before the login. It may be busy, "
-                        "or only let some addresses in.", "hostname")
+    if not found and re.search("^(kex_exchange_identification|Connection (closed|reset)|Received disconnect)",
+                               log, re.M):
+        found = Verdict("fails", "server hung up", "It answered and closed the connection before the login. It may be "
+                        "busy, or only let some addresses in.", "hostname")
     if not found:
-        found = Verdict("fails", "failed", f"ssh says: {clean_end(said[-1])}." if said else "ssh ended without a reason.")
+        found = Verdict("fails", "failed",
+                        f"ssh says: {clean_end(said[-1])}." if said else "ssh ended without a reason.")
     return found._replace(said=said)
 
 
@@ -3330,7 +3337,7 @@ class Tester:
     def __init__(self, data: bytes, commands: bool, given: bool) -> None:
         """Set up a private folder. data is the whole config. OSError if that fails.
 
-        commands: they agreed to Match exec. given: the config came from -F, so an ssh in a proxy command doesn't read it.
+        commands: they agreed to Match exec. given: the config came from -F, so ssh in a proxy command doesn't read it.
         """
         self.given = given
         self.tests: list[HostTest] = []
@@ -3342,11 +3349,13 @@ class Tester:
         self.env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_ASKPASS")}
         self.env["SSH_ASKPASS_REQUIRE"] = "never"  # or no terminal means a window that asks
         # older ones don't know it, and would refuse to start. With it in a config ssh slips away into the background
-        fork = FIELD["port"]._replace(name="ForkAfterAuthentication", key="forkafterauthentication", type="bool", choices=())
+        fork = FIELD["port"]._replace(name="ForkAfterAuthentication", key="forkafterauthentication", type="bool",
+                                      choices=())
         self.first = TEST_FIRST + (() if unsupported([fork]) else ("ForkAfterAuthentication no",))
         # ssh pastes our path into a shell command for jump hosts, without quotes
         where = tempfile.gettempdir()
-        self.dir = tempfile.mkdtemp(prefix="sshcfg-test-", dir=where if re.fullmatch(r"[\w/.+-]+", where, re.A) else "/tmp")
+        safe = re.fullmatch(r"[\w/.+-]+", where, re.A)
+        self.dir = tempfile.mkdtemp(prefix="sshcfg-test-", dir=where if safe else "/tmp")
         try:
             self.load(data, commands)
         except BaseException:
@@ -3368,7 +3377,7 @@ class Tester:
         return sum(not t.verdict for t in self.tests)
 
     def pulse(self) -> bool:
-        """pump(), and whether the screen should be drawn again: something changed, or the seconds are still counting."""
+        """pump(), and whether to draw the screen again: something changed, or the seconds are still counting."""
         self.pump()
         now = time.monotonic()
         if self.changed or (self.runs and now - self.shown > 0.25):
@@ -3443,7 +3452,8 @@ class Tester:
         self.count += 1
         path = os.path.join(self.dir, str(self.count))
         lines = list(self.first)
-        for name, command in [(t.alias, plan.values.get("proxycommand", [""])[0])] + [(h.name, h.command) for h in plan.hops]:
+        own = plan.values.get("proxycommand", [""])[0]
+        for name, command in [(t.alias, own)] + [(h.name, h.command) for h in plan.hops]:
             quiet = quiet_proxy(command, "" if self.given else path)
             if quiet != command:
                 lines += [f"Host {quote_arg(name)}", f"ProxyCommand {quiet}"]
@@ -3459,7 +3469,8 @@ class Tester:
         # its own log, so nothing a server or proxy command prints can pass for it.
         # A connection that's already open would say nothing about logging in, but jump hosts can use theirs
         self._start(t, ["-F", path, "-E", path + ".log", "-N", "-T", "-o", "LogLevel=DEBUG1", "-o", "ControlPath=none",
-                        "-o", f"ConnectTimeout={plan.answer}", "--", t.alias], plan.answer + TEST_LOGIN, log=path + ".log")
+                        "-o", f"ConnectTimeout={plan.answer}", "--", t.alias], plan.answer + TEST_LOGIN,
+                    log=path + ".log")
 
     def _start(self, t: HostTest, args: list[str], limit: float,
                asking: tuple[str, tuple[str, ...]] | None = None, log: str = "") -> bool:
@@ -3474,10 +3485,10 @@ class Tester:
                                            start_new_session=True)
                 self.runs.append(TestRun(process, t, asking, files, log, time.monotonic() + limit))
         except (OSError, ValueError) as e:  # ValueError is a NUL in the alias
-            why = "ssh not found" if isinstance(e, FileNotFoundError) else e.strerror if isinstance(e, OSError) else str(e)
+            why = "ssh not found" if isinstance(e, FileNotFoundError) else getattr(e, "strerror", None) or str(e)
             self._done(t, Verdict("none", "not tested", f"Can't run ssh: {why}."))
             return False
-        self.changed = True
+        self.changed = self.changed or not asking
         return True
 
     @staticmethod
@@ -3512,12 +3523,12 @@ class Tester:
         if late:
             return Verdict("none", "not tested", "ssh took too long to read the config.")
         if f'Shell "{NO_SHELL}"' in err:
-            return Verdict("none", "not tested", "The config runs commands now, with Match exec. T tests it again and asks "
-                           "about that first.")
+            return Verdict("none", "not tested", "The config runs commands now, with Match exec. T tests it again and "
+                           "asks about that first.")
         lines = [l.replace(self.config, "the config").strip() for l in err.split("\n") if l.strip()]
         if any("jumphost loop" in l for l in lines):
-            return Verdict("fails", "jumps through itself", "ssh won't connect like that. Set Jump through to none on the last "
-                           "one in the circle.", "proxyjump", tuple(lines))
+            return Verdict("fails", "jumps through itself", "ssh won't connect like that. Set Jump through to none on "
+                           "the last one in the circle.", "proxyjump", tuple(lines))
         text = next((l for l in lines if ": terminating, " not in l), "no reason given")
         return Verdict("fails", "ssh rejects the config", f"ssh says: {clean_end(text)}.", "", tuple(lines))
 
@@ -4992,6 +5003,7 @@ class App:
     answered: bytes | None = None  # the version they've already been asked about
     told: bytes | None = None  # same, for the message in forms
     pulse: Callable[[], bool] | None = None  # key() runs it while it waits. True makes that return "", to draw again
+    due = False  # pulse wanted that, but a key came first
 
     def __init__(self, stdscr: curses.window, store: Store, config_arg: str | None, agreed: bool | None = None,
                  filter: str = "") -> None:
@@ -5118,14 +5130,17 @@ class App:
         try:
             if self.pulse:
                 while True:
-                    if self.pulse():
-                        return ""
-                    self.scr.timeout(TEST_TICK)
+                    self.due = self.pulse() or self.due
+                    # keys go first, or a busy pulse would never let one through
+                    self.scr.timeout(0 if self.due else TEST_TICK)
                     asked = time.monotonic()
                     try:
                         key = self.scr.get_wch()
                         break
                     except curses.error:
+                        if self.due:
+                            self.due = False
+                            return ""
                         if time.monotonic() - asked < TEST_TICK / 2000:  # too soon, so that's no timeout
                             raise
                     finally:
@@ -9031,12 +9046,12 @@ class App:
             lines += ["ssh logs in to each one and leaves again, without running anything there. Servers log that, and "
                       "some block you for a while after too many failed logins.", *more]
         if commands and not self.agreed:
-            lines += [""] * bool(lines) + ["The config has Match exec, or an Include sshcfg can't follow. Testing runs any "
-                                           "Match exec commands in it, same as connecting does."]
+            lines += [""] * bool(lines) + ["The config has Match exec, or an Include sshcfg can't follow. Testing runs "
+                                           "any Match exec commands in it, same as connecting does."]
         return not lines or self.confirm(f"Test {count_hosts(count)}?", lines, {"y": "test", "n": "cancel"}) == "y"
 
     def test_hosts(self, rows: list[Row]) -> None:
-        """Log in to each of these and show how that went, without opening a session. Tests what's here, saved or not."""
+        """Log in to each of these and show how that went, without opening a session. Unsaved changes count."""
         named: dict[str, Row] = {}
         for r in rows:
             if r.alias:
@@ -9092,8 +9107,8 @@ class App:
                 v = tests[next((i for i, x in enumerate(items) if x is item), 0)].verdict
                 enter = "" if not v else "Enter test again  " if v.kind == "none" else \
                     "Enter its settings  " if v.kind == "fails" else "Enter connect  "
-                y, height = self.frame(f"{tilde(self.store.target)} > Test", enter + ("Space details  T test again  " if v
-                                       else "") + ("Esc stop" if left else "Esc back"), above,
+                footer = enter + "Space details  T test again  " * bool(v) + ("Esc stop" if left else "Esc back")
+                y, height = self.frame(f"{tilde(self.store.target)} > Test", footer, above,
                                        item.caption if item else "", item.help if item else "", 3)
                 return y, 1, height, self.scr.getmaxyx()[1] - 2
 
