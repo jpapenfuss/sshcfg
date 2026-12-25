@@ -1125,7 +1125,8 @@ def same_spot(f: Forward, g: Forward) -> bool:
 
     def family(spot: str) -> str:
         return "6" if ":" in spot or spot == "6" else "4"
-    return any(a == b or (family(a) == family(b) and family(a) in (a, b)) for a in spots(f.bind) for b in spots(g.bind))
+    return any(a == b or (family(a) == family(b) and family(a) in (a, b))
+               for a in spots(f.bind) for b in spots(g.bind))
 
 
 def forward_users(f: Forward, scene: Scene) -> str:
@@ -7880,7 +7881,8 @@ class App:
                         field.help
                     # a real forward is what they mean, anything else is more likely a search
                     picks.insert(0 if known else len(picks), (Item(f'Use "{value}"', "", field.name, help), None))
-                at, key = self.popup(f"{field.label}: {find}" if find else f"Add to {field.label}", [item for item, _ in picks],
+                title = f"{field.label}: {find}" if find else f"Add to {field.label}"
+                at, key = self.popup(title, [item for item, _ in picks],
                                      "Type to find or enter a value  Enter accept  Esc cancel", at, True,
                                      (max(44, cells(clean(value)) + 10), len(starts)), helps=True)
                 if key == ESC:
@@ -7914,7 +7916,8 @@ class App:
             if any(get_values(b, key) != there for _, b in block.each):
                 self.message(f"They don't all have the same {label}, so add it there and remove this one.")
                 return False
-            done = self.set_all(index, {field.key: old[:nth] + old[nth + 1:], key: there + [value]}, alias)
+            # the new one first, so it can still copy the old one's indent
+            done = self.set_all(index, {key: there + [value], field.key: old[:nth] + old[nth + 1:]}, alias)
             if done and self.note_good:
                 self.message(f"Moved it to {label} on {count_hosts(len(index))}. U undoes it.", good=True)
             return done
