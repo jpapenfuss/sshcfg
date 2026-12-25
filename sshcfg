@@ -571,6 +571,440 @@ def describe(name: str) -> str:
         return f"{GONE[key]} {_GONE}"
     return f"sshcfg doesn't know {name}. It could be misspelled, or newer than sshcfg."
 
+# --- widgets for the options without a row ---
+#
+# How to ask for each option in MORE, as data. None of this is the law: ssh versions differ, so what looks
+# wrong here only leads to a question, and what ssh itself accepts always goes through.
+
+class Missing(ValueError):
+    """A path that leads nowhere. They may be about to create the file, so it's only worth a mention."""
+
+
+INT_MAX = 2147483647  # where ssh stops for numbers and times
+_UNITS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
+
+
+def read_time(text: str) -> int | None:
+    """Seconds in a time the way ssh writes them: 90, 90s, 10m, 1h30m. None if it isn't one."""
+    if not re.fullmatch(r"(?:[0-9]+[smhdw]?)+", text, re.I):
+        return None
+    total = sum(int(n) * _UNITS[unit.lower() or "s"] for n, unit in re.findall(r"([0-9]+)([a-z]?)", text, re.I))
+    return total if total <= INT_MAX else None
+
+
+def say_time(seconds: int) -> str:
+    """1 hour 30 minutes"""
+    parts = []
+    for name, size in (("day", 86400), ("hour", 3600), ("minute", 60), ("second", 1)):
+        n, seconds = divmod(seconds, size)
+        if n:
+            parts.append(f"{n} {name}{'s' * (n != 1)}")
+    return " ".join(parts) or "0 seconds"
+
+
+# These say in a few words what a value means. A ValueError is for the user: what's wrong with it, or
+# what to type if there's nothing yet.
+
+def _any_text(text: str) -> str:
+    """Nothing to check."""
+    return ""
+
+
+def _one_word(text: str) -> str:
+    """Names, which can't have spaces."""
+    if re.search(r"\s", text):
+        raise ValueError("This takes one name without spaces")
+    return ""
+
+
+def _number(one: str, low: int = 0, why: str = "", many: str = "") -> Callable[[str], str]:
+    """A whole number of something, low or more. why says what's special about going below that."""
+    def read(text: str) -> str:
+        """The number with its unit."""
+        if not re.fullmatch(r"[0-9]+", text) or int(text) > INT_MAX or int(text) < low:
+            raise ValueError(why if why and text.isdecimal() and int(text) < low else
+                             f"This takes a whole number, {low} or more")
+        return f"{int(text)} {one if int(text) == 1 else many or one + 's'}"
+    return read
+
+
+def _time(text: str) -> str:
+    """A time, with or without units."""
+    seconds = read_time(text)
+    if seconds is None:
+        raise ValueError("This takes a time like 90, 90s, 10m or 1h30m, up to 68 years. A bare number is seconds")
+    return say_time(seconds)
+
+
+def _x11_time(text: str) -> str:
+    """How long X11 forwarding takes new windows."""
+    return "no limit" if read_time(text) == 0 else _time(text)
+
+
+def _idle(text: str) -> str:
+    """ChannelTimeout's type=time."""
+    kind, equals, value = text.partition("=")
+    seconds = read_time(value)
+    if not kind or not equals or seconds is None:
+        raise ValueError("This takes a kind and a time, like session=30m or global=1h")
+    return f"closes after {say_time(seconds)} idle" if seconds else "never closes"
+
+
+def _rekey(text: str) -> str:
+    """RekeyLimit: how much, and optionally how long."""
+    size, *rest = text.split() or [""]
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMG]?)", size, re.I)
+    if (not match and size.lower() != "default") or len(rest) > 1:
+        raise ValueError("This takes an amount with K, M or G, like 1G, and maybe a time behind it: 1G 1h")
+    much = "as often as the cipher needs"
+    if match:
+        if 0 < float(match[1]) * {"": 1, "k": 2 ** 10, "m": 2 ** 20, "g": 2 ** 30}[match[2].lower()] < 16:
+            raise ValueError("The amount has to be 16 bytes or more. You probably want a G behind it")
+        if float(match[1]):
+            unit = {"": "bytes", "k": "KB", "m": "MB", "g": "GB"}[match[2].lower()]
+            much = f"after {match[1]} {unit}"
+    if not rest or rest[0].lower() == "none":
+        return f"new key {much}"
+    if read_time(rest[0]) is None:
+        raise ValueError("The second part is a time like 30m or 1h, or none")
+    return f"new key {much}" + (f" or {_time(rest[0])}" if read_time(rest[0]) else "")
+
+
+def _interval(text: str) -> str:
+    """ObscureKeystrokeTiming's interval:80."""
+    match = re.fullmatch(r"interval:([0-9]+)", text, re.I)
+    if not match or not 1 <= int(match[1]) <= 1000:
+        raise ValueError("This takes interval: and 1 to 1000 milliseconds, like interval:80")
+    return f"sends every {int(match[1])} ms"
+
+
+def _mask(text: str) -> str:
+    """StreamLocalBindMask, the permissions to leave out."""
+    if not re.fullmatch(r"0*[0-7]{1,3}", text):
+        raise ValueError("This takes up to three digits from 0 to 7, like 0177")
+    left = 0o666 & ~int(text, 8)
+    who = [name for name, bit in (("you", 0o200), ("your group", 0o020), ("everyone else", 0o002)) if left & bit]
+    return f"{', '.join(who)} can connect" if who else "nobody can connect"
+
+
+def _escape(text: str) -> str:
+    """EscapeChar: one character, or ^ and a letter for Ctrl."""
+    if re.fullmatch(r"\^[@-_a-z]", text):
+        return f"Ctrl-{text[1].upper()}"
+    if len(text) != 1:
+        raise ValueError("This takes a single character, or ^ and a letter for Ctrl, like ^B")
+    return f"{text}. hangs up"
+
+
+def _tunnel(text: str) -> str:
+    """TunnelDevice: a number here and one on the server."""
+    match = re.fullmatch(r"([0-9]+|any)(?::([0-9]+|any))?", text, re.I)
+    if not match:
+        raise ValueError("This takes two device numbers, or any: 0:1 is the first here and the second there")
+    here, there = ("the next free one" if x.lower() == "any" else f"tun{x}" for x in (match[1], match[2] or "any"))
+    return f"{here} here, {there} on the server"
+
+
+def _address(text: str) -> str:
+    """An IP address of this machine, or a name for one."""
+    import ipaddress  # nothing else needs it
+    if not text or re.search(r"[\s/]", text):
+        raise ValueError("This takes one of this machine's addresses, like 192.168.1.20")
+    try:
+        return f"IPv{ipaddress.ip_address(text.partition('%')[0]).version} address"
+    except ValueError:
+        if re.fullmatch(r"[0-9.]+", text):
+            raise ValueError("That's no complete IP address, it needs four numbers up to 255") from None
+        return "a name, ssh looks it up"
+
+
+def _domain(text: str) -> str:
+    """One of CanonicalDomains."""
+    if not text or text.startswith(".") or ".." in text or re.search(r"[\s,*/:]", text):
+        raise ValueError("This takes a plain domain like example.com")
+    return f"web1 becomes web1.{text.rstrip('.')}"
+
+
+def _cname(text: str) -> str:
+    """One from:to pair of CanonicalizePermittedCNAMEs."""
+    source, colon, target = text.partition(":")
+    if not (source and colon and target) or ":" in target:
+        raise ValueError("This takes two domains with a : between them, like *.a.example.com:*.b.example.com")
+    return f"{source} may lead to {target}"
+
+
+def _open(text: str) -> str:
+    """One host:port of PermitRemoteOpen."""
+    match = re.fullmatch(r"(\[[^\]\s]+\]|[^\s:\[\]]+):([0-9]+|\*)", text)
+    if not match or (match[2] != "*" and not 0 < int(match[2]) < 65536):
+        raise ValueError("This takes an address and a port, like db.example.com:5432. * works for either")
+    where = "any address" if match[1] == "*" else match[1]
+    return f"{where}, {'any port' if match[2] == '*' else f'port {match[2]}'}"
+
+
+def _path(needed: str = "", full: bool = False) -> Callable[[str], str]:
+    """A file that should be there. needed says what happens if it isn't, when that's bad.
+
+    full is for the options where ssh doesn't know what ~ means.
+    """
+    def read(text: str) -> str:
+        """Follow it the way ssh will, as far as that's possible without knowing the host."""
+        if not text:
+            raise ValueError("This takes the path to a file")
+        if "%" in text or "$" in text:
+            return "ssh fills this in when it connects, so it can't be checked here"
+        if not text.startswith("/") and (full or not text.startswith("~")):
+            raise ValueError("Write the whole path, starting with /" + ("" if full else " or ~/"))
+        path = os.path.expanduser(text)
+        if os.path.isdir(path):
+            raise ValueError("That's a folder, add the file's name")
+        if os.path.exists(path):
+            return "it's there" if os.access(path, os.R_OK) else "it's there, but you may not read it"
+        if needed:
+            raise ValueError(f"There's no such file, and {needed}")
+        raise Missing("There's no such file")
+    return read
+
+
+def _program(text: str) -> str:
+    """A command with arguments, by its full path. Never runs it."""
+    word = (split_args(text) or [""])[0]
+    if not word:
+        raise ValueError("This takes the full path of a program, and what to pass to it")
+    if "%" in word or "$" in word:
+        return ""
+    if not word.startswith("/"):
+        raise ValueError("ssh needs the program's full path here, starting with /")
+    if not os.path.isfile(word):
+        raise Missing(f"There's no program at {word}")
+    if not os.access(word, os.X_OK):
+        raise ValueError(f"{word} is there, but it isn't a program you can run")
+    return "it's there"
+
+
+class Widget(NamedTuple):
+    """How to ask for one option's value."""
+    read: Callable[[str], str] = _any_text  # see above. For a list it gets one entry
+    # values to choose from, and what each does. One that ends in = : or ^ is a start, the rest gets typed
+    picks: tuple[tuple[str, str], ...] = ()
+    # one: a single argument, we do the quoting. rest: the whole line as it is. two: one or two of the picks.
+    # A space or a comma means a list with that in between
+    shape: str = "one"
+    path: str = ""  # tilde or full, whether ssh expands ~ in it. Entries with spaces get quoted
+    look: tuple[str, ...] = ()  # where such files usually are, to offer the ones that exist
+
+
+def _qos() -> tuple[tuple[str, str], ...]:
+    """IPQoS has a lot of values, but most follow a pattern."""
+    first = [("none", "no mark of its own"), ("ef", "most urgent, like phone calls"),
+             ("af21", "for things you wait for"), ("cs1", "background, may be slow"),
+             ("le", "after everything else"), ("cs0", "ordinary traffic")]
+    drop = {1: "dropped last", 2: "dropped sooner", 3: "dropped first"}
+    more = [(f"af{c}{d}", f"class {c} of 4, {drop[d]}") for c in range(1, 5) for d in drop if (c, d) != (2, 1)]
+    more += [(f"cs{n}", f"level {n} of 7") for n in range(2, 8)]
+    old = [(n, "old name, newer ssh ignores it") for n in ("lowdelay", "throughput", "reliability")]
+    return tuple(first + more + old)
+
+
+# what each of an option's choices does, in the order MORE has them. They have to fit 60 columns
+MEANS = {
+    "batchmode": ("fail instead of asking", "ask when something needs an answer"),
+    "canonicalizefallbacklocal": ("let the system look it up", "give up right away"),
+    "canonicalizehostname": ("except behind a jump host or proxy", "use names as they are", "behind jump hosts too"),
+    "checkhostip": ("warn if the address stops matching", "only go by the name"),
+    "clearallforwardings": ("drop every forward", "keep them"),
+    "enableescapecommandline": ("~C opens a prompt for forwards", "~C does nothing"),
+    "enablesshkeysign": ("may use this machine's own key", "can't use it"),
+    "fingerprinthash": ("what everything shows today", "to compare with an old list"),
+    "forkafterauthentication": ("go to the background", "stay in this terminal"),
+    "forwardx11trusted": ("full access to screen and keyboard", "limited access"),
+    "gatewayports": ("others on your network can use them", "only this machine can"),
+    "gssapiauthentication": ("try your Kerberos ticket", "don't use Kerberos"),
+    "gssapidelegatecredentials": ("the server can use your ticket", "your ticket stays here"),
+    "gssapikeyexchange": ("Kerberos vouches for the server", "check its host key"),
+    "gssapitrustdns": ("let DNS name the server", "use the name you typed"),
+    "gssapirenewalforcesrekey": ("pass renewed tickets on", "servers keep the old one"),
+    "hostbasedauthentication": ("let this machine vouch for you", "only you log in"),
+    "kbdinteractiveauthentication": ("answer the server's questions", "skip that method"),
+    "loglevel": ("nothing at all", "only why it gave up", "errors", "the usual", "a bit more, like which key worked",
+                 "each step", "more detail", "everything"),
+    "nohostauthenticationforlocalhost": ("skip the check for this machine", "check it like any other"),
+    "nohostauthenticationforproxycommand": ("trust whatever the proxy leads to", "check the server's key"),
+    "obscurekeystroketiming": ("send at a steady pace", "send keys as you type them"),
+    "permitlocalcommand": ("LocalCommand runs", "LocalCommand is ignored"),
+    "proxyusefdpass": ("the program hands over and quits", "it passes all traffic along"),
+    "sessiontype": ("a shell or command", "nothing, just a tunnel", "the service Remote command names"),
+    "stdinnull": ("ignore what you type or pipe in", "read it as usual"),
+    "streamlocalbindunlink": ("replace a leftover socket file", "fail if there's one already"),
+    "syslogfacility": ("ordinary programs", "background services", "logins and security",
+                       *(f"free for local use, number {n}" for n in range(8))),
+    "tcpkeepalive": ("notice when the other side is gone", "sit through network outages"),
+    "tunnel": ("the same as point-to-point", "no tunnel", "IP traffic", "everything, like one network"),
+    "updatehostkeys": ("learn them without asking", "keep the ones you have", "check with you first"),
+    "verifyhostkeydns": ("trust a signed match", "don't look there", "show it, you decide"),
+    "visualhostkey": ("draw it at every login", "no picture"),
+    "warnweakcrypto": ("warn about all of it", "no warnings", "skip the quantum computer one"),
+    "applemultipath": ("survive switching networks", "one network per connection"),
+}
+
+WIDGETS = {
+    "bindaddress": Widget(_address),
+    "bindinterface": Widget(_one_word),  # App offers the ones this machine has
+    "canonicaldomains": Widget(_domain, shape=" "),
+    "canonicalizemaxdots": Widget(_number("dot")),
+    "canonicalizepermittedcnames": Widget(_cname, shape=" "),
+    "certificatefile": Widget(_path(), path="tilde", look=("~/.ssh/*-cert.pub",)),
+    "channeltimeout": Widget(_idle, (
+        ("session=", "shells and commands"), ("direct-tcpip=", "Local forwards, SOCKS"),
+        ("forwarded-tcpip=", "Remote forwards"), ("agent-connection=", "forwarded agent"),
+        ("x11-connection=", "windows of Forward X11"), ("global=", "the whole connection"),
+        ("*=", "all but global"), ("none", "never close anything")), " "),
+    "connectionattempts": Widget(_number("try", 1, many="tries")),
+    "escapechar": Widget(_escape, (("~", "the default"), ("none", "off, nothing you type is special"),
+                                   ("^", "Ctrl and a letter you choose"))),
+    "forwardx11timeout": Widget(_x11_time),
+    "globalknownhostsfile": Widget(_path(), (("none", "don't use any"),), " ", "tilde",
+                                   ("/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2")),
+    "gssapiclientidentity": Widget(),
+    "gssapiserveridentity": Widget(),
+    "gssapikexalgorithms": Widget(_one_word, (
+        ("gss-group14-sha256-", "fine"), ("gss-group16-sha512-", "fine, slower"),
+        ("gss-nistp256-sha256-", "fine"), ("gss-curve25519-sha256-", "fine, fast"),
+        ("gss-gex-sha1-", "old"), ("gss-group14-sha1-", "old"), ("gss-group1-sha1-", "broken, avoid it")), ","),
+    "hostkeyalias": Widget(_one_word),
+    "ignoreunknown": Widget(_one_word, (
+        ("UseKeychain", "only a Mac's ssh has it"), ("AppleMultipath", "only a Mac's ssh has it"),
+        ("GSSAPI*", "some Linux ones have more"), ("*", "everything, typos too")), ","),
+    "ipqos": Widget(picks=_qos(), shape="two"),
+    "kbdinteractivedevices": Widget(_one_word, (("pam", "what most Linux servers use"),
+                                                ("bsdauth", "what OpenBSD uses")), ","),
+    "knownhostscommand": Widget(_program, shape="rest"),
+    "localcommand": Widget(shape="rest"),
+    "logverbose": Widget(_one_word, shape=","),
+    "numberofpasswordprompts": Widget(_number("try", many="tries")),
+    "obscurekeystroketiming": Widget(_interval, (("interval:", "steady, at a pace you choose"),)),
+    "permitremoteopen": Widget(_open, (("any", "wherever it wants, the default"), ("none", "nowhere")), " "),
+    "pkcs11provider": Widget(_path(full=True), (("none", "don't use one, the default"),), path="full", look=(
+        "/usr/lib/ssh-keychain.dylib", "/opt/homebrew/lib/opensc-pkcs11.so", "/usr/local/lib/opensc-pkcs11.so",
+        "/usr/lib/*/opensc-pkcs11.so", "/usr/lib64/opensc-pkcs11.so", "/usr/lib/opensc-pkcs11.so")),
+    "refuseconnection": Widget(),
+    "rekeylimit": Widget(_rekey, shape="rest"),
+    "requiredrsasize": Widget(_number("bit", 1024, "ssh never takes keys below 1024 bits, whatever this says"), (
+        ("1024", "the default, weak today"), ("2048", "reasonable today"), ("3072", "what ssh-keygen makes"),
+        ("4096", "refuses many good keys"))),
+    "revokedhostkeys": Widget(_path("ssh would refuse every server"), (("none", "don't refuse any"),),
+                              path="tilde"),
+    "securitykeyprovider": Widget(_path(full=True), (("internal", "ssh's own, the default"),), path="full", look=(
+        "/usr/local/lib/libsk-libfido2.*", "/opt/homebrew/lib/libsk-libfido2.*", "/usr/lib/libsk-libfido2.*")),
+    "streamlocalbindmask": Widget(_mask, (("0177", "only you, the default"), ("0117", "you and your group"),
+                                          ("0111", "everyone on this machine"))),
+    "tag": Widget(_one_word),  # App offers the ones in the config
+    "tunneldevice": Widget(_tunnel, (("any:any", "the next free ones, the default"),)),
+    "versionaddendum": Widget(picks=(("none", "nothing extra, the default"),), shape="rest"),
+    "xauthlocation": Widget(_path(full=True), path="full", look=(
+        "/opt/X11/bin/xauth", "/usr/bin/xauth", "/usr/X11R6/bin/xauth")),
+}
+for _key, _means in MEANS.items():
+    WIDGETS[_key] = WIDGETS.get(_key, Widget())._replace(
+        picks=tuple(zip(MORE[_key].choices, _means)) + (WIDGETS[_key].picks if _key in WIDGETS else ()))
+
+
+def means(widget: Widget, text: str) -> str:
+    """What a value does, in a few words. ValueError with what's wrong, like its read()."""
+    for value, why in widget.picks:
+        if value.lower() == text.lower() and value[-1:] not in "=:^":
+            return why
+    return widget.read(text)
+
+
+def same_choice(key: str, a: str, b: str) -> bool:
+    """Whether two spellings are one value to ssh."""
+    also = {"true": "yes", "false": "no", "debug1": "debug"}
+    a, b = (also.get(x.lower(), x.lower()) for x in (a, b))
+    return a == b or key == "tunneldevice" and {a, b} == {"any", "any:any"} or \
+        key == "streamlocalbindmask" and a.lstrip("0") == b.lstrip("0")
+
+
+class Algorithms(NamedTuple):
+    """An option that picks from the algorithms ssh was built with."""
+    queries: tuple[str, ...]  # for ssh -Q, newest first, old versions don't know the first
+    what: str  # what ssh's error calls them: no matching ... found
+    old: tuple[tuple[str, str], ...]  # what old servers need, best first, and which ones those are
+
+
+_OLD_RSA = (("ssh-rsa", "OpenSSH before 7.2, old devices"), ("ssh-dss", "really ancient ones"))
+ALGORITHMS = {
+    "ciphers": Algorithms(("cipher",), "cipher", (
+        ("aes128-cbc", "most old servers and routers"), ("aes256-cbc", "the same ones, if they want 256"),
+        ("3des-cbc", "very old routers and switches"))),
+    "macs": Algorithms(("mac",), "MAC", (
+        ("hmac-sha1", "most old servers and routers"), ("hmac-sha1-96", "very old routers"),
+        ("hmac-md5", "really ancient ones"))),
+    "kexalgorithms": Algorithms(("kex",), "key exchange method", (
+        ("diffie-hellman-group14-sha1", "most old servers and devices"),
+        ("diffie-hellman-group-exchange-sha1", "some old servers"),
+        ("diffie-hellman-group1-sha1", "very old routers"))),
+    "hostkeyalgorithms": Algorithms(("HostKeyAlgorithms", "key-sig", "key"), "host key type", _OLD_RSA),
+    "pubkeyacceptedalgorithms": Algorithms(("PubkeyAcceptedAlgorithms", "key-sig", "key"), "", _OLD_RSA),
+    "hostbasedacceptedalgorithms": Algorithms(("HostbasedAcceptedAlgorithms", "key-sig", "key"), "", _OLD_RSA),
+    "casignaturealgorithms": Algorithms(("CASignatureAlgorithms", "sig", "key-plain"), "", _OLD_RSA),
+}
+STRENGTH = ["", "old", "weak", "broken"]
+_ABOUT = [(re.compile(rx), mark, why) for rx, mark, why in (
+    (r"arcfour.*|blowfish-cbc|cast128-cbc|none", "broken", "Broken or long abandoned. Only if there's no other way."),
+    (r"3des-cbc", "weak", "Slow and weak by today's standards. For very old routers and switches."),
+    (r".*-cbc.*", "old", "An older way to encrypt that attackers know tricks against. Newer servers all have better."),
+    (r"aes.*-gcm.*|chacha20.*", "", "Modern and fast."),
+    (r"aes.*-ctr", "", "Fine. Nearly every server has it."),
+    (r"hmac-md5.*", "weak", "Built on MD5, which is broken for most other uses. For ancient servers."),
+    (r"hmac-sha1-96.*", "weak", "SHA-1, cut short on top. For very old routers."),
+    (r"hmac-sha1.*", "old", "Built on SHA-1. Still holds up for this, but it's on its way out."),
+    (r"umac-64.*", "", "Fast, a little shorter than the others."),
+    (r"(hmac|umac).*-etm@.*", "", "Fine, and checks traffic in the safer order."),
+    (r"(hmac-sha2|umac-128).*", "", "Fine."),
+    (r"diffie-hellman-group1-sha1", "broken", "So short that a government can probably break it. For ancient routers."),
+    (r"diffie-hellman-.*-sha1", "old", "Built on SHA-1. What many servers and devices from before 2016 need."),
+    (r"(mlkem|sntrup).*", "", "Modern. Holds up against future quantum computers too."),
+    (r"(curve25519|ecdh|diffie-hellman).*", "", "Safe today. A future quantum computer could read recorded traffic."),
+    (r"ssh-dss.*", "broken", "Too short to be safe. ssh has dropped it."),
+    (r"ssh-rsa.*", "weak", "RSA signed with SHA-1, which can be forged with enough money. Old servers need it."),
+    (r"rsa-sha2.*", "", "The way RSA keys sign today."),
+    (r"(sk-|webauthn-).*", "", "For keys that live on a hardware token like a YubiKey."),
+    (r"(ssh-ed25519|ecdsa).*", "", "Modern."),
+)]
+
+
+def about_algorithm(name: str) -> tuple[str, str]:
+    """How far to trust an algorithm, one of STRENGTH, and a sentence about it."""
+    found = next(((mark, why) for rx, mark, why in _ABOUT if rx.fullmatch(name)), ("", ""))
+    return found[0], found[1] + (" This one is for certificates." if "-cert-" in name else "")
+
+
+def split_algorithms(value: str) -> tuple[str, list[str]]:
+    """+a,b as + and its names. The sign is empty if the list replaces ssh's."""
+    sign = value[0] if value[:1] in ("+", "-", "^") else ""
+    return sign, [n for n in value[len(sign):].split(",") if n]
+
+
+def algorithms_used(value: str, own: list[str], known: list[str]) -> list[str]:
+    """What ssh ends up with for a value, best first. own is its built-in list."""
+    sign, names = split_algorithms(value)
+    if not value:
+        return own
+    if sign == "-":
+        return [n for n in own if not host_matches(names, n)]
+    named = [n for name in names for n in ([k for k in known if host_matches([name], k)] if "*" in name else [name])]
+    return list(dict.fromkeys({"+": own + named, "^": named + own}.get(sign, named)))
+
+
+def read_refusal(text: str) -> tuple[str, list[str]]:
+    """What ssh was missing and what the server has, from ssh's error or just the server's list."""
+    what = re.search(r"no matching (.+?) found", text, re.I)
+    offer = re.search(r"their offer:\s*(\S+)", text, re.I)
+    names = offer[1] if offer else text.strip()
+    return what[1] if what else "", names.strip(".,'\"").split(",") if re.fullmatch(r"[\w@.,'\"-]+", names) else []
+
+
 # two ways to say the same thing, ssh drops whichever comes second
 RIVAL = {"proxyjump": "proxycommand", "proxycommand": "proxyjump"}
 
@@ -2039,16 +2473,18 @@ def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | N
         return []
     if not agreed and f'Shell "{NO_SHELL}"' in run.stderr:
         raise NotChecked(NEEDS_CONSENT)
-    problems = []
+    problems, refuses = [], False
     for text in run.stderr.splitlines():
         match = re.match(re.escape(path) + r":? line (\d+): (.*)", text)
-        if match:
+        if match and match[2].startswith("RefuseConnection: ") and out is None:
+            refuses = True  # ssh fails on purpose here, that's what the option is for. But it prints no settings
+        elif match:
             problems.append(Problem(int(match[1]), match[2]))
         elif re.search(r"expand: failed$|^invalid environment variable expansion$", text):
             continue  # same error again, less detail
         elif text.strip() and ": terminating, " not in text:
             problems.append(Problem(None, text.strip()))
-    return problems or [Problem(None, f"ssh exited with status {run.returncode}")]
+    return problems or ([] if refuses else [Problem(None, f"ssh exited with status {run.returncode}")])
 
 
 # ssh -G takes any % in these
@@ -2153,6 +2589,52 @@ def accepted_choices(field: Field) -> list[str]:
         if "unsupported option" not in run.stderr:
             out.append(choice)
     return out
+
+
+UNKNOWN = "this ssh doesn't have the option"  # not a verdict on the value, it can be right for another ssh
+
+
+def ssh_complaints(lines: list[str], temp: Callable[[bytes, str | None], str]) -> list[str]:
+    """What this ssh has against each of these config lines, "" for nothing and UNKNOWN if it can't tell.
+
+    Each line is judged for itself, so they can all set the same option. temp is Store._temp.
+    Raises NotChecked or OSError like _ssh_g().
+    """
+    out, start = [""] * len(lines), 0
+    while start < len(lines):
+        path = temp("".join(l + "\n" for l in lines[start:]).encode("utf-8", "surrogateescape"), None)
+        try:
+            # an address, or CanonicalizeHostname would go and ask DNS
+            run = _ssh_g(["-F", path, "--", "127.0.0.1"])
+        finally:
+            os.unlink(path)
+        said = {int(n): text for n, text in re.findall(re.escape(path) + r":? line (\d+): (.*)", run.stderr)}
+        for n, text in said.items():
+            if not text.startswith("RefuseConnection: "):  # that's just the option at work
+                out[start + n - 1] = UNKNOWN if re.match("Bad configuration option|Unsupported option", text) else text
+        if run.returncode and not said and len(lines) == 1:
+            out[0] = (run.stderr.strip().splitlines() or ["ssh gives no reason"])[-1]
+        if not run.returncode or not said or ": terminating, " in run.stderr:
+            break
+        start += max(said)  # some mistakes end it right there, so go on behind that one
+    return out
+
+
+def ssh_algorithms(key: str) -> tuple[list[str], list[str]]:
+    """The algorithms this ssh knows for an option in ALGORITHMS, and its built-in list. Empty if it won't say."""
+    try:
+        run = _ssh_g(["-F", "/dev/null", "--", "127.0.0.1"])
+        own = next((l.split()[1].split(",") for l in run.stdout.splitlines() if len(l.split()) == 2
+                    and RENAMED.get(l.split()[0].lower(), l.split()[0].lower()) == key), [])
+        for query in ALGORITHMS[key].queries:
+            asked = subprocess.run(["ssh", "-Q", query], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                   errors="replace", timeout=SSH_TIMEOUT)
+            known = asked.stdout.split()
+            if asked.returncode == 0 and known:
+                return list(dict.fromkeys(known + own)), own  # old ones leave some out
+    except (OSError, NotChecked, subprocess.TimeoutExpired):
+        pass
+    return [], []
 
 
 def option_hint(name: str) -> str | None:
@@ -4474,6 +4956,7 @@ class App:
     recent: History | None = None  # which hosts got used, O sorts by it. Always there after __init__
     found: Finder | None = None  # get it from finder(), this one can be about old rows
     not_here: set[str] | None = None  # options this ssh doesn't have, once somebody wants the list
+    known_algorithms: dict[str, tuple[list[str], list[str]]] = {}  # see algorithms(), it makes its own
     redos: list[Undone] = []  # what undo took back, a new list whenever an edit clears it
     saved = 0  # how many undos there were at the last save. Fewer now means they undid past it
     # header and alias. The deleted ones stay, undo needs them
@@ -5017,20 +5500,26 @@ class App:
         return self.menu(items, lambda _: self.box(title, rows, width, footer), selected, typing, helps)
 
     def prompt(self, title: str, initial: str = "", caption: str = "",
-               help: str | Sequence[Text] = "") -> str | None:
-        """One-line editor. None if the user backs out, and "" if they accept an empty line. Strips spaces."""
+               help: str | Sequence[Text] = "", live: Callable[[str], Text] | None = None) -> str | None:
+        """One-line editor. None if the user backs out, and "" if they accept an empty line. Strips spaces.
+
+        live says something about the text so far, shown below it.
+        """
         text, at = initial, len(initial)
 
         def draw() -> None:
             """The box, with text scrolled sideways so the caret is always in it."""
             room = self.scr.getmaxyx()[1] - LABEL - 6  # so it lines up with the values
-            y, x, _, width = self.box(title, 1, min(80, room), "Enter accept  Ctrl-U clear  Esc cancel")
+            y, x, rows, width = self.box(title, 2 if live else 1, min(80, room),
+                                         "Enter accept  Ctrl-U clear  Esc cancel")
             start = at
             while start and cells(clean(text[start - 1:at])) < width:
                 start -= 1
             shown = fit(text[start:], width)
             self.put(y, shown + " " * (width - cells(shown)), curses.A_UNDERLINE, x, width)
             self.caret = y, x + cells(clean(text[start:at]))
+            if live and rows > 1:
+                self.put(y + 1, live(text.strip()), 0, x, width)
 
         with self.layer(caption, help) as layer:
             layer.paint = draw
@@ -7350,7 +7839,7 @@ class App:
         A whole ssh command as the address gets split up over the other options.
         """
         while True:
-            said = self.ask_value(field.name, text) if field.key in MORE else \
+            said = self.ask_value(field.name, text) if field.key in MORE or field.key in ALGORITHMS else \
                 self.prompt(field.label, text, field.name, field.help)
             if said is None:
                 return
@@ -7562,17 +8051,364 @@ class App:
             text = said
 
     def ask_value(self, name: str, text: str) -> str | None:
-        """For an option without its own widget. None if they back out."""
-        option = MORE.get(name.lower())
-        if option and option.choices:
-            values = list(option.choices)
-            if text and text not in values:
-                values.insert(0, text)
-            picked = self.choose(name, values + ["Something else..."] * option.custom,
-                                 values.index(text) if text else None, option.name, option.help)
-            if picked is None or picked < len(values):
-                return None if picked is None else values[picked]
-        return self.prompt(name, text, option.name if option else name, describe(name))
+        """Ask for the value of an option without its own row, or a list of algorithms. text is what it has now.
+
+        Returns what to write on the line, quotes included. The same text if they didn't change anything, however
+        odd it is, and None if they back out.
+        """
+        key = RENAMED.get(name.lower(), name.lower())
+        if key in ALGORITHMS:
+            return self.ask_algorithms(name, key, text)
+        if key in WIDGETS:
+            return self.ask_widget(name, key, text)
+        return self.prompt(name, text, name, describe(name))
+
+    def ask_widget(self, name: str, key: str, text: str) -> str | None:
+        """ask_value() for the options in WIDGETS. Falls back to plain text if the value doesn't fit the widget."""
+        widget = WIDGETS[key]
+        args = split_args(text)
+        if key in ("bindinterface", "tag") or widget.look:
+            widget = widget._replace(picks=self.found_here(key, widget) + widget.picks)
+        if widget.shape == "two" and len(args) < 3:
+            return self.ask_two(name, text, args, widget)
+        if widget.shape == " " or widget.shape == "," and len(args) < 2:
+            items = args if widget.shape == " " else [i for i in (args or [""])[0].split(",") if i]
+            said = self.ask_items(name, key, items, widget)
+            if said is None or said == items:
+                return None if said is None or not items else text
+            return " ".join(map(quote_arg, said)) if widget.shape == " " else ",".join(said)
+        if widget.shape != "rest" and len(args) > 1:
+            self.message("There's more on this line than ssh takes here, so edit it as it is.")
+            return self.prompt(name, text, name, describe(name))
+        shown = text if widget.shape == "rest" else (args or [""])[0]
+        answer = self.ask_one(name, key, shown, widget)
+        if not answer:
+            return answer
+        return text if answer == shown else self.spelled(answer, widget)
+
+    @staticmethod
+    def spelled(value: str, widget: Widget) -> str:
+        """A single value the way it goes on the line. Quotes they typed themselves around all of it are fine too."""
+        if widget.shape == "rest":
+            return value
+        if value[0] == value[-1] and value[0] in "\"'" and len(value) > 1 and len(split_args(value)) == 1:
+            return value
+        return quote_arg(value)
+
+    def found_here(self, key: str, widget: Widget) -> tuple[tuple[str, str], ...]:
+        """Values worth offering because this machine or the config has them."""
+        if key == "bindinterface":
+            import socket  # nothing else needs it
+            try:
+                return tuple((n, "loopback, only this machine") if n in ("lo", "lo0") else (n, "")
+                             for _, n in socket.if_nameindex())
+            except OSError:
+                return ()
+        if key == "tag":
+            docs = [self.doc] + [s.doc for s in self.sources]
+            tags = [a for d in docs for l in d.lines if l.key == "tag" for a in split_args(l.value)[:1]]
+            for words in [split_args(l.value) for d in docs for l in d.lines if l.key == "match"]:
+                tags += [t for a, b in zip(words, words[1:]) if a.lower() == "tagged" for t in b.split(",")]
+            return tuple((t, "used in your config") for t in dict.fromkeys(tags) if t and is_concrete(t))
+        paths = [p for pattern in widget.look for p in sorted(glob.glob(os.path.expanduser(pattern)))]
+        return tuple((p if widget.path == "full" else tilde(p), "") for p in dict.fromkeys(paths))
+
+    def pick_value(self, name: str, key: str, title: str, current: str, picks: Sequence[tuple[str, str]],
+                   other: str = "Something else...") -> str | None:
+        """Choose from picks, or a value they already have. Returns "" for other, None if they back out."""
+        rows = list(picks)
+        at = next((i for i, (v, _) in enumerate(rows) if v[-1:] not in "=:^" and same_choice(key, v, current)), None)
+        if current and at is None:
+            at = next((i for i, (v, _) in enumerate(rows) if v[-1:] in "=:^" and v != current
+                       and current.lower().startswith(v.lower())), None)
+            if at is None:
+                rows.insert(0, (current, "what it says now"))
+                at = 0
+        # ssh gets asked about what depends on its version, everything else it has always known
+        ask = [v for v, _ in rows if v not in ("yes", "no") and v[-1:] not in "=:^"] if len(rows) > 2 else []
+        try:
+            bad = {v for v, said in zip(ask, ssh_complaints([f"{name} {quote_arg(v)}" for v in ask], self.store._temp))
+                   if said and said != UNKNOWN}
+        except (OSError, NotChecked):
+            bad = set()
+        labels = [v[:-1] if v[-1:] in "=:" and len(v) > 1 else v for v, _ in rows]
+        wide = min(30, max(map(cells, labels), default=0))
+        shown = [f"{pad(l, wide) if cells(l) <= wide else l}  {'not in this ssh' if v in bad else why}".rstrip()
+                 for l, (v, why) in zip(labels, rows)]
+        picked = self.choose(title, shown + [other] * bool(other), at, name, describe(name))
+        if picked is None:
+            return None
+        if picked == len(rows):
+            return ""
+        return current if picked == at and current else rows[picked][0]
+
+    def ask_one(self, name: str, key: str, text: str, widget: Widget) -> str | None:
+        """A single value, unquoted: from the picks if there are any, or typed. "" if they cleared it."""
+        start = text
+        while widget.picks:
+            picked = self.pick_value(name, key, name, text, widget.picks)
+            if picked is None:
+                return None
+            opens = next((v for v, _ in widget.picks if v[-1:] in "=:^" and picked.lower().startswith(v.lower())), "")
+            if picked and not opens:
+                return picked
+            start = picked or text
+            said = self.type_value(name, name, start, widget)
+            if said is not None:
+                return said
+        return self.type_value(name, name, start, widget)
+
+    def type_value(self, name: str, title: str, text: str, widget: Widget) -> str | None:
+        """Type a value, with what it means below it. Asks again while it's wrong, and ssh decides what is."""
+        first = text
+        while True:
+            said = self.prompt(title, text, name, describe(name), lambda t: self.live(widget, t))
+            if not said or said == first:
+                return said  # as it was, so none of our business
+            text = said
+            if widget.path == "full" and text.startswith("~"):
+                text = os.path.expanduser(text)
+            try:
+                means(widget, text)
+                return text
+            except Missing as e:
+                self.message(f"Heads up: {str(e)[0].lower()}{str(e)[1:]}.")
+                return text
+            except ValueError as e:
+                trouble = str(e)
+            try:
+                verdict = ssh_complaints([f"{name} {self.spelled(text, widget)}"], self.store._temp)[0]
+            except (OSError, NotChecked):
+                verdict = UNKNOWN
+            if verdict and verdict != UNKNOWN:
+                self.message(f"{trouble}.")
+                continue
+            lines: list[Text] = [f"{trouble}.", "This ssh doesn't have the option, so it can't tell." if verdict else
+                                 "ssh would take it, though."]
+            if self.confirm("Use it anyway?", lines, {"y": "use it", "n": "keep editing"}) == "y":
+                return text
+
+    def live(self, widget: Widget, text: str) -> list[tuple[str, int]]:
+        """What the text in a prompt means so far."""
+        try:
+            return [(means(widget, text), self.dim)]
+        except ValueError as e:
+            return [(str(e), self.warn if text else self.dim)]
+
+    def ask_two(self, name: str, text: str, args: list[str], widget: Widget) -> str | None:
+        """IPQoS: one value for shells, and maybe another for the rest."""
+        key, now = name.lower(), (args * 2)[:2] or ["", ""]
+        while True:
+            first = self.pick_value(name, key, f"{name} for shells", now[0], widget.picks, "Type both...")
+            if first is None:
+                return None
+            if not first:
+                said = self.prompt(name, text, name, describe(name))
+                if said is not None:
+                    return said
+                continue
+            again = ("same", f"{first} for everything")
+            second = self.pick_value(name, key, f"{name} for everything else", now[1] if now[1] != now[0] else "same",
+                                     (again, *widget.picks), "") if args else \
+                self.pick_value(name, key, f"{name} for everything else", "", (again, *widget.picks), "")
+            if second is not None:
+                second = first if second == "same" else second
+                if [first, second] == now:
+                    return text
+                return first if first == second else f"{first} {second}"
+
+    def ask_items(self, name: str, key: str, items: list[str], widget: Widget) -> list[str] | None:
+        """Edit a list that sits on one line. None if they back out of the first entry."""
+        items, at = list(items), 0
+        alone = [v for v, _ in widget.picks if v in ("none", "any")]
+        ask_first = not items
+        with self.layer(name, describe(name)):
+            while True:
+                key_pressed: Press = "\r"
+                if not ask_first:
+                    wide = min(40, max((cells(clean(i)) for i in items), default=0))
+                    notes = [self.live(widget, i) for i in items]
+                    rows = [Item([(pad(i, wide) + "  ", 0)] + note) for i, note in zip(items, notes)]
+                    size = wide + 6 + max((cells(n[0][0]) for n in notes), default=0), len(rows) + 1
+                    at, key_pressed = self.popup(name, rows + [Item("Add...")], "Enter edit  D remove  Esc done", at,
+                                                 size=size)
+                if key_pressed == ESC:
+                    return items
+                if key_pressed in ("d", "D", "x", "X"):
+                    if at < len(items):
+                        self.message(f"Removed {items.pop(at)}.", good=True)
+                    else:
+                        self.message("Nothing to remove here.")
+                elif key_pressed in ENTER or key_pressed == " ":
+                    new = at >= len(items)
+                    rest = widget._replace(picks=tuple(p for p in widget.picks if p[0] not in items))
+                    said = self.ask_one(name, key, "", rest) if new else \
+                        self.type_value(name, name, items[at], widget)
+                    if ask_first and not said:
+                        return None if said is None else []
+                    if not said:
+                        if said == "" and not new:
+                            self.message("Left as it was. D removes it.")
+                        continue
+                    ask_first = False
+                    between = r"[\s,]+" if widget.shape == "," else r"\s+"
+                    entries = [said] if widget.path else [e for e in re.split(between, said) if e]
+                    if said in alone:
+                        items, at = [said], 0  # ssh takes these only on their own
+                    else:
+                        items[at:at + 1] = entries
+                        items = [i for i in items if i not in alone]
+                        at = min(at + len(entries), len(items)) if new else at
+
+    # algorithm lists
+
+    def algorithms(self, key: str) -> tuple[list[str], list[str]]:
+        """ssh_algorithms(), but it only gets asked once."""
+        if key not in self.known_algorithms:
+            self.known_algorithms = {**self.known_algorithms, key: ssh_algorithms(key)}
+        return self.known_algorithms[key]
+
+    def ask_algorithms(self, name: str, key: str, text: str) -> str | None:
+        """ask_value() for the options in ALGORITHMS: first what to do with ssh's list, then a checklist."""
+        title = FIELD[key].label if key in FIELD else name
+        known, own = self.algorithms(key)
+        args = split_args(text)
+        if not known or len(args) > 1:
+            return self.prompt(title, text, name, describe(name))
+        value = args[0] if args else ""
+        sign, names = split_algorithms(value)
+        signs = ["+", "-", "^", ""]
+        at = signs.index(sign) + 1 if value else 0
+        while True:
+            options = ["Add what an old server needs...", "+  add to ssh's list, behind the rest",
+                       "-  take out of ssh's list", "^  put first, ssh's list comes after",
+                       "   use only these, not ssh's list", "Type it..."]
+            picked = self.choose(title, options, at or None, name, describe(name))
+            if picked is None:
+                return None
+            at = picked if value else 0
+            said: str | None
+            if picked == 0:
+                said = self.for_old_server(name, key, value)
+            elif picked == len(signs) + 1:
+                said = self.prompt(title, value, name, describe(name))
+            else:
+                mode = signs[picked - 1]
+                ticked = self.tick_algorithms(title, key, mode, names if value and mode == sign else [])
+                said = None if ticked is None else mode + ",".join(ticked)
+            if said is not None:
+                return text if said == value else said
+            at = signs.index(sign) + 1 if value else 0
+
+    def tick_algorithms(self, title: str, key: str, sign: str, names: list[str]) -> list[str] | None:
+        """The checklist. names are ticked and keep their order and spelling, even ones this ssh doesn't know."""
+        known, own = self.algorithms(key)
+        offered = own if sign == "-" else [n for n in known if n not in own] if sign == "+" else \
+            own + [n for n in known if n not in own]
+        if sign != "-":  # what's safer comes first, otherwise in ssh's order
+            offered = sorted(offered, key=lambda n: STRENGTH.index(about_algorithm(n)[0]))
+        rows = list(dict.fromkeys(names + offered))
+        ticked, at = list(names), 0
+        if not rows:
+            self.message("ssh's list already has every algorithm it knows.")
+            return None
+        ordered = sign in ("^", "")
+        head = {"+": f"{title}: add", "-": f"{title}: take out", "^": f"{title}: first", "": f"{title}: only"}[sign]
+        with self.layer():
+            while True:
+                items = []
+                for n in rows:
+                    mark, why = about_algorithm(n)
+                    wild = any(c in n for c in "*?!")
+                    tail: Text = [(f"  {mark}", self.bad if mark == "broken" else self.warn)] if mark else ""
+                    if wild:
+                        hits = [k for k in (own if sign == "-" else known) if host_matches([n], k)]
+                        tail = [(f"  stands for {len(hits)}", self.dim)]
+                        why = f"Stands for: {', '.join(hits) or 'nothing'}."
+                    elif n not in known:
+                        tail, why = [("  not in this ssh", self.warn)], "This ssh doesn't know it. Another version may."
+                    elif n in own:
+                        why += " In ssh's own list."
+                    else:
+                        why += " Not in ssh's own list." if own else ""
+                    box = f"[{ticked.index(n) + 1 if ordered else '*'}]" if n in ticked else "[ ]"
+                    order = " The numbers are the order, a new tick goes last." if ordered else ""
+                    items.append(Item([(f"{box:<4} ", 0), (n, 0)], "", n, why.strip() + order, tail))
+                size = max(cells(clean(n)) for n in rows) + 27, len(rows)
+                at, pressed = self.popup(head, items, "Space tick  Enter use  Esc back", at, size=size, helps=True)
+                if pressed == ESC:
+                    return None
+                if pressed == " ":
+                    ticked = [n for n in ticked if n != rows[at]] if rows[at] in ticked else ticked + [rows[at]]
+                elif pressed in ENTER:
+                    chosen = ticked if ticked or names else [rows[at]]  # just Enter means the one they're on
+                    if not chosen:
+                        self.message("Nothing is ticked. Tick one, or Esc and X in the form to unset it.")
+                    elif not algorithms_used(sign + ",".join(chosen), own, known) and own:
+                        self.message("That leaves ssh with nothing to use. Untick one.")
+                    else:
+                        return chosen
+
+    def for_old_server(self, name: str, key: str, value: str) -> str | None:
+        """The easy way: add the one algorithm a server needs and leave the rest alone. Returns the new value."""
+        about, (known, own) = ALGORITHMS[key], self.algorithms(key)
+        used = algorithms_used(value, own, known)
+        old = [(n, why) for n, why in about.old if n in known and n not in used]
+        wide = max((cells(n) for n, _ in old), default=0)
+        while True:
+            picked = self.choose("What does the server need?", ["Paste ssh's error message..."]
+                                 + [f"{pad(n, wide)}  {why}" for n, why in old], None, name,
+                                 "The error message says exactly what the server has. Without it, try these from "
+                                 "the top. They're weaker than what ssh uses by itself, so set this only for hosts "
+                                 "that need it.")
+            if picked is None:
+                return None
+            pick = old[picked - 1][0] if picked else self.from_refusal(name, key, used)
+            if not pick:
+                continue
+            sign, names = split_algorithms(value)
+            if sign in ("-", "^") and value:
+                does = "takes some out" if sign == "-" else "puts some first"
+                if self.confirm("Replace what's there?", [
+                        f"{name} {does} now: {value}", f"ssh can't do that and add one too, so it becomes +{pick}."],
+                        {"y": "replace it", "n": "back"}) == "n":
+                    continue
+                return f"+{pick}"
+            return f"{value},{pick}" if names else f"+{pick}"
+
+    def from_refusal(self, name: str, key: str, used: list[str]) -> str | None:
+        """Ask for ssh's error and find the best algorithm both sides know. None if there's none to add."""
+        about, (known, _) = ALGORITHMS[key], self.algorithms(key)
+        text = ""
+        while True:
+            said = self.prompt("ssh's error message", text, name,
+                               "Paste the line that ends in: Their offer: ... "
+                               "The best one that this ssh can do too gets added.")
+            if not said:
+                return None
+            text = said
+            what, offer = read_refusal(text)
+            meant = next((k for k, a in ALGORITHMS.items() if a.what and a.what.lower() == what.lower()), key)
+            if meant != key and not (key == "pubkeyacceptedalgorithms" and meant == "hostkeyalgorithms"):
+                other = FIELD[meant].label if meant in FIELD else MORE[meant].name
+                self.message(f"That error is about {other}, not this setting. Go back and change that one.")
+                return None
+            if not offer:
+                self.message("There's no list of what the server has in that. It comes after: Their offer:")
+                continue
+            both = [n for n in offer if n in used]
+            if both:
+                self.message(f"ssh and the server both have {both[0]} already, so this isn't what's wrong.")
+                return None
+            can = [n for n in offer if n in known]
+            if not can:
+                self.message(f"This ssh can't do any of those, it's too new for that server: {few(offer)}.")
+                return None
+            order = [n for n, _ in about.old]
+            best = min(can, key=lambda n: (STRENGTH.index(about_algorithm(n)[0]),
+                                           order.index(n) if n in order else len(order)))
+            self.message(f"Adding {best}, the best one that both have.", good=True)
+            return best
 
     def refused_options(self) -> Names:
         """Which ones this ssh doesn't have, in lowercase. Only asks the first time.
