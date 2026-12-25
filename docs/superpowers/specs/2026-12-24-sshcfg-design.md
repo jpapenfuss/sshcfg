@@ -123,12 +123,12 @@ Edit form. One scrolling form, not nested menus. Pickers and text fields pop up 
 
 - One row per concrete alias. `Host web web1` gives two rows; editing either says the block is shared. Wildcard-only blocks get one row and can't be connected to.
 - An alias that appears in several blocks gets one row per block. Each row edits its own block.
-- HostName, User and Key columns show what the host's own block says, not values inherited from `Host *`.
+- HostName, User and Key columns show what the host's own block says or shares with others by name, if that's what ssh ends up using. Values inherited from `Host *` or a pattern stay out.
 - `Enter` connects only on the host list. Inside forms it opens or edits the selected field, as in menuconfig.
 - Booleans are tri-state: `[*]` yes, `[ ]` no, `[-]` unset. Unset removes the line, which differs from writing `no`.
 - Letters work in either case. Arrows and `j`/`k` move. `/` filters on alias, hostname, user, key and note. Every word has to match.
 - **[call]** A filter ranks: exact alias, start of the alias, start of a word in it, anywhere in it, other columns, the note. The first word typed decides, ties keep the list's order. Without a filter nothing gets reordered. The ranked list is flat, since an exact match in an included file has to beat a loose one in this file, and the caption says which file it's from. Shared settings stay last, `Enter` can't do anything with them.
-- **[call]** `via:` follows ssh: the first value wins, including inherited ones, and only the first hop of a `ProxyJump` uses a jump of its own. `user:` and `key:` look at the host's own block, like the columns.
+- **[call]** `via:` follows ssh: the first value wins, including inherited ones, and only the first hop of a `ProxyJump` uses a jump of its own. `user:` and `key:` look at the same settings as the columns.
 - **[call]** `O` picks the order. Shared settings keep the file's, there it means something. A new key always selects the best match, so what `Enter` connects to never depends on how fast someone types.
 - Too-small terminals get a message rather than a crash. Resizing redraws. Color is optional.
 

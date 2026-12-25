@@ -2641,7 +2641,10 @@ def has_match_exec(doc: Document, sources: list[Source]) -> bool:
 
 
 class Row(NamedTuple):
-    """A line in the list of hosts. Address, user and key are only what its own block sets, or empty."""
+    """A line in the list of hosts. Address, user and key are what it sets or shares with others by name.
+
+    What it only gets from the defaults or a wildcard stays empty, or every row would say the same.
+    """
     alias: str | None  # None when there's nothing to connect to
     label: str
     block: Block
@@ -2652,6 +2655,7 @@ class Row(NamedTuple):
     doc: Document  # the one block belongs to
     note: list[str] = []
     group: str = ""  # title of the heading it's below, empty for shared settings
+    keys: list[str] = []  # every IdentityFile, as written
 
     def text(self) -> tuple[str, str, str, str]:
         """Its columns in the list: alias, address, user, key."""
@@ -2661,21 +2665,40 @@ class Row(NamedTuple):
 
 def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
     """One row per alias, so a shared block shows up once for each name."""
-    rows = []
+    rows: list[Row] = []
 
     def add(alias: str | None, label: str, block: Block, source: str | None, d: Document, note: list[str]) -> None:
         """One row. source is the included file's path, None if the host is in the config itself."""
-        first = {k: (get_values(block, k) or [""])[0] for k in ("hostname", "user", "identityfile")}
-        rows.append(Row(alias, label, block, source, first["hostname"], first["user"],
-                        os.path.basename(first["identityfile"]), d, note,
-                        groups.get(block.index, "") if alias else ""))
+        found = {k: get_values(block, k) for k in ("hostname", "user", "identityfile")}
+        if alias in sharing and d is doc:
+            mine = lists | {block.index}
+            reach = sorted(named[alias] + [b for b in loose if applies(b, alias)], key=lambda b: b.index)
+            found["identityfile"] = [v for b in reach if b.index in mine for v in get_values(b, "identityfile")]
+            for key in ("hostname", "user"):
+                first = next((b for b in reach if get_values(b, key)), None)
+                if first and first.index in mine:
+                    found[key] = get_values(first, key)
+        host, user, key = ((v or [""])[0] for v in found.values())
+        rows.append(Row(alias, label, block, source, host, user, os.path.basename(key), d, note,
+                        groups.get(block.index, "") if alias else "", found["identityfile"]))
+
+    # these hosts have a row already, the settings they share get one of their own
+    blocks = doc.blocks()
+    shared = name_lists(blocks, listed_names(sources))
+    lists, sharing = {b.index for b in shared}, {p for b in shared for p in b.patterns}
+    named: dict[str | None, list[Block]] = {}  # the blocks that list a host by name, so not every host tries them all
+    loose = []
+    for b in blocks:
+        if b.kind == "host" and all(map(is_concrete, b.patterns)):
+            for p in set(b.patterns):
+                named.setdefault(p, []).append(b)
+        else:
+            loose.append(b)
 
     for path, d in [(None, doc)] + [(s.path, s.doc) for s in sources if s.listed]:
         groups = block_groups(d)
-        # these hosts have a row already, the settings they share get one of their own
-        lists = {b.index for b in name_lists(doc.blocks(), listed_names(sources))} if d is doc else set()
         for block in d.blocks():
-            if block.index in lists:
+            if d is doc and block.index in lists:
                 add(None, " ".join(block.patterns), block, path, d, get_note(d, block))
                 continue
             names, note = [p for p in block.patterns if is_concrete(p)], get_note(d, block)
@@ -7520,7 +7543,7 @@ class Finder:
         for term, word in words:
             if term:
                 has = self.via(row) if term == "via" else [columns[2]] if term == "user" else \
-                    [fold(row.group)] if term == "group" else [fold(v) for v in get_values(row.block, "identityfile")]
+                    [fold(row.group)] if term == "group" else [fold(v) for v in row.keys]
                 if not any(v and word in v for v in has):
                     return None
                 continue
@@ -9735,7 +9758,8 @@ class App:
         if row and row.alias:  # find_login() only returns ones that have it
             named = row.alias == login.name
             there: dict[str, list[str]] = {"hostname": [row.hostname or row.alias], "user": [row.user],
-                                           "port": get_values(row.block, "port")}
+                                           "port": get_values(row.block, "port")
+                                           or inherited(row.doc, row.block, "port", row.alias)[0]}
             goes = f"{row.alias} goes to {login._replace(options={k: v for k, v in there.items() if any(v)}).text}."
             lines: list[Text] = [f"{row.alias} is already an alias. {goes}" if named else goes]
             actions = {"o": f"open {fit(row.alias, 20)}", **({} if named else {"a": "add another"}), "c": "cancel"}

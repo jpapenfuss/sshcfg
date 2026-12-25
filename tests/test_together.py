@@ -112,6 +112,42 @@ class SharedTests(unittest.TestCase):
         self.assertEqual([h[1] for h in m.lost_hosts(doc(old), doc(self.A))], ["b", "c"])  # nobody left to share it
 
 
+class ColumnTests(unittest.TestCase):
+    OWN = "Host a\n  HostName a.x\n\nHost b\n  HostName b.x\n\n"
+    BOTH = "Host a b\n  User sam\n  IdentityFile ~/.ssh/work\n\n"
+
+    def columns(self, text: str) -> dict[str, tuple[str, ...]]:
+        """Address, user and key of each host in the list."""
+        return {r.alias: r.text()[1:] for r in m.host_rows(doc(text), []) if r.alias}
+
+    def test_shared_settings_show_on_each_host(self):
+        for text in (self.OWN + self.BOTH, self.BOTH + self.OWN):
+            with self.subTest(text):
+                self.assertEqual(self.columns(text), {"a": ("a.x", "sam", "work"), "b": ("b.x", "sam", "work")})
+
+    def test_the_first_one_wins(self):
+        own = self.OWN.replace("a.x\n", "a.x\n  User root\n  IdentityFile ~/.ssh/a\n")
+        self.assertEqual(self.columns(own + self.BOTH)["a"], ("a.x", "root", "a"))
+        self.assertEqual(self.columns(self.BOTH + own)["a"], ("a.x", "sam", "work"))
+
+    def test_not_if_something_else_beats_it(self):
+        for first in ("User top\n\n", "Host *\n  User top\n\n", "Host a*\n  User top\n\n"):
+            with self.subTest(first):
+                self.assertEqual(self.columns(first + self.OWN + self.BOTH)["a"], ("a.x", "", "work"))
+        self.assertEqual(self.columns("Host !a *\n  User top\n\n" + self.OWN + self.BOTH)["a"][1], "sam")
+
+    def test_defaults_stay_out_of_it(self):
+        text = self.OWN + "Host a b\n  Port 1\n\nHost *\n  User top\n  IdentityFile ~/.ssh/top\n"
+        self.assertEqual(self.columns(text)["a"], ("a.x", "", ""))
+
+    def test_filter_finds_shared_users_and_keys(self):
+        own = self.OWN.replace("a.x\n", "a.x\n  IdentityFile ~/.ssh/mine\n")
+        f = m.Finder(m.host_rows(doc(own + self.BOTH), []))
+        for text, names in (("user:sam", ["a", "b"]), ("key:work", ["a", "b"]), ("key:mine", ["a"])):
+            with self.subTest(text):
+                self.assertEqual([r.alias for r in f.rows if r.alias and f.rank(r, f.words(text)) is not None], names)
+
+
 class MoveTests(unittest.TestCase):
     def test_a_key_thats_there_twice_only_counts_once(self):
         d = doc("Host a\n  IdentityFile x\n  IdentityFile y\n\nHost *\n  IdentityFile x\n")
