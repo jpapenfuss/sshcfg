@@ -86,6 +86,45 @@ class PutBackTests(unittest.TestCase):
         self.assertEqual([(i, gone) for i, _, gone in m.lost_hosts(doc(old), now)], [(1, False)])
         self.assertEqual(put_back("Host a\n  User x\n", old, "a"), old)
 
+    def test_first_host_of_a_group_leaves_the_heading_alone(self):
+        tight = "#### PROD ####\nHost a\n  Port 1\n\nHost b\n\n#### LAB ####\n# note\nHost c\n  Port 3\n\nHost d\n"
+        for text in (tight, tight.replace("####\nHost", "####\n\nHost").replace("####\n#", "####\n\n#")):
+            for name in "abcd":
+                with self.subTest(name, text=text):
+                    d = doc(text)
+                    m.delete_block(d, next(b for b in d.blocks() if name in b.patterns))
+                    self.assertEqual(put_back(d.to_bytes().decode(), text, name).rstrip("\n"), text.rstrip("\n"))
+
+    def test_group_got_another_name(self):
+        old = "#### LAB ####\nHost c\n  Port 3\n\nHost d\n"
+        now = old.replace("LAB", "TEST")
+        self.assertEqual(put_back(now.replace("Port 3", "Port 4"), old, "c"), now)
+        self.assertEqual(m.what_changed(doc(old), doc(now))[0], "only spacing or comments")
+        self.assertEqual(m.lost_hosts(doc(old), doc(now)), [])
+
+    def delete(self, text, name):
+        d = doc(text)
+        m.follow_names(d, [], lambda: m.delete_block(d, next(b for b in d.blocks() if b.patterns == [name])), {name: []})
+        return d.to_bytes().decode()
+
+    def test_gets_its_shared_settings_back(self):
+        own = "Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost c\n  Port 3\n\n"
+        old = own + "Host a b c\n  User deploy\n\nHost *\n  Compression yes\n"
+        for name in "abc":
+            with self.subTest(name):
+                now = self.delete(old, name)
+                self.assertNotIn("a b c", now)
+                self.assertEqual(put_back(now, old, name), old)
+        # what they share is something else by now, that's on purpose
+        now = self.delete(old, "c").replace("deploy", "admin")
+        self.assertEqual(put_back(now, old, "c"), old.replace("deploy", "admin"))
+
+    def test_shared_settings_that_are_gone_go_in_the_host(self):
+        old = "Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost a b\n  User deploy\n  Port 9\n"
+        now = self.delete(old, "b")
+        self.assertEqual(now, "Host a\n  Port 1\n  User deploy\n\n")
+        self.assertEqual(put_back(now, old, "b"), now + "Host b\n  Port 2\n  User deploy\n")
+
     def test_line_endings_and_missing_newline(self):
         self.assertEqual(put_back("Host a\r\n  Port 1", "Host a\n  Port 1\n\nHost b\n  Port 2", "b"),
                          "Host a\r\n  Port 1\r\n\r\nHost b\r\n  Port 2\r\n")
@@ -282,6 +321,20 @@ class ScreenTests(EditCase):
         t = self.open("Host db\n  Port 2200\n")
         t.send("jh", "Bring back which host?")
         self.assertRegex(t.redraw(), r"> \( \) web3 .*web1 ")
+
+    def test_one_host_gets_something_else_from_the_defaults(self):
+        old = OLD.replace("  User deploy\n", "").replace("  Compression", "  User ops\n  Compression")
+        self.backup("20260301-100000", old)
+        t = self.open(NOW)
+        t.send("h\ry", "web3 is back")
+        self.assertIn("User was different then", t.redraw())
+
+    def test_looking_through_many_says_so(self):
+        for n in range(60):
+            self.backup(f"202501{n // 24 + 1:02}-{n % 24:02}0000", NOW + f"\nHost h{n}\n")
+        t = self.open()
+        t.send("/h7\r", "Filter: h7")
+        self.assertIn(b"Looking through 60 backups", t.out)
 
     def test_one_host_whose_jump_is_gone_too(self):
         self.backup("20260301-100000", NOW + "\nHost far\n  ProxyJump gate\n\nHost gate\n")

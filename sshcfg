@@ -7055,9 +7055,16 @@ def block_label(block: Block) -> str:
     return "Defaults" if block.patterns == ["*"] else " ".join(block.patterns)
 
 
+def _own_first(doc: Document, block: Block) -> int:
+    """Where the lines about the block itself start. The heading of its group can sit right on top of them."""
+    if block.start is None or block.first == block.start:
+        return block.first
+    return block.first + _above(doc.lines[block.first:block.start], block.patterns)
+
+
 def _block_text(doc: Document, block: Block) -> list[str]:
     """Its lines with their own comments but without line endings, so a CRLF copy still counts as the same."""
-    return [l.raw.rstrip("\r\n") for l in doc.lines[block.first:block.end]]
+    return [l.raw.rstrip("\r\n") for l in doc.lines[_own_first(doc, block):block.end]]
 
 
 def pair_blocks(old: Document, new: Document) -> dict[int, int]:
@@ -7140,8 +7147,26 @@ def lost_hosts(old: Document, doc: Document) -> list[tuple[int, str, bool]]:
     return sorted(out, key=lambda h: not h[2])
 
 
-def put_back(doc: Document, old: Document, index: int) -> None:
-    """Make one block what it was in old, and leave the others alone. index is its place in old.
+def _place_in_group(doc: Document, after: int, title: str | None) -> int:
+    """Line index for a block behind the one with index after, as far down as it goes before the next one.
+
+    There can be headings in between. title is the group it should end up in, None for none, if that's there.
+    """
+    parts, at, places = split_parts(doc), 0, []
+    titles = [p.title for p in parts if p.kind == "heading"]
+    seen = False
+    for part in parts:
+        if seen and part.block:
+            break
+        seen = seen or bool(part.block and part.block.index == after)
+        at += len(part.lines) + len(part.after)
+        if seen:
+            places.append((at, titles[part.group] if part.group >= 0 and part.kind != "close" else None))
+    return next((at for at, group in reversed(places) if group == title), places[-1][0])
+
+
+def _put_block(doc: Document, old: Document, index: int) -> None:
+    """put_back() without what the host shares with others.
 
     If it's gone it comes back where it used to be, and its aliases leave whatever block has them now.
     """
@@ -7150,37 +7175,85 @@ def put_back(doc: Document, old: Document, index: int) -> None:
     pairs = pair_blocks(old, doc)
     if index in pairs:
         now = doc.blocks()[pairs[index]]
-        doc.lines[now.first:now.end] = lines
+        doc.lines[_own_first(doc, now):now.end] = lines
         return
     # an alias can only be in one place, so take it from whoever has it now
     names, at = {p for p in block.patterns if is_concrete(p)}, None
     for b in reversed(doc.blocks()):
         if b.index in pairs.values() or not names & set(b.patterns):
             continue
-        rest = [p for p in b.patterns if p not in names]
+        rest, at = [p for p in b.patterns if p not in names], _own_first(doc, b)
         if any(not p.startswith("!") for p in rest):
             set_patterns(doc, b, rest)
-            at = b.first
         else:
             delete_block(doc, b)
-            at = b.first
     if at is None:
         # below the one it used to follow, but above any newer one that would beat it
         pairs, blocks = pair_blocks(old, doc), doc.blocks()
         before = {pairs[i] for i in range(index) if i in pairs}
-        after = blocks[pairs[max(i for i in range(index) if i in pairs)] + 1:]
-        at = after[0].first if after else len(doc.lines)
+        at = _place_in_group(doc, pairs[max(i for i in range(index) if i in pairs)], block_groups(old).get(index))
         for b in blocks[1:]:
             if b.index not in before and (b.kind == "match" or
                                           any(host_matches(b.patterns, p) for p in block.patterns)):
-                at = min(at, b.first)
+                at = min(at, _own_first(doc, b))
                 break
     if at < len(doc.lines) and doc.lines[at].kind != "blank":
         doc.lines.insert(at, parse_line(doc.eol))
-    if at and doc.lines[at - 1].kind != "blank":
+    under = _own_first(old, block) > block.first and _titles(doc.lines[at - 1:at])  # right below its heading, as before
+    if at and doc.lines[at - 1].kind != "blank" and not under:
         _insert(doc, at, "")
         at += 1
     doc.lines[at:at] = lines
+
+
+def put_back(doc: Document, old: Document, index: int, more: Iterable[str] = ()) -> None:
+    """Make one host what it was in old, and leave the others alone. index is its block's place in old.
+
+    That includes what it shared with others by name. If those shared settings are gone, it gets them itself.
+    more is as for name_lists().
+    """
+    _put_block(doc, old, index)
+    block = old.blocks()[index]
+    lists = name_lists(old.blocks(), more)
+    if index in {b.index for b in lists}:
+        return
+    for name in filter(is_concrete, block.patterns):
+        used: set[int] = set()  # the same names can share two blocks
+        for shared in lists:
+            if name not in shared.patterns:
+                continue
+            seen, rest = set(more), []
+            for b in doc.blocks():
+                # it can be down to one name, so name_lists() won't do
+                if b.patterns and seen.issuperset(b.patterns) and set(b.patterns) <= set(shared.patterns):
+                    rest.append(b)
+                seen.update(b.patterns)
+            keys = {l.key for l in shared.options}
+            rest = [b for b in rest if b.index not in used and keys & {l.key for l in b.options}]
+            if rest:
+                said = [(l.key, l.value) for l in shared.options]
+                same = next((b for b in rest if [(l.key, l.value) for l in b.options] == said), rest[0])
+                used.add(same.index)
+                if name not in same.patterns:
+                    assert same.header and same.start is not None
+                    names = [p for p in shared.patterns if p == name or p in same.patterns]
+                    doc.lines[same.start] = same.header.with_value(" ".join(map(quote_arg, names)))
+                continue
+            at = next(b for b in doc.blocks() if name in b.patterns).index
+            for l in uses_from(Ledger(old, []), shared, name):
+                _insert(doc, doc.blocks()[at].end, l.raw.rstrip("\r\n"))
+
+
+def not_as_before(old: Document, now: Document, name: str) -> list[str]:
+    """Labels of the options a host gets another value for than it did in old, wherever they come from."""
+    ledgers = [Ledger(d, load_includes(d, os.path.join(ssh_home(), ".ssh"))[0]) for d in (old, now)]
+    out = []
+    for key in compare_gets(ledgers[0], ledgers[1], [name]).get(name, []):
+        lines = [w[1] for w in (g.winner(name, key) for g in ledgers) if w]
+        # with a Match around the same value can count as different
+        if lines and (len(lines) == 1 or adds_up(key) or share_value(lines[0]) != share_value(lines[1])):
+            out.append(_label(lines[0]))
+    return out
 
 
 # --- finding hosts ---
@@ -10021,6 +10094,10 @@ class App:
                         texts[key] = (said, "") if isinstance(said, str) else said
                     return texts[key]
 
+                if find and len(texts) < len(backups) > 50:
+                    self.scr.erase()
+                    self.put(0, f" Looking through {len(backups)} backups...")
+                    self.scr.refresh()
                 shown = [i for i in range(len(backups)) if
                          not find or all(w in change(i)[1].lower() for w in find.lower().split())]
                 at = next((n for n, i in enumerate(shown) if backups[i].name == current), at)
@@ -10158,7 +10235,7 @@ class App:
             return False
         index, name, _ = lost[pick]
         new = Document(list(self.doc.lines))
-        put_back(new, old, index)
+        put_back(new, old, index, listed_names(self.sources))
         block = old.blocks()[index]
         alias = next((p for p in block.patterns if is_concrete(p)), None)
         label = alias or ("Defaults (Host *)" if block.patterns == ["*"] else name)
@@ -10167,6 +10244,10 @@ class App:
         note, good = self.note, self.note_good
         self.message("")
         self.check_jump((get_values(block, "proxyjump") or ["none"])[0])
+        differ = not_as_before(old, self.doc, alias) if alias else []
+        if differ:
+            self.message(f"{few(differ)} {'were' if differ[1:] else 'was'} different then, and that's not set in the "
+                         f"host itself. {self.note}".strip())
         self.message(f"{note} {self.note}".strip(), good=good and not self.note)
         return True
 
