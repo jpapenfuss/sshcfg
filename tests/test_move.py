@@ -1,0 +1,285 @@
+"""Moving hosts around in the file, and groups made of heading comments."""
+import os
+import random
+import unittest
+from collections import Counter
+
+from helpers import doc, load, write
+from test_bulk import BulkCase
+
+m = load()
+
+GROUPED = """\
+# my servers
+
+Host jump
+  HostName jump.example.com
+  User ops
+
+#### PROD ####
+
+# billing, ask Sam
+Host web1
+  HostName 10.0.0.1
+  User deploy
+  #Port 2222
+
+Host web2
+  HostName 10.0.0.2
+
+#### LAB ####
+
+Host nas
+  HostName 192.168.1.5
+
+Host web*
+  User www
+
+Host *
+  User me
+"""
+
+
+def plan(text, *names):
+    d = doc(text)
+    return m.MovePlan(d, {b.index for b in d.blocks() if set(names) & set(b.patterns)})
+
+
+def moved(text, names, at, title=""):
+    return "".join(l.raw for l in plan(text, *names.split()).take(at, title))
+
+
+def changes(text, name, at, sources=()):
+    p = plan(text, name)
+    return m.OrderCheck(p.doc, list(sources)).changes(p.order(at), {b.block.index for b in p.moving})
+
+
+class HeadingTests(unittest.TestCase):
+    def test_headings(self):
+        for text in ("#### PROD ####", "#### PROD", "# --- PROD ---", "# == PROD ==", "# ---- PROD ----------------",
+                     "########\n# PROD\n########", "#------\n#  PROD    #\n#------"):
+            for gap in ("\n", "\n\n"):
+                d = doc(f"Host a\n\n{text}{gap}Host b\n")
+                self.assertEqual(m.block_groups(d), {2: "PROD"}, text)
+
+    def test_unsure_means_no(self):
+        for text in ("# PROD", "#Port 22", "#####Port 22", "########", "# PROD\n#======", "# vim: ft=ssh ####",
+                     "#### BEGIN ANSIBLE MANAGED BLOCK ####", "  #### PROD ####\n  User x",
+                     "#### Do not ever change this file by hand please ####", "#####\n# My config\n# by me\n#####"):
+            self.assertEqual(m.group_titles(doc(f"Host a\n  User y\n\n{text}\n\nHost b\n")), [], text)
+
+    def test_inside_a_block_is_not_one(self):
+        self.assertEqual(m.group_titles(doc("Host a\nUser x\n#### net ####\nPort 2\n")), [])
+
+    def test_label_of_one_host(self):
+        text = "#### web1 ####\nHost web1\n  User x\n\n#### web2 ####\nHost web2\n"
+        self.assertEqual(m.group_titles(doc(text)), [])
+        self.assertEqual(moved(text, "web1", 1), "#### web2 ####\nHost web2\n\n#### web1 ####\nHost web1\n  User x\n")
+
+    def test_end_of_a_group(self):
+        text = "#### a ####\nHost x\n\n#### end a ####\n\nHost y\n"
+        self.assertEqual(m.block_groups(doc(text)), {1: "a"})
+
+    def test_delete_takes_its_label_but_not_the_heading(self):
+        d = doc("#### PROD ####\n#### web1 ####\nHost web1\n\nHost web2\n")
+        m.delete_block(d, d.blocks()[1])
+        self.assertEqual(d.to_bytes(), b"#### PROD ####\nHost web2\n")
+
+    def test_rename_keeps_the_look(self):
+        for old, new in (("#### PROD ####", "#### stage ####"), ("# --- PROD ---", "# --- stage ---"),
+                         ("# --- PROD ------------", "# --- stage -----------"),
+                         ("#-----\n# PROD     #\n#-----", "#-----\n# stage    #\n#-----")):
+            d = doc(f"{old}\nHost a\n")
+            m.rename_group(d, 0, "stage")
+            self.assertEqual(d.to_bytes().decode(), f"{new}\nHost a\n")
+
+    def test_rename_refuses(self):
+        for name in ("", "lab", "x" * 50, "----"):
+            d = doc(GROUPED)
+            with self.assertRaises(ValueError):
+                m.rename_group(d, 0, name)
+            self.assertEqual(d.to_bytes().decode(), GROUPED)
+
+
+class MoveTests(unittest.TestCase):
+    WEB1 = "# billing, ask Sam\nHost web1\n  HostName 10.0.0.1\n  User deploy\n  #Port 2222\n\n"
+
+    def test_all_of_it_moves(self):
+        rest = GROUPED.replace(self.WEB1, "")
+        self.assertEqual(moved(GROUPED, "web1", 5), rest.replace("Host web*", self.WEB1 + "Host web*"))
+
+    def test_switched_off_setting_below_belongs_to_the_host_above(self):
+        self.assertEqual(moved("Host a\n  User x\n#Port 1\nHost b\n  User y\n", "b", 0),
+                         "Host b\n  User y\nHost a\n  User x\n#Port 1\n")
+
+    def test_no_newline_at_the_end(self):
+        self.assertEqual(moved("Host a\n\nHost b", "b", 0), "Host b\n\nHost a\n")
+
+    def test_crlf(self):
+        self.assertEqual(moved("Host a\r\n\r\nHost b\r\n", "a", 1), "Host b\r\n\r\nHost a\r\n")
+
+    def test_new_group_copies_the_style(self):
+        self.assertIn("\n\n# --- lab ---\nHost b\n",
+                      moved("# --- prod ---\nHost a\n\nHost b\n", "b", 2, "lab"))
+        self.assertIn("\n\n#### lab ####\nHost b\n", moved("Host a\n\nHost b\n", "b", 1, "lab"))
+
+    def test_new_group_swallows_nobody(self):
+        p = plan(GROUPED, "web2")
+        for at in p.places(True):
+            d = m.Document(p.take(at, "new"))
+            found = m.block_groups(d)
+            groups = {b.patterns[0]: found.get(b.index) for b in d.blocks()[1:] if m.is_concrete(b.patterns[0])}
+            self.assertEqual(groups, {"jump": None, "web1": "PROD", "web2": "new", "nas": "LAB"})
+
+    def test_random_files(self):
+        """Nothing gets lost, doubled or handed to another host, wherever it goes."""
+        r = random.Random(7)
+        for _ in range(400):
+            out = [r.choice(["", "# mine\n", "User x\n#Port 1\n\n"])]
+            for i in range(r.randint(1, 6)):
+                gap = r.choice(["\n", "\n", "", "\n\n\n"])
+                out.append(r.choice(["", "", f"#### G{i} ####\n{gap}", f"####\n# G{i}\n####\n", "# stray\n\n",
+                                     "#Host old\n#  User z\n\n", "#-------\n"]))
+                out.append(r.choice(["", f"# note {i}\n", f"#Port {i}\n"]) + f"Host h{i}\n  User u{i}\n" +
+                           r.choice(["", f"#Port 5{i}\n", f"  # in {i}\n", f"# below {i}\n"]) + gap)
+            text = "".join(out)
+            d = doc(text)
+            self.assertEqual("".join(l.raw for p in m.split_parts(d) for l in p.lines + p.after), text)
+            hosts = [b.index for b in d.blocks()[1:]]
+            p = m.MovePlan(d, set(r.sample(hosts, r.randint(1, min(3, len(hosts))))))
+            for at in p.places():
+                new = m.Document(p.take(at))
+                have = [Counter(l.raw for l in x.lines if l.kind != "blank") for x in (d, new)]
+                self.assertEqual(*have, text)
+                self.assertEqual([b.patterns for b in new.blocks()], [b.patterns for b in p.order(at)])
+                # get_note() counts what's right above a heading too, but that's not about the host below it
+                notes = [[[n for n in m.get_note(x, b) if n.startswith("note")] for b in blocks]
+                         for x, blocks in ((new, new.blocks()), (d, p.order(at)))]
+                self.assertEqual(*notes, text)
+
+
+class OrderTests(unittest.TestCase):
+    def test_other_host_changes_nothing(self):
+        self.assertEqual(changes(GROUPED, "web1", 4), ({}, []))
+
+    def test_below_a_wildcard(self):
+        self.assertEqual(changes(GROUPED, "web1", 6), ({"User www, was deploy": ["web1"]}, []))
+
+    def test_moving_a_wildcard_names_every_host(self):
+        found, _ = changes("Host a\n  User x\nHost b\n  User y\nHost *\n  User z\n", "*", 0)
+        self.assertEqual(found, {"User z, was x": ["a"], "User z, was y": ["b"]})
+
+    def test_names_nobody_wrote_down(self):
+        found, _ = changes("Host *.lab\n  User x\nHost web*\n  User y\n", "web*", 0)
+        self.assertEqual(found, {"User y, was x": ["other names that match both web* and *.lab"]})
+
+    def test_order_of_keys(self):
+        found, _ = changes("Host a\n  IdentityFile x\nHost *\n  IdentityFile y\n", "a", 1)
+        self.assertEqual(found, {"Private keys y, x, was x, y": ["a"]})
+        self.assertEqual(changes("Host a\n  SendEnv x\nHost *\n  SendEnv y\n", "a", 1), ({}, []))
+
+    def test_jump_against_proxy_command(self):
+        found, _ = changes("Host a\n  ProxyJump j\nHost *\n  ProxyCommand nc x\n", "a", 1)
+        self.assertEqual(found, {"Proxy command nc x, was Jump through j": ["a"]})
+
+    def test_match_is_a_maybe(self):
+        found, maybe = changes("Host a\n  User x\nMatch host b\n  User y\n", "a", 1)
+        self.assertEqual((found, len(maybe)), ({}, 1))
+        self.assertIn("also sets User", maybe[0])
+        self.assertEqual(changes("Host a\n  User x\nMatch host b\n  Port 2\n", "a", 1), ({}, []))
+
+    def test_hosts_in_included_files(self):
+        text = "Host db*\n  User x\nHost *\n  User y\n"
+        source = m.Source("inc", doc("Host db1\n  HostName h\n"), True)
+        found, _ = changes(text, "*", 0, [source])
+        self.assertIn("db1", found["User y, was x"])
+
+
+class ScreenTests(BulkCase):
+    def titles(self, t):
+        t.redraw()
+        return [l.strip() for l in t.lines() if l.strip() in ("PROD", "LAB", "work", "No group", "Shared settings")]
+
+    def test_move_with_arrows_and_undo(self):
+        t = self.marked("jm", GROUPED)
+        t.wait_for("changes nothing")
+        t.send("j\r", "Moved web1. U puts it back")
+        self.assertIn("> web1", t.redraw())
+        t.send("u", "Undid: moving web1")
+        self.assertIn("> web1", t.redraw())
+        t.send("\x12", "Redid: moving web1")
+        self.assertIn("> web1", t.redraw())
+        self.assertEqual(self.saved(t), moved(GROUPED, "web1", 3))
+
+    def test_esc_changes_nothing(self):
+        t = self.marked("jmjj", GROUPED)
+        self.back(t, "Q quit")
+        self.assertNotIn("unsaved", t.redraw())
+
+    def test_asks_when_it_matters(self):
+        t = self.marked("jmjjjj\r", GROUPED)
+        t.wait_for("web1: User www, was deploy")
+        t.send("n", "Up/Down move")
+        t.send("\ry", "Moved web1")
+        self.assertIn("unsaved", t.redraw())
+
+    def test_marked_ones_move_together(self):
+        t = self.marked("j j m", GROUPED)
+        t.wait_for("the marked hosts together")
+        t.send("G", "Move to a group")
+        t.send("\r\r", "Moved 2 hosts")
+        self.assertIn("2 marked", t.redraw())
+        t.send("u", "Undid: moving 2 hosts")
+        self.assertNotIn("unsaved", t.redraw())
+
+    def test_new_group_then_rename(self):
+        t = self.marked("jmg", GROUPED)
+        t.wait_for("New group...")
+        t.send("jjj\r", "Enter accept")
+        t.send("work\r\r", "Moved web1 to work")
+        self.assertEqual(self.titles(t), ["PROD", "LAB", "work", "Shared settings"])
+        t.send("mr", "Rename the group work")
+        t.send("\x15prod\r", "already a group")
+        t.send("\x15office\r", "Renamed the group work to office")
+        self.back(t, "Q quit")
+        self.assertIn("\n\n#### office ####\n\n# billing", self.saved(t))
+
+    def test_new_host_joins_the_group(self):
+        t = self.marked("ja", GROUPED)
+        t.wait_for("New host in PROD")
+        t.send("web9x\r", "Address")
+        self.back(t, "Q quit")
+        self.assertEqual(self.saved(t), GROUPED.replace("#### LAB", "Host web9x\n\n#### LAB"))
+
+    def test_filter(self):
+        t = self.marked("/group:prod\t", GROUPED)
+        t.wait_for("Esc show all")
+        text = t.redraw()
+        self.assertIn("web2", text)
+        self.assertNotIn("nas", text)
+
+    def test_tab_goes_from_group_to_group(self):
+        t = self.marked("\t", GROUPED)
+        t.wait_for("> web1")
+        t.send("\t", "> nas")
+
+    def test_read_only(self):
+        inc = write(os.path.join(self.ssh_dir, "inc"), "Host far\n")
+        t = self.marked("jm", f"Include {inc}\n\nHost a\n\nHost *\n")
+        t.wait_for("move it there")
+
+    def test_without_headings_nothing_shows(self):
+        t = self.marked("/")
+        t.wait_for("via:bastion")
+        self.assertNotIn("group:", t.redraw())
+
+    def test_small_screen(self):
+        t = self.start(GROUPED)
+        t.resize(10, 60)
+        t.send("jmjjjj")
+        self.assertIn("> web1", t.redraw())
+        t.send("\r", "web1: User www, was deploy")
+
+
+if __name__ == "__main__":
+    unittest.main()
