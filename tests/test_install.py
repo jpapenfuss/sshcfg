@@ -332,6 +332,24 @@ class DirectTests(InstallCase):
         t.send("s", "+ IdentityFile ~/.ssh/id_work")
 
 
+class ConsentTests(InstallCase):
+    """They agreed to run the commands in the config they opened, not to ones that turn up later."""
+    def test_match_exec_added_from_outside(self):
+        ours, theirs = os.path.join(self.home, "ours"), os.path.join(self.home, "theirs")
+        text = HOSTS + f'\nMatch exec "touch {ours}"\n  Compression yes\n'
+        t = self.start(text, "Match exec", SSH_AUTH_SOCK="", SERVER=self.server, COPY_DO="exit 1")
+        t.send("y\r", "Q quit")
+        self.assertTrue(os.path.exists(ours))
+        write(self.config, text + f'\nMatch exec "touch {theirs}"\n  Compression yes\n')
+        t.send("y", "The config changed on disk")
+        t.send("\x1b", "Q quit")
+        t.send("y", "Install a key on web1")
+        self.assertFalse(os.path.exists(theirs))
+        self.assertIn("Match exec", t.redraw())  # ssh will run it, so they have to know
+        t.send("n", "Q quit")
+        self.assertFalse(os.path.exists(theirs))
+
+
 class PickTests(InstallCase):
     def setUp(self):
         super().setUp()

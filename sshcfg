@@ -8007,21 +8007,24 @@ class App:
         saved leaves the edits out and goes by the file on disk, like ssh itself.
         Raises NotChecked, Rejected, or ValueError for a NUL in name.
         """
-        try:
-            doc = Document.from_bytes(self.store.live()) if saved else self.doc
-        except OSError as e:
-            raise NotChecked(f"can't read the config: {e.strerror}") from None
+        doc, agreed = self.doc, self.agreed
+        if saved:
+            try:
+                live = self.store.live()  # once, so what we judge is what ssh gets to see
+            except OSError as e:
+                raise NotChecked(f"can't read the config: {e.strerror}") from None
+            doc, agreed = Document.from_bytes(live), self.trust(live)
         # with -F ssh skips the system-wide file, so ours have to go in one
         system = None if self.config_arg else system_config()
         both = with_system(doc, system, os.path.join(ssh_home(), ".ssh")) if system else None
-        if not both:
-            return effective(self.store.path if saved else self.store.copy, doc, name, self.agreed, system or "")
+        if not both and not saved:
+            return effective(self.store.copy, doc, name, agreed, system or "")
         try:
-            path = self.store._temp(both.to_bytes(), os.path.dirname(self.store.copy))
+            path = self.store._temp(both.to_bytes() if both else live, os.path.dirname(self.store.copy))
         except OSError as e:
             raise NotChecked(f"can't write a working copy: {e.strerror}") from None
         try:
-            return effective(path, both, name, self.agreed)
+            return effective(path, both or doc, name, agreed, "" if both else system or "")
         finally:
             with suppress(OSError):
                 os.unlink(path)
@@ -8646,11 +8649,14 @@ class App:
         ready = self.saved_for_ssh(row)
         if not ready:
             return False
-        alias = row.alias
+        alias, unchecked = row.alias, ""
         try:
             found = self.effective(alias, saved=True)
-        except NotChecked:
-            found = None  # ssh reads the config itself, so it still works. We just know less
+        except NotChecked as e:
+            # ssh reads the config itself, so it still works. We just know less
+            found, unchecked = None, str(e)
+            if self.agreed is False or unchecked == NEEDS_CONSENT:
+                unchecked = "the config may have commands in it (Match exec), and ssh runs those when it connects."
         except (Rejected, ValueError) as e:
             why = e.args[0].text if isinstance(e, Rejected) else str(e)
             self.message(f"ssh can't use {alias} like this, so there's no way in: {why}", bad=True)
@@ -8665,7 +8671,7 @@ class App:
                 return False
             others = [k for k in own if k != pick.path]
             command, send, how = self.installer(alias, pick, values, others if found else None)
-            answer = self.confirm(f"Install a key on {alias}", self.install_lines(alias, pick, found, how),
+            answer = self.confirm(f"Install a key on {alias}", self.install_lines(alias, pick, found, how, unchecked),
                                   {"i": "install it", "o": "other key", "n": "cancel"})
             if answer == "n":
                 return False
@@ -8810,8 +8816,12 @@ class App:
         # -a -x like ssh-copy-id: no agent or X11 for a server that only gets a line of text
         return ["ssh", "-a", "-x", "-T", *config, *extra, "--", alias, ADD_KEY], pick.public.line + "\n", why
 
-    def install_lines(self, alias: str, pick: Installing, found: Effective | None, how: str) -> list[Text]:
-        """What's about to happen and where, for them to agree to. how is why it isn't ssh-copy-id, if it isn't."""
+    def install_lines(self, alias: str, pick: Installing, found: Effective | None, how: str,
+                      unchecked: str) -> list[Text]:
+        """What's about to happen and where, for them to agree to.
+
+        how is why it isn't ssh-copy-id, if it isn't. unchecked is why ssh didn't say what the config does.
+        """
         values = found.values if found else {}
 
         def value(key: str, default: str = "") -> str:
@@ -8826,6 +8836,8 @@ class App:
         elif value("proxycommand", "none") != "none":
             lines.append("Through its proxy command")
         # up here, a small screen has to scroll for the rest
+        if unchecked:
+            lines.append([(f"{NOT_CHECKED}: {unchecked}", self.warn)])
         if allow_password(values):
             lines.append([("Your config has passwords turned off here. This allows them just this once.", self.warn)])
         if keys_off(values):
@@ -8836,7 +8848,7 @@ class App:
             f"{value('user', 'that user')}. The private key stays here.", "",
             f"{how} Plain ssh does it instead and asks for your password there." if how else
             "ssh-copy-id does it. It tries the key first, which can ask for the key's passphrase, "
-            "and then asks for your password there.", "sshcfg never sees either."]
+            "and then asks for your password there.", "sshcfg never sees what you type."]
 
     def in_terminal(self, args: list[str], send: str = "", say: str = "", quiet: bool = False,
                     ) -> tuple[int | None, bytes]:
@@ -8910,7 +8922,9 @@ class App:
             return f"{done}."
         # its own connection, or it would ride along on a shared one. -v says which key did it
         status, out = self.in_terminal(
-            ["ssh", "-v", "-a", "-x", "-T", *(["-F", self.config_arg] if self.config_arg else []), "-i", pick.path,
+            ["ssh", "-v", "-a", "-x", "-T", *(["-F", self.config_arg] if self.config_arg else []), "-i",
+             # the .pub will do if an agent has the rest
+             pick.path if os.path.exists(pick.path) else pick.path + ".pub",
              "-o", "IdentitiesOnly=yes", "-o", "PreferredAuthentications=publickey", "-o", "ControlPath=none",
              "-o", "FingerprintHash=sha256", *undisturbed(values), "--", alias, "exit"],
             say=f"Logging in to {alias} with {pick.name}", quiet=True)
