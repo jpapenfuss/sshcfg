@@ -92,7 +92,7 @@ class KeyCase(unittest.TestCase):
                    mock.patch.object(m.App, "bracketed_paste"),
                    mock.patch.object(m.App, "effective", side_effect=m.NotChecked("no ssh in here")),
                    mock.patch.object(m.subprocess, "call", return_value=0),
-                   mock.patch.dict(os.environ, HOME=self.dir, HISTFILE="", ZDOTDIR="", XDG_DATA_HOME="",
+                   mock.patch.dict(os.environ, HOME=self.dir, SSH_AUTH_SOCK="", HISTFILE="", ZDOTDIR="", XDG_DATA_HOME="",
                                    XDG_STATE_HOME=os.path.join(self.dir, "state"))]
         for patch in patches:
             patch.start()
