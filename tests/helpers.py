@@ -258,7 +258,8 @@ class Tui:
         env = {**os.environ, "HOME": home, "TERM": "vt100", "FAKE_LOG": self.log, "LC_ALL": UTF8,
                "XDG_STATE_HOME": os.path.join(home, "state"),
                "PATH": path_dir + ":/usr/bin:/bin:/usr/sbin:/sbin",
-               "HISTFILE": "", "ZDOTDIR": "", "XDG_DATA_HOME": "", "SSH_AUTH_SOCK": "", **env}  # these lead to the real shell history
+               # these lead to the real shell history
+               "HISTFILE": "", "ZDOTDIR": "", "XDG_DATA_HOME": "", "SSH_AUTH_SOCK": "", **env}
         for name in ("LINES", "COLUMNS", "ESCDELAY"):
             env.pop(name, None)
         self.pid, self.fd = pty.fork()

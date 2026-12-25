@@ -175,7 +175,7 @@ Host *
         d = doc(text)
         user = [c for c in m.common_settings(d.blocks()[1:3]) if c.key == "user"]
         out = m.move_shared(d, user, 5)
-        self.assertEqual(sum(l.key == "user" for l in out.lines), 2)  # db1's and the shared one
+        self.assertEqual(sum(ln.key == "user" for ln in out.lines), 2)  # db1's and the shared one
         self.assertEqual(differ(d, out), {})
 
     def test_wildcard_in_the_way(self):

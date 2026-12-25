@@ -283,7 +283,7 @@ class AgreesWithSsh(Case):
 
     def ssh(self, lines: list[str], name: str) -> dict[str, list[str]]:
         """What ssh does for name, by lowercase option. Just "loop" if its jumps go in a circle."""
-        path = write(self.home + "/config", "".join(l + "\n" for l in lines))
+        path = write(self.home + "/config", "".join(ln + "\n" for ln in lines))
         run = subprocess.run(["ssh", "-T", "-G", "-F", path, "--", name], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True)
         if "jumphost loop" in run.stderr:
@@ -295,19 +295,19 @@ class AgreesWithSsh(Case):
             out.setdefault(key, []).append(value)
         return out
 
-    def compare(self, R: random.Random) -> None:
+    def compare(self, rng: random.Random) -> None:
         """Make a random config, and check with ssh what we say about it."""
-        lines = [R.choice(self.OPTIONS) for _ in range(R.choice([0, 0, 1]))]
-        for _ in range(R.randint(1, 5)):
-            lines.append("Host " + " ".join(R.sample(self.PATTERNS, R.choice([1, 1, 1, 2, 3]))))
-            lines += ["  " + R.choice(self.OPTIONS) for _ in range(R.randint(0, 4))]
+        lines = [rng.choice(self.OPTIONS) for _ in range(rng.choice([0, 0, 1]))]
+        for _ in range(rng.randint(1, 5)):
+            lines.append("Host " + " ".join(rng.sample(self.PATTERNS, rng.choice([1, 1, 1, 2, 3]))))
+            lines += ["  " + rng.choice(self.OPTIONS) for _ in range(rng.randint(0, 4))]
         text = "\n".join(lines)
         d = doc(text + "\n")
         found = m.find_mistakes(d, [], set())
         real = {n: self.ssh(lines, n) for n in self.NAMES}
         look = m.Survey(d, [])
 
-        dead = {look.lines[id(l)]: w for l, w in look.ignored()}
+        dead = {look.lines[id(ln)]: w for ln, w in look.ignored()}
         for n, line in enumerate(lines, 1):
             if line.startswith("Host"):
                 continue
@@ -331,7 +331,7 @@ class AgreesWithSsh(Case):
             return True
         circle = any("jumps through itself" in f.what or "in a circle" in f.what for f in found)
         names = {p for b in d.blocks() for p in b.patterns if m.is_concrete(p)} & set(self.NAMES)
-        jumps = {h for l in d.lines if l.key == "proxyjump" and id(l) in look.uses for h in m.hops(l.value)[:1]}
+        jumps = {h for ln in d.lines if ln.key == "proxyjump" and id(ln) in look.uses for h in m.hops(ln.value)[:1]}
         self.assertEqual(any(map(leads, names | jumps)), circle, text)
 
         for f in found:

@@ -6,7 +6,7 @@ import shutil
 import tempfile
 import unittest
 
-from helpers import Tui, fake_ssh, load, write
+from helpers import Tui, fake_ssh, load
 from test_edit import EditCase
 
 m = load()
@@ -73,9 +73,9 @@ class RealSshTests(unittest.TestCase):
                 lines.append(f"{m.MORE[key].name} {m.App.spelled(value, widget)}")
         self.assertGreater(len(lines), 200)
         said = judge(lines)
-        unknown = {l.split()[0] for l, s in zip(lines, said) if s == m.UNKNOWN}
+        unknown = {ln.split()[0] for ln, s in zip(lines, said) if s == m.UNKNOWN}
         self.assertLess(len(unknown), 30)  # unverified here, not wrong. But most have to be checked
-        self.assertEqual([(l, s) for l, s in zip(lines, said) if s and s != m.UNKNOWN
+        self.assertEqual([(ln, s) for ln, s in zip(lines, said) if s and s != m.UNKNOWN
                           and "Unsupported" not in s and "unsupported" not in s], [])
 
     def test_questioned_values_are_wrong(self):
@@ -94,7 +94,7 @@ class RealSshTests(unittest.TestCase):
                 continue  # this ssh can't list them, then it's a text field
             self.assertTrue(own, key)
             lines = [f"{name} {sign}{n}" for sign in ("+", "-", "^", "") for n in known]
-            self.assertEqual([(l, s) for l, s in zip(lines, judge(lines)) if s and s != m.UNKNOWN], [])
+            self.assertEqual([(ln, s) for ln, s in zip(lines, judge(lines)) if s and s != m.UNKNOWN], [])
 
     def test_a_fatal_line_hides_nothing_behind_it(self):
         said = judge(["ChannelTimeout session", "BatchMode maybe", "BatchMode yes", "RefuseConnection gone",
@@ -108,7 +108,7 @@ class RealSshTests(unittest.TestCase):
             self.skipTest("ssh -Q doesn't work")
         for value in ("", "+aes128-cbc", "-aes*", "^aes256-ctr", "aes256-ctr,aes128-ctr"):
             run = m._ssh_g(["-F", "/dev/null"] + ["-o", f"Ciphers={value}"] * bool(value) + ["--", "127.0.0.1"])
-            real = next(l.split()[1].split(",") for l in run.stdout.splitlines() if l.startswith("ciphers "))
+            real = next(ln.split()[1].split(",") for ln in run.stdout.splitlines() if ln.startswith("ciphers "))
             self.assertEqual(m.algorithms_used(value, own, known), real, value)
 
 

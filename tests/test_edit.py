@@ -171,8 +171,8 @@ class FieldTests(EditCase):
             t.wait_for("Esc cancel")
             t.redraw()
             lines = t.lines()
-            row = next(i for i, l in enumerate(lines) if l.startswith(" > " + label))
-            edges = [i for i, l in enumerate(lines) if "\u250c" in l or "\u2514" in l]
+            row = next(i for i, ln in enumerate(lines) if ln.startswith(" > " + label))
+            edges = [i for i, ln in enumerate(lines) if "\u250c" in ln or "\u2514" in ln]
             self.assertIn(1, [abs(row - e) for e in edges])
             t.send("\x1b", "Tab section")
 
@@ -183,7 +183,7 @@ class FieldTests(EditCase):
 
         def top() -> int:
             t.redraw()
-            return next(i for i, l in enumerate(t.lines()) if "\u250c" in l)
+            return next(i for i, ln in enumerate(t.lines()) if "\u250c" in ln)
         before = top()
         t.send("  j  ")
         self.assertEqual(top(), before)
@@ -207,7 +207,7 @@ class FieldTests(EditCase):
         self.pick(t, "Address")
         t.send("\x15" + "a" * 100 + "END")
         self.assertIn("aaaEND", t.redraw())
-        self.assertTrue(any(l.rstrip("\u2502").rstrip().endswith("aaaEND") and l[-1] == "\u2502" for l in t.lines() if l))
+        self.assertTrue(any(ln.rstrip("\u2502").rstrip().endswith("aaaEND") and ln[-1] == "\u2502" for ln in t.lines() if ln))
 
     def test_inherited_values(self):
         t = self.edit("a", "User top\nHost a\n  Port 1\nHost *\n  Compression yes\n  User late\n")

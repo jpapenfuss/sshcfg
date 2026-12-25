@@ -90,7 +90,7 @@ class ScreenTests(EditCase):
         self.pick(t, "User", "x")
         t.wait_for("User unset")
         t.send("\x1b", "what ssh will do")
-        self.assertNotIn(" u ", next(l for l in t.lines() if "User" in l))  # looked again
+        self.assertNotIn(" u ", next(ln for ln in t.lines() if "User" in ln))  # looked again
 
     def test_v_leads_into_an_included_file(self):
         inc = write(os.path.join(self.home, "work"), "Host db\n  User admin\n")

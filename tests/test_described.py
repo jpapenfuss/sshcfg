@@ -40,7 +40,7 @@ class DescriptionTests(unittest.TestCase):
     def test_every_option_has_one(self):
         printed = subprocess.run(["ssh", "-G", "-F", "/dev/null", "x"], stdin=subprocess.DEVNULL, capture_output=True,
                                  text=True).stdout.splitlines()
-        for key in KNOWN + [l.split()[0].lower() for l in printed if not l.startswith("host ")]:
+        for key in KNOWN + [ln.split()[0].lower() for ln in printed if not ln.startswith("host ")]:
             with self.subTest(key):
                 self.assertNotIn("doesn't know", m.describe(key))
                 self.assertGreater(len(m.describe(key)), 60)
@@ -51,8 +51,8 @@ class DescriptionTests(unittest.TestCase):
 
     def test_nobody_gets_sent_to_a_manual(self):
         with open(m.__file__) as f:
-            shown = [l for l in f if not l.lstrip().startswith("#")]
-        self.assertEqual([l for l in shown if re.search(r"\bman ssh|manual", l)], [])
+            shown = [ln for ln in f if not ln.lstrip().startswith("#")]
+        self.assertEqual([ln for ln in shown if re.search(r"\bman ssh|manual", ln)], [])
 
     def test_old_names_lead_to_the_new_one(self):
         self.assertIn("Old name for PubkeyAcceptedAlgorithms", m.describe("PubkeyAcceptedKeyTypes"))

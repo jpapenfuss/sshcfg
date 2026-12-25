@@ -7,9 +7,9 @@ m = load()
 
 class LineTests(unittest.TestCase):
     def test_parse_parts(self):
-        l = m.parse_line("  Port = 22  # why\n")
-        self.assertEqual((l.key, l.value, l.kind), ("port", "22", "option"))
-        self.assertEqual(l.with_value("2222").raw, "  Port = 2222  # why\n")
+        ln = m.parse_line("  Port = 22  # why\n")
+        self.assertEqual((ln.key, ln.value, ln.kind), ("port", "22", "option"))
+        self.assertEqual(ln.with_value("2222").raw, "  Port = 2222  # why\n")
 
     def test_kinds(self):
         for raw, kind in ((" \t\n", "blank"), ("  # x\n", "comment"),
@@ -29,8 +29,8 @@ class LineTests(unittest.TestCase):
     def test_leading_equals_or_empty_quotes(self):
         # ssh skips one of these before the keyword
         for raw in ("=User x\n", ' = User x\n', '""User x\n', '"" User x\n', '"User"x\n'):
-            l = m.parse_line(raw)
-            self.assertEqual((l.key, l.value), ("user", "x"), raw)
+            ln = m.parse_line(raw)
+            self.assertEqual((ln.key, ln.value), ("user", "x"), raw)
         self.assertEqual([b.kind for b in doc("Host a\n=Host b\n").blocks()], ["preamble", "host", "host"])
 
     def test_quotes_inside_keyword(self):
@@ -39,9 +39,9 @@ class LineTests(unittest.TestCase):
         self.assertEqual(doc('Ho"st" b\n').blocks()[1].patterns, ["b"])
 
     def test_with_value_leaves_original_alone(self):
-        l = m.parse_line("Port 22\r\n")
-        self.assertEqual(l.with_value("23").raw, "Port 23\r\n")
-        self.assertEqual(l.raw, "Port 22\r\n")
+        ln = m.parse_line("Port 22\r\n")
+        self.assertEqual(ln.with_value("23").raw, "Port 23\r\n")
+        self.assertEqual(ln.raw, "Port 22\r\n")
 
 
 class ArgTests(unittest.TestCase):
@@ -51,7 +51,6 @@ class ArgTests(unittest.TestCase):
             self.assertEqual(m.split_args(m.quote_arg(s)), [s])
         self.assertEqual(m.quote_arg("~/.ssh/id"), "~/.ssh/id")
 
-
     def test_backslashes(self):
         # ssh only drops one in front of a quote or another backslash, and before a space outside quotes
         self.assertEqual(m.split_args(r'a\ b "a\ b" \n'), ["a b", r"a\ b", r"\n"])
@@ -60,8 +59,8 @@ class ArgTests(unittest.TestCase):
                 self.assertEqual(m.split_args(m.quote_arg(arg)), [arg])
 
     def test_leading_equals_survives_a_line(self):
-        l = m.parse_line("User x\n").with_value(m.quote_arg("=y"))
-        self.assertEqual(m.split_args(l.value), ["=y"])
+        ln = m.parse_line("User x\n").with_value(m.quote_arg("=y"))
+        self.assertEqual(m.split_args(ln.value), ["=y"])
 
 
 class DocumentTests(unittest.TestCase):

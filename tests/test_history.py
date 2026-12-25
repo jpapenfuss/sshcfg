@@ -51,7 +51,7 @@ class WordsTests(unittest.TestCase):
         d = doc("ProxyCommand x\n" + WILD + "  ProxyJump j\n  User u\n")
         block = d.blocks()[2]
         for key in ("user", "localforward", "compression", "proxyjump", "proxycommand", "port"):
-            values = [v for l in m.origins(d, block, key, "web1") for v in [m._decode(l, m._rules(key)[0])]]
+            values = [v for ln in m.origins(d, block, key, "web1") for v in [m._decode(ln, m._rules(key)[0])]]
             self.assertEqual(values, m.inherited(d, block, key, "web1")[0], key)
 
 
@@ -169,7 +169,7 @@ class RedoTests(HistoryCase):
 
 class HistoryTests(HistoryCase):
     def rows(self, t: Tui) -> list[str]:
-        return [l.strip(" >") for l in t.lines()[2:12]]
+        return [ln.strip(" >") for ln in t.lines()[2:12]]
 
     def three(self) -> Tui:
         """On the history screen after three edits."""

@@ -6,9 +6,9 @@ import stat
 import unittest
 from typing import Any
 
-from helpers import doc, load, write
+from helpers import doc, load
 from test_focus import ListCase
-from test_install import HOSTS, InstallCase
+from test_install import InstallCase
 
 m = load()
 

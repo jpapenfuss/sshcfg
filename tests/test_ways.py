@@ -65,8 +65,8 @@ class WaysCase(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         return m._read_g(run.stdout)
 
-    def result(self, text: str, way: m.Way, alias: str = "web1", notes: Iterable[str] = ()) -> tuple[list[str],
-               dict[str, list[str]]]:
+    def result(self, text: str, way: m.Way, alias: str = "web1",
+               notes: Iterable[str] = ()) -> tuple[list[str], dict[str, list[str]]]:
         """The command for way and what ssh makes of it. notes are what it has to warn about."""
         plan = self.ways(text, alias).plan(way)
         self.assertEqual((plan.error, plan.notes), ("", list(notes)))

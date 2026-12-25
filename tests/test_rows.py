@@ -58,7 +58,7 @@ class RowCase(EditCase):
 
     def row(self, t: Tui, label: str) -> str:
         """The row's text from its label on, without the scroll mark."""
-        line = next(l for l in t.term.grid if "".join(l[3:]).startswith(label))
+        line = next(ln for ln in t.term.grid if "".join(ln[3:]).startswith(label))
         return "".join(line[3:-2]).rstrip()
 
     def value(self, t: Tui, label: str) -> str:
@@ -67,7 +67,7 @@ class RowCase(EditCase):
     def box(self, t: Tui) -> tuple[int, int]:
         """First and last row of the popup, its edges have to be straight."""
         grid = t.term.grid
-        top = max(i for i, l in enumerate(grid) if "\u250c" in l)
+        top = max(i for i, ln in enumerate(grid) if "\u250c" in ln)
         left, right = grid[top].index("\u250c"), grid[top].index("\u2510")
         end = next(i for i in range(top, len(grid)) if grid[i][left] == "\u2514")
         for line in grid[top + 1:end]:
@@ -75,7 +75,7 @@ class RowCase(EditCase):
         return top, end
 
     def selected(self, t: Tui) -> int:
-        return next(i for i, l in enumerate(t.term.grid) if l[1] == ">")
+        return next(i for i, ln in enumerate(t.term.grid) if ln[1] == ">")
 
 
 class StatusTests(RowCase):
@@ -109,7 +109,7 @@ class StatusTests(RowCase):
         t = self.start("".join(f"Host {i}{'h' * 60}\n  HostName {'a' * 60}\n  User {'u' * 60}\n  IdentityFile {'k' * 60}\n"
                                for i in range(20)))
         self.size(t, 60, 24)
-        self.assertTrue(any(l.endswith("~ v") for l in t.lines()), t.lines())
+        self.assertTrue(any(ln.endswith("~ v") for ln in t.lines()), t.lines())
 
     def test_which_key_is_missing(self):
         keys = "  IdentityFile ~/.ssh/one\n  IdentityFile ~/.ssh/two\n"
@@ -132,8 +132,8 @@ class StatusTests(RowCase):
 class FooterTests(RowCase):
     def footer(self, t: Tui) -> list[str]:
         """Lines from the one with the first hint on."""
-        lines = [l.strip() for l in t.lines()]
-        return lines[max(i for i, l in enumerate(lines) if l.startswith(("Enter ", "/ find"))):]
+        lines = [ln.strip() for ln in t.lines()]
+        return lines[max(i for i, ln in enumerate(lines) if ln.startswith(("Enter ", "/ find"))):]
 
     def check(self, t: Tui, *hints: str) -> None:
         """The footer has these hints on one line, and splits evenly in a narrower window."""
@@ -226,7 +226,7 @@ class PopupTests(RowCase):
         t.wait_for("Esc cancel")
         self.assertRegex(t.redraw(), r"\( \) a+~ ")
         t.wait_for("( ) b 10.0.0.2")
-        at = {tuple(l).index(".") for l in t.term.grid if "10.0.0." in "".join(l)}
+        at = {tuple(ln).index(".") for ln in t.term.grid if "10.0.0." in "".join(ln)}
         self.assertEqual(len(at), 1)
 
 
@@ -242,13 +242,13 @@ class TextTests(RowCase):
         self.pick(t, "Remote command")
         t.wait_for("Esc cancel")
         t.redraw()
-        self.assertTrue(any(l.endswith("xx~") for l in t.lines()), "\n".join(t.lines()))
+        self.assertTrue(any(ln.endswith("xx~") for ln in t.lines()), "\n".join(t.lines()))
 
     def test_wide_help_is_marked_on_a_short_screen(self):
         t = self.form(f"Host web*\n  RemoteCommand {CJK * 40}\nHost web1\n  RemoteCommand x\n", 60, 14)
         self.pick(t, "Remote command", "")
         t.redraw()
-        self.assertTrue(any(l.endswith("...") for l in t.lines()), "\n".join(t.lines()))
+        self.assertTrue(any(ln.endswith("...") for ln in t.lines()), "\n".join(t.lines()))
 
     def test_wrapped_lines_do_not_start_with_the_space(self):
         self.assertEqual(m.wrap("aaaa bbbb", 4), ["aaaa ", "bbbb"])
@@ -257,7 +257,7 @@ class TextTests(RowCase):
     def test_long_section_title_is_marked(self):
         path = write(os.path.join(self.home, "d" * 90), "Host far\n  User u\n")
         t = self.start(f"Include {path}\nHost web1\n  User u\n")
-        line = next(l for l in t.lines() if l.startswith(" From "))
+        line = next(ln for ln in t.lines() if ln.startswith(" From "))
         self.assertTrue(line.endswith("~"), line)
 
     def test_end_of_a_long_search_stays_in_view(self):
@@ -340,8 +340,8 @@ class ColumnTests(RowCase):
         self.size(t, 60, 24)
         self.assertIn(address + " ops", t.screen())
         self.assertIn(label, t.screen())
-        user = next(l for l in t.lines() if "Alias" in l).index("User")
-        self.assertEqual(next(l for l in t.lines() if " *.x " in l)[user:], "u")
+        user = next(ln for ln in t.lines() if "Alias" in ln).index("User")
+        self.assertEqual(next(ln for ln in t.lines() if " *.x " in ln)[user:], "u")
 
 
 if __name__ == "__main__":

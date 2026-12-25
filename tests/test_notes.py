@@ -24,7 +24,7 @@ def note(text: str, alias: str = "web") -> list[str]:
 class ReadTests(unittest.TestCase):
     def above(self, *lines: str) -> list[str]:
         """The note of a host with these lines above it."""
-        return note("Port 1\n\n" + "".join(l + "\n" for l in lines) + "Host web\n  User x\n")
+        return note("Port 1\n\n" + "".join(ln + "\n" for ln in lines) + "Host web\n  User x\n")
 
     def test_comment_above_the_host(self):
         self.assertEqual(self.above("# billing server, ask Sam"), ["billing server, ask Sam"])
@@ -250,7 +250,7 @@ class NoteUiTests(EditCase):
         t.send("g", "> Note keep this last")
         t.send("x", "Note removed")
         t.redraw()
-        self.assertFalse([l for l in t.lines() if l[3:].startswith("Note  ")])
+        self.assertFalse([ln for ln in t.lines() if ln[3:].startswith("Note  ")])
         self.save(t)
         self.assertEqual(self.text(), "Host a\n\nHost *\n  User x\n")
 

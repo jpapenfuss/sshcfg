@@ -20,7 +20,8 @@ class BlockTests(unittest.TestCase):
         self.assertEqual(m.insert_index(doc("Host a\n\nMatch user git\n"), "new"), 2)
 
     def test_insert_ignores_unrelated_wildcard(self):
-        d = doc("Host *.corp\n  User x\n"); self.assertEqual(m.insert_index(d, "new"), 2)
+        d = doc("Host *.corp\n  User x\n")
+        self.assertEqual(m.insert_index(d, "new"), 2)
 
     def test_shadow(self):
         d = doc("User top\nHost w*\n  Port 1\n  IdentityFile k\nMatch all\n  Compression yes\nHost web\n  Port 2\n")
@@ -31,52 +32,61 @@ class BlockTests(unittest.TestCase):
         self.assertIsNone(m.find_shadow(d, b, "compression", "web"))   # Match not checked
 
     def test_add_host(self):
-        d = doc("Host *\n  User y\n"); m.add_host(d, "new")
+        d = doc("Host *\n  User y\n")
+        m.add_host(d, "new")
         self.assertEqual(d.to_bytes(), b"Host new\n\nHost *\n  User y\n")
 
     def test_bad_aliases(self):
         for a in ("-x", "a b", "a;b", "a,b", "u@h", "Ünï", "", "*"):
-            with self.assertRaises(ValueError): m.add_host(doc(""), a)
+            with self.assertRaises(ValueError):
+                m.add_host(doc(""), a)
 
     def test_add_duplicate_names_line(self):
         with self.assertRaisesRegex(ValueError, "line 2"):
             m.add_host(doc("\nHost a b\n"), "b")
 
     def test_delete_keeps_neighbors_comment(self):
-        d = doc("# a\nHost a\n  User x\n\n# b\nHost b\n"); m.delete_block(d, d.blocks()[1])
+        d = doc("# a\nHost a\n  User x\n\n# b\nHost b\n")
+        m.delete_block(d, d.blocks()[1])
         self.assertEqual(d.to_bytes(), b"# b\nHost b\n")
 
     def test_defaults_created_last(self):
-        d = doc("Host a\n"); m.defaults_block(d)
+        d = doc("Host a\n")
+        m.defaults_block(d)
         self.assertEqual(d.to_bytes(), b"Host a\n\nHost *\n")
 
     def test_new_host_at_end(self):
-        d = doc("Host a\n  User x"); m.add_host(d, "new")
+        d = doc("Host a\n  User x")
+        m.add_host(d, "new")
         self.assertEqual(d.to_bytes(), b"Host a\n  User x\n\nHost new\n")
 
     def test_new_host_in_empty_file(self):
-        d = doc(""); b = m.add_host(d, "new")
+        d = doc("")
+        b = m.add_host(d, "new")
         self.assertEqual(d.to_bytes(), b"Host new\n")
         self.assertEqual((b.index, b.patterns), (1, ["new"]))
 
     def test_defaults_reuses_existing(self):
-        d = doc("Host *\n  User x\n"); before = d.to_bytes()
+        d = doc("Host *\n  User x\n")
+        before = d.to_bytes()
         self.assertEqual(m.defaults_block(d).index, 1)
         self.assertEqual(d.to_bytes(), before)
         self.assertEqual(m.defaults_block(doc("Host *\nHost a\nHost *\nHost b\n")).index, 3)  # the one the form shows
 
     def test_delete_lines_match_what_goes(self):
         d = doc("Host a\n  User x\n\n# loose\n\nHost b\n")
-        going = [l.raw for l in m.delete_lines(d, d.blocks()[1])]
+        going = [ln.raw for ln in m.delete_lines(d, d.blocks()[1])]
         self.assertEqual(going, ["Host a\n", "  User x\n", "\n"])
         m.delete_block(d, d.blocks()[1])
         self.assertEqual(d.to_bytes(), b"# loose\n\nHost b\n")
 
     def test_set_patterns(self):
-        d = doc("Host web web1 # x\n"); m.set_patterns(d, d.blocks()[1], ["web", "*.y"])
+        d = doc("Host web web1 # x\n")
+        m.set_patterns(d, d.blocks()[1], ["web", "*.y"])
         self.assertEqual(d.to_bytes(), b"Host web *.y # x\n")
         for bad in ([], ["a;b"]):
-            with self.assertRaises(ValueError): m.set_patterns(d, d.blocks()[1], bad)
+            with self.assertRaises(ValueError):
+                m.set_patterns(d, d.blocks()[1], bad)
 
     def test_names_that_look_like_syntax(self):
         for name in ("#foo", "=foo"):

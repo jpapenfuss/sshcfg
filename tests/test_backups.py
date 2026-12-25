@@ -45,7 +45,7 @@ class WordsTests(unittest.TestCase):
 
     def test_diff_names_the_host(self):
         self.assertEqual(m.changes(doc(NOW), doc(OLD.replace("2200", "22"))),
-                         ["+" + l for l in WEB3.splitlines()] + ["+", " Host db", "-  Port 2200", "+  Port 22"])
+                         ["+" + ln for ln in WEB3.splitlines()] + ["+", " Host db", "-  Port 2200", "+  Port 22"])
         self.assertEqual(m.changes(doc(OLD), doc(OLD)), [])
 
     def test_age(self):
@@ -267,7 +267,7 @@ class ScreenTests(EditCase):
     def test_list_and_diff(self):
         self.three()
         t = self.open()
-        lines = [l for l in t.redraw() and t.lines() if "2026-0" in l]
+        lines = [ln for ln in t.redraw() and t.lines() if "2026-0" in ln]
         self.assertRegex(lines[0], r"> 2026-03-01 10:00 .* nothing$")
         self.assertRegex(lines[1], r"  2026-02-01 10:00 .* removed web3$")
         self.assertRegex(lines[2], r"  2026-01-01 10:00 .* changed db$")

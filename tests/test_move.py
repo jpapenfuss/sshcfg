@@ -51,7 +51,7 @@ def plan(text: str, *names: str) -> m.MovePlan:
 
 def moved(text: str, names: str, at: int, title: str = "") -> str:
     """The file after moving hosts to place at. title is a new group for them."""
-    return "".join(l.raw for l in plan(text, *names.split()).take(at, title))
+    return "".join(ln.raw for ln in plan(text, *names.split()).take(at, title))
 
 
 def changes(text: str, name: str, at: int, sources: Iterable[m.Source] = ()) -> tuple[dict[str, list[str]], list[str]]:
@@ -150,12 +150,12 @@ class MoveTests(unittest.TestCase):
                            r.choice(["", f"#Port 5{i}\n", f"  # in {i}\n", f"# below {i}\n"]) + gap)
             text = "".join(out)
             d = doc(text)
-            self.assertEqual("".join(l.raw for p in m.split_parts(d) for l in p.lines + p.after), text)
+            self.assertEqual("".join(ln.raw for p in m.split_parts(d) for ln in p.lines + p.after), text)
             hosts = [b.index for b in d.blocks()[1:]]
             p = m.MovePlan(d, set(r.sample(hosts, r.randint(1, min(3, len(hosts))))))
             for at in p.places():
                 new = m.Document(p.take(at))
-                have = [Counter(l.raw for l in x.lines if l.kind != "blank") for x in (d, new)]
+                have = [Counter(ln.raw for ln in x.lines if ln.kind != "blank") for x in (d, new)]
                 self.assertEqual(*have, text)
                 self.assertEqual([b.patterns for b in new.blocks()], [b.patterns for b in p.order(at)])
                 # get_note() counts what's right above a heading too, but that's not about the host below it
@@ -205,7 +205,7 @@ class ScreenTests(BulkCase):
     def titles(self, t: Tui) -> list[str]:
         """The group titles on screen."""
         t.redraw()
-        return [l.strip() for l in t.lines() if l.strip() in ("PROD", "LAB", "work", "No group", "Shared settings")]
+        return [ln.strip() for ln in t.lines() if ln.strip() in ("PROD", "LAB", "work", "No group", "Shared settings")]
 
     def test_move_with_arrows_and_undo(self):
         t = self.marked("jm", GROUPED)

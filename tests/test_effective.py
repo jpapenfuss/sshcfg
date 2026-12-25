@@ -256,7 +256,7 @@ class ViewTests(EditCase):
     def row(self, t: Tui, label: str) -> str | None:
         """The row that starts with label, None if it isn't on screen."""
         t.redraw()
-        return next((" ".join(l[2:].split()) for l in t.lines() if l[3:].startswith(label)), None)
+        return next((" ".join(ln[2:].split()) for ln in t.lines() if ln[3:].startswith(label)), None)
 
     def test_summary(self):
         write(os.path.join(self.ssh_dir, "id_work"), "x")
@@ -279,7 +279,7 @@ class ViewTests(EditCase):
         t = self.open()
         t.wait_for(self.SEEN)
         t.send("\r", "C close")
-        inside = "".join(l.strip()[1:-1].strip() for l in t.lines() if l.strip()[:1] in "│|" and l.strip())
+        inside = "".join(ln.strip()[1:-1].strip() for ln in t.lines() if ln.strip()[:1] in "│|" and ln.strip())
         self.assertIn(f"-F{self.config}--web1", inside.replace(" ", ""))
         t.send("\x1b", "Tab section")
 
@@ -390,7 +390,7 @@ class ViewTests(EditCase):
         t.send("j")
         self.assertRegex(self.row(t, "Address"), r"x{20,}~")
         self.assertIn("Esc back", t.screen())
-        self.assertTrue(all(l.isascii() for l in t.lines()))
+        self.assertTrue(all(ln.isascii() for ln in t.lines()))
 
 
 if __name__ == "__main__":

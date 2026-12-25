@@ -362,7 +362,7 @@ class InputTests(EditCase):
     def lines_with(self, t: Tui, text: str) -> str:
         """The first line on screen that has text in it."""
         t.redraw()
-        return next(l for l in t.lines() if text in l)
+        return next(ln for ln in t.lines() if text in ln)
 
     def test_word_delete(self):
         t = self.edit("web1")
@@ -404,11 +404,11 @@ class LayoutTests(EditCase):
     def test_cuts_are_marked_and_status_kept(self):
         t = self.edit("a", f"Host a\n  HostName {self.LONG}\n  IdentityFile ~/.ssh/{self.LONG}\n")
         t.redraw()
-        self.assertTrue(any("Address" in l and l.endswith("~") for l in t.lines()))
+        self.assertTrue(any("Address" in ln and ln.endswith("~") for ln in t.lines()))
         self.pick(t, "Private keys", "j")  # off the bottom row, the scroll mark sits there
         t.redraw()
         lines = t.lines()
-        self.assertTrue(any("Private keys" in l and l.endswith("~  not found") for l in lines))
+        self.assertTrue(any("Private keys" in ln and ln.endswith("~  not found") for ln in lines))
 
     def test_resize_refits_the_columns(self):
         t = self.start(f"Host a\n  HostName {self.LONG}\n  User {'u' * 40}\n")

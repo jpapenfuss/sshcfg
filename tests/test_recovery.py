@@ -90,13 +90,18 @@ class MergeTests(unittest.TestCase):
 
     def test_random(self):
         """Edits to separate hosts always both land, in whatever order. To the same host they never do."""
+        def change(t: str, n: int) -> str:
+            return "" if n == 0 else t + f"  User u{n}\n"
+
+        def tidy(text: str) -> list[str]:
+            return text.replace("# loose", "").split()
+
         r = random.Random(1)
         for _ in range(1500):
             hosts = [f"Host h{i}\n  Port {i + 1}\n" for i in range(r.randint(2, 7))]
             gap = r.choice(("", "\n", "\n\n", "\n# loose\n\n"))
             i, j = r.sample(range(len(hosts)), 2)
             one, two, all_ = list(hosts), list(hosts), list(hosts)
-            change = lambda t, n: "" if n == 0 else t + f"  User u{n}\n"
             x, y = r.randint(0, 3), r.randint(0, 3)
             one[i] = all_[i] = change(hosts[i], x)
             two[j] = change(hosts[j], y)
@@ -104,7 +109,6 @@ class MergeTests(unittest.TestCase):
             got = [m.merge(*(gap.join(filter(None, h)).encode() for h in (hosts, *pair))) for pair in ((one, two), (two, one))]
             self.assertEqual(got[0], got[1])
             # deleting the last two can leave what was between them
-            tidy = lambda text: text.replace("# loose", "").split()
             self.assertEqual(tidy(got[0].decode()), tidy("\n".join(all_)))
 
 

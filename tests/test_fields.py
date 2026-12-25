@@ -16,7 +16,8 @@ m = load()
 class EditTests(unittest.TestCase):
     def edit(self, text: str, key: str, values: list[str], want: str) -> None:
         """Set an option of the first host and compare the whole file."""
-        d = doc(text); m.set_values(d, d.blocks()[1], key, values)
+        d = doc(text)
+        m.set_values(d, d.blocks()[1], key, values)
         self.assertEqual(d.to_bytes().decode(), want)
 
     def test_change_keeps_style(self):
@@ -135,7 +136,7 @@ class TableTests(unittest.TestCase):
             for key, values in two.items():
                 with open(path, "w") as f:
                     f.write("".join(f"{key} {v}\n" for v in values.split()))
-                got = [l for l in self.ssh("-G", "-F", path, "h").stdout.splitlines() if l.startswith(key + " ")]
+                got = [ln for ln in self.ssh("-G", "-F", path, "h").stdout.splitlines() if ln.startswith(key + " ")]
                 self.assertEqual(len(got), 2 if m.adds_up(key) else 1, key)
 
     def test_spaces_in_method_order(self):
@@ -146,7 +147,7 @@ class TableTests(unittest.TestCase):
     def test_help_says_what_ssh_does_when_unset(self):
         r = subprocess.run(["ssh", "-G", "-F", "/dev/null", "h"], capture_output=True, text=True)  # -T would show here
         out = r.stdout.splitlines()
-        off = {l.split()[0] for l in out if l.endswith((" no", " false"))}
+        off = {ln.split()[0] for ln in out if ln.endswith((" no", " false"))}
         for f in m.FIELDS:
             if f.type in ("bool", "enum") and f.key in off:
                 self.assertRegex(f.help, "Off by default|no, the default", f.name)

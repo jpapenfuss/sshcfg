@@ -245,7 +245,7 @@ class ConfigTests(unittest.TestCase):
         out = self.ssh(m.probe_config(theirs, None, False), "web1")
         for line in ("batchmode yes", "clearallforwardings yes", "connecttimeout 3"):
             self.assertIn(line, out)
-        self.assertFalse([l for l in out if l.startswith(("controlpath", "localforward"))])
+        self.assertFalse([ln for ln in out if ln.startswith(("controlpath", "localforward"))])
         self.assertIn("connecttimeout 15", self.ssh(m.probe_config(b"", None, False), "web1"))
 
     def test_system_config_comes_after(self):

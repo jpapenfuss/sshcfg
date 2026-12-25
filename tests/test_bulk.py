@@ -43,7 +43,7 @@ class BulkCase(EditCase):
     def stars(self, t: Tui) -> list[str]:
         """The hosts with a mark, as far as they're on screen."""
         t.redraw()
-        return [l[3:].split()[0] for l in t.lines() if l[:1] == "*"]
+        return [ln[3:].split()[0] for ln in t.lines() if ln[:1] == "*"]
 
     def back(self, t: Tui, expect: str) -> None:
         """Esc on its own, or the next letter counts as Alt."""
@@ -62,10 +62,10 @@ class MarkTests(BulkCase):
     def test_space_marks_and_moves_down(self):
         t = self.marked(" ")
         t.wait_for("1 marked")
-        self.assertTrue(any(l.startswith("*  web1") for l in t.lines()), t.lines())
+        self.assertTrue(any(ln.startswith("*  web1") for ln in t.lines()), t.lines())
         self.assertIn("> web2", t.redraw())
         t.send("k", "> web1")
-        self.assertTrue(any(l.startswith("*> web1") for l in t.lines()), t.lines())
+        self.assertTrue(any(ln.startswith("*> web1") for ln in t.lines()), t.lines())
         t.send(" ")
         t.until(lambda: "1 marked" not in t.screen(), "still marked")
 
@@ -114,7 +114,7 @@ class MarkTests(BulkCase):
         t.wait_for("> Alias www")
         t.send("\x1b")
         t.wait_for("1 marked")
-        self.assertTrue(any("www" in l for l in t.lines() if l.startswith("*")), t.lines())
+        self.assertTrue(any("www" in ln for ln in t.lines() if ln.startswith("*")), t.lines())
         t.send("u", "Undid")
         self.assertEqual(self.stars(t), ["web1"])
 
@@ -149,7 +149,7 @@ class MarkTests(BulkCase):
         t = self.marked("*", LC_ALL="C")
         t.resize(10, 60)
         t.wait_for("5 marked")
-        self.assertTrue(any(l.startswith("*") for l in t.lines()), t.lines())
+        self.assertTrue(any(ln.startswith("*") for ln in t.lines()), t.lines())
         t.send("e", "5 marked hosts")
         self.back(t, "Space mark")
         t.send("d", "Delete 5 hosts?")
@@ -363,7 +363,7 @@ class DeleteTests(BulkCase):
     def test_several(self):
         t = self.marked("  d")
         t.wait_for("Delete 2 hosts?")
-        self.assertIn("web1, web2", t.screen())
+        t.wait_for("web1, web2")
         t.send("y", "Deleted 2 hosts: web1, web2. U brings them back.")
         self.assertNotIn("marked", t.redraw())
         t.send("u", "Undid: deleting 2 hosts")

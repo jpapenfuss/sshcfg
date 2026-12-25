@@ -12,7 +12,7 @@ import unittest
 from unittest import mock
 
 from helpers import SCRIPT, doc, load, write
-from test_ui import CONFIG, UiCase
+from test_ui import UiCase
 
 m = load()
 

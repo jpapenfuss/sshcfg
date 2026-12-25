@@ -42,13 +42,12 @@ class LineTests(unittest.TestCase):
     def test_lone_cr_at_the_end(self):
         d = doc("Host a\r\n  Port 1\r")
         m.set_values(d, d.blocks()[1], "user", ["x"])
-        self.assertEqual([l.key for l in m.Document.from_bytes(d.to_bytes()).lines], ["host", "port", "user"])
+        self.assertEqual([ln.key for ln in m.Document.from_bytes(d.to_bytes()).lines], ["host", "port", "user"])
 
     def test_replacement_is_verbatim(self):
         d = doc('Host a\n  IdentityFile k\n  IdentityFile "my key" # x\n')
         m.replace_value(d, d.blocks()[1], "identityfile", 1, '"my key2"')
         self.assertEqual(d.to_bytes(), b'Host a\n  IdentityFile k\n  IdentityFile "my key2" # x\n')
-
 
     def test_comment_isnt_glued_to_a_first_value(self):
         # ssh takes both of these with nothing but a comment
@@ -227,7 +226,7 @@ class Fuzz:
         eol = self.some("\n", "\n", "\r\n")
         text = "\n".join(lines).replace("\n", eol)
         if self.some(0, 0, 0, 1):
-            text = "".join(l.rstrip("\r\n") + self.some("\n", "\r\n") for l in text.splitlines(True))
+            text = "".join(ln.rstrip("\r\n") + self.some("\n", "\r\n") for ln in text.splitlines(True))
         text += self.some(eol, eol, eol + eol, "", "\r")
         return text.encode("utf-8", "surrogateescape")
 
@@ -282,19 +281,19 @@ class Fuzz:
             new = [v for v in rng.sample(VALUES[name], rng.randrange(3)) if v not in old]
             values = keep + new if many else new[:1]
             m.set_values(d, block, name, values)
-            return op, {l for l in block.options if l.key == name.lower()}, alias, {name.lower(): values}
-        line = rng.choice([l for l in block.options if l.key != "include"] or [None])
+            return op, {ln for ln in block.options if ln.key == name.lower()}, alias, {name.lower(): values}
+        line = rng.choice([ln for ln in block.options if ln.key != "include"] or [None])
         if line is None:
             return "nothing", set(), None, {}
         if op == "drop":
             m.drop_line(d, line)
             return op, {line}, None, {}
-        same = [l for l in block.options if l.key == line.key]
+        same = [ln for ln in block.options if ln.key == line.key]
         name = next(n for n in VALUES if n.lower() == line.key)
         value = rng.choice(VALUES[name])
         text = m.quote_arg(value) if name in ("IdentityFile", "SetEnv", "UserKnownHostsFile") else value
         m.replace_value(d, block, name, same.index(line), text)
-        after = d.lines[next(i for i, l in enumerate(self.before) if l is line)]
+        after = d.lines[next(i for i, ln in enumerate(self.before) if ln is line)]
         if not line.value:
             assert after.trail == " " + line.trail, (line, after)
             line = dataclasses.replace(line, trail=after.trail)
@@ -305,7 +304,7 @@ class Fuzz:
     @staticmethod
     def owned(d: m.Document, skip: set[m.Line]) -> list[list[str]]:
         """Every block's lines, minus some, with line endings only where a line follows."""
-        return [[l.raw.rstrip("\r\n") for l in d.lines[b.first:b.end] if l not in skip] for b in d.blocks()]
+        return [[ln.raw.rstrip("\r\n") for ln in d.lines[b.first:b.end] if ln not in skip] for b in d.blocks()]
 
     def run(self) -> None:
         """Make a file, do one edit and check that nothing else changed."""
@@ -316,24 +315,24 @@ class Fuzz:
         block = self.rng.choice(d.blocks()[1:])
         owned = self.owned(d, set())
         notes = [m.get_note(d, b) for b in d.blocks()]
-        after_block = [l.raw for l in before[block.end:]]
+        after_block = [ln.raw for ln in before[block.end:]]
         self.op, touched, alias, want = op, touched, alias, want = self.edit(d, block)
         self.out = out = d.to_bytes()
 
         # reading it back has to give what we have in memory
         again = m.Document.from_bytes(out)
         assert again.to_bytes() == out
-        assert [l.raw for l in again.lines] == [l.raw for l in d.lines], "lines ran together"
+        assert [ln.raw for ln in again.lines] == [ln.raw for ln in d.lines], "lines ran together"
         assert [(b.kind, b.patterns, len(b.options)) for b in again.blocks()] == \
             [(b.kind, b.patterns, len(b.options)) for b in d.blocks()]
 
         # nobody else's bytes move. only a last line without \n may get one
-        old = [l.raw for l in before if l not in touched]
-        known = {id(l) for l in before if l not in touched}
-        kept = [l.raw for l in d.lines if id(l) in known]
+        old = [ln.raw for ln in before if ln not in touched]
+        known = {id(ln) for ln in before if ln not in touched}
+        kept = [ln.raw for ln in d.lines if id(ln) in known]
         if kept != old:
             assert not before[-1].raw.endswith("\n") and kept == old[:-1], "other lines changed"
-            assert any(l.raw.rstrip("\r\n") == old[-1].rstrip("\r") and l.raw.endswith("\n") for l in d.lines), "last line lost"
+            assert any(ln.raw.rstrip("\r\n") == old[-1].rstrip("\r") and ln.raw.endswith("\n") for ln in d.lines), "last line lost"
 
         # everyone else keeps their note
         for n, b in enumerate(d.blocks()):
@@ -355,8 +354,8 @@ class Fuzz:
             copy = now.pop(i)
             assert now == owned, "comments changed owner"
             if op == "copy":
-                assert copy[-(block.end - block.start):][1:] == [l.raw.rstrip("\r\n") for l in before[block.start + 1:block.end]]
-                tail = [l.raw for l in d.lines[d.blocks()[block.index].end:]] if i > block.index else after_block
+                assert copy[-(block.end - block.start):][1:] == [ln.raw.rstrip("\r\n") for ln in before[block.start + 1:block.end]]
+                tail = [ln.raw for ln in d.lines[d.blocks()[block.index].end:]] if i > block.index else after_block
                 run = after_block[:next((n for n, r in enumerate(after_block) if r[0] != "#"), 99)]
                 nxt = d.blocks()[i + 1:]
                 if not (nxt and nxt[0].first < nxt[0].start and i > block.index):
@@ -364,7 +363,7 @@ class Fuzz:
         else:
             others = [o for n, o in enumerate(owned) if n != block.index]
             if op == "delete" and block.index < len(now):  # its heading is the next one's now
-                kept = [l.raw.rstrip("\r\n") for l in before[block.first:block.start] if l not in touched]
+                kept = [ln.raw.rstrip("\r\n") for ln in before[block.first:block.start] if ln not in touched]
                 if kept and now[block.index][:len(kept)] == kept:
                     del now[block.index][:len(kept)]
             assert others == [o for n, o in enumerate(now) if op == "delete" or n != block.index]
@@ -401,29 +400,28 @@ class Fuzz:
         if self.op == "copy":
             above = above[:1]  # nothing else up there may beat it
         # can't follow these without being ssh
-        murky = any(b.kind == "match" or any(l.key == "include" for l in b.options) for b in above + [block])
-        beaten = {l.key for b in above if m.applies(b, alias) for l in b.options}
+        murky = any(b.kind == "match" or any(ln.key == "include" for ln in b.options) for b in above + [block])
+        beaten = {ln.key for b in above if m.applies(b, alias) for ln in b.options}
         for key, values in want.items():
-            said = [l.split(" ", 1)[1] for l in got if l.startswith(key + " ")]
+            said = [ln.split(" ", 1)[1] for ln in got if ln.startswith(key + " ")]
             if key in m.RIVAL:
                 said = said or ["none"]  # -G leaves that out
             if key not in IN_G or not values:
                 continue
             if m.adds_up(key):
                 assert set(values) <= set(said), (key, values, said)
-            elif not murky and key not in beaten and m.RIVAL.get(key) not in beaten | {l.key for l in block.options}:
+            elif not murky and key not in beaten and m.RIVAL.get(key) not in beaten | {ln.key for ln in block.options}:
                 assert said == values[:1], (key, values, said)
-
 
     def markers(self, ask: Callable[[bytes, str], list[str]]) -> None:
         """What the form says about where a value comes from, against what ssh does."""
         d = self.check[0]
-        if any(b.kind == "match" or any(l.key == "include" for l in b.options) for b in d.blocks()):
+        if any(b.kind == "match" or any(ln.key == "include" for ln in b.options) for b in d.blocks()):
             return  # not taken into account
         for alias in ("a", "bb"):
             got = ask(self.out, alias)
             for key in IN_G - {"identityfile", "certificatefile"}:
-                said = [l.split(" ", 1)[1] for l in got if l.startswith(key + " ")] or ["none"]
+                said = [ln.split(" ", 1)[1] for ln in got if ln.startswith(key + " ")] or ["none"]
                 for b in d.blocks():
                     if not m.applies(b, alias):
                         continue

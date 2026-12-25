@@ -22,7 +22,7 @@ class ParseTests(EditCase):
         out = subprocess.run(["ssh", "-G", "-F", path, "t"], capture_output=True, text=True,
                              env={**os.environ, "HOME": self.home})
         self.assertEqual(out.returncode, 0, out.stderr)
-        return next(l.split(" ", 1)[1] for l in out.stdout.splitlines() if l.startswith("proxyjump "))
+        return next(ln.split(" ", 1)[1] for ln in out.stdout.splitlines() if ln.startswith("proxyjump "))
 
     def test_hosts_as_ssh_reads_them(self):
         for value, host, plain in (("[fe80::1]:22", "fe80::1", "[fe80::1]:22"),

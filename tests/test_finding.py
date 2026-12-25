@@ -247,8 +247,8 @@ class ListCase(EditCase):
         """First word of every row, section titles included."""
         t.redraw()
         lines = t.lines()
-        end = next(i for i, l in enumerate(lines) if l.startswith(" \u2500\u2500"))
-        return [l.replace(">", " ").split()[0] for l in lines[3:end] if l.strip()]
+        end = next(i for i, ln in enumerate(lines) if ln.startswith(" \u2500\u2500"))
+        return [ln.replace(">", " ").split()[0] for ln in lines[3:end] if ln.strip()]
 
     def state(self) -> dict[str, Any] | None:
         """What's in the history file, None if there's none."""

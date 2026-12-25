@@ -239,7 +239,7 @@ class FooterTests(KeyCase):
     def foot(self, keys: Iterable[str | int], rows: int = 1, **kwargs: Any) -> str:
         """The bottom rows of the screen after these keys."""
         lines = self.session(["j", *keys], **kwargs)[-1][0]
-        return "  ".join(l.strip() for l in lines[-rows:])
+        return "  ".join(ln.strip() for ln in lines[-rows:])
 
     def test_same_words_as_before(self):
         for keys, want in (
