@@ -353,7 +353,7 @@ class ScreenTests(EditCase):
         t.send("p", "Put this in the config for far?")
         t.send("y", "It's in the config now.")
         self.assertEqual(self.text(), f"Include {inc}\n" + CONFIG)
-        t.send(ESC, "unsaved changes")
+        t.send("\x1b", "unsaved changes")
 
     def test_run_a_command(self):
         t = self.open(FAKE_DO="echo it says hello", FAKE_RC="3")

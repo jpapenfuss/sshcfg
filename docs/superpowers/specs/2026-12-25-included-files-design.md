@@ -44,7 +44,7 @@ Hosts from `Include`d files are in the list, but `E` only says "edit it there". 
 - `U` takes back the last edit, in whichever files it was
 - `A` and `G` mean the main config. `C` puts the copy next to the original, in the same file
 - `M` moves a host past the end of its file into the next one. The preview says so, and what that changes for ssh
-- Marks work across files, for everything but sharing
+- Hosts from any editable file can be marked. `T` tests them all, but editing, deleting, moving and sharing want them in one file, and say so. One form over several files isn't worth what it would take
 
 ## What stays read-only
 
@@ -105,7 +105,7 @@ Each step keeps every test passing.
 2. Several documents: rows, inherited values and `Ledger` know which file they're about (done, and forms show what comes from which file)
 3. Saving several files: journal, order, recovery. Tested on its own, killed at every step, before anything uses it (done)
 4. `E` and its form, undo across files, title bar, save dialog, and what to ask about a cut-off save at startup (done, on the branch)
-5. Delete, copy, groups, sharing within a file, marks, headings in the list. Renaming or deleting a host has to follow the `ProxyJump`s in other files too
+5. Delete, copy, groups, sharing within a file, marks, headings in the list, jump hosts that follow a rename in any file (done, on the branch)
 6. Moving a host to another file
 7. Problems, backups, restore, leftovers and history for included files. `T` has to test unsaved edits in them, now it reads those files from disk. A file that changed on disk can only be overwritten so far, not combined
 8. Random sessions over several files, compared with real ssh as before
