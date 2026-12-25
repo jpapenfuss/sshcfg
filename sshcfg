@@ -19,6 +19,7 @@ import select
 import shlex
 import shutil
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -946,6 +947,252 @@ def tidy_forward(value: str) -> str:
     host = r"(?:\[[^\]\s]+\]|[^:\s\[\]/]+)"
     m = re.fullmatch(rf"((?:{host}:)?\d+):({host}:\d+)", value)
     return f"{m[1]} {m[2]}" if m else value
+
+
+class Forward(NamedTuple):
+    """A forward taken apart, from any of the three options. Ports are text, ssh takes names like http too."""
+    kind: str  # local, remote, socks: a proxy here, or back: a proxy on the server, a RemoteForward without target
+    port: str = ""  # where it listens
+    bind: str | None = None  # address it listens on. None leaves it to ssh, "" is every address, like *
+    path: str = ""  # socket file it listens on, instead of a port
+    host: str = ""  # where it leads
+    to: str = ""  # the port there
+    to_path: str = ""  # socket file there, instead of both
+
+    @property
+    def here(self) -> bool:
+        """Whether this machine is the side that listens."""
+        return self.kind in ("local", "socks")
+
+    @property
+    def proxy(self) -> bool:
+        """Whether the program using it says where to go, so there's no target."""
+        return self.kind in ("socks", "back")
+
+    @property
+    def any_port(self) -> bool:
+        """Port 0: the server picks one that's free."""
+        return not self.path and port_number(self.port) == 0
+
+
+# the option each kind goes in, and what to call it. {} is the host
+FORWARD_KINDS = {
+    "local": ("localforward", "Open something on {}'s side from here"),
+    "remote": ("remoteforward", "Let {} reach something on this machine"),
+    "socks": ("dynamicforward", "Use {} as a proxy, SOCKS"),
+    "back": ("remoteforward", "Let {} use this machine as a proxy, SOCKS"),
+}
+FORWARD_KEYS = {key for key, _ in FORWARD_KINDS.values()}
+COMMON_FORWARDS = [("Web site", "80"), ("PostgreSQL", "5432"), ("MySQL", "3306"), ("Redis", "6379"),
+                   ("VNC, screen sharing", "5900"), ("RDP, Windows desktop", "3389")]
+_LISTENS = re.compile(r"(?:(?:\[([^\]\s]*)\]|([^:\s\[\]/]*)):)?([A-Za-z0-9-]+)")
+_LEADS = re.compile(r"(?:\[([^\]\s]+)\]|([^:\s\[\]/]+)):([A-Za-z0-9-]+)")
+
+
+def port_number(port: str) -> int | None:
+    """The port ssh would use, None if it's no good. Names come from /etc/services, as in ssh."""
+    if re.fullmatch(r"[0-9]+", port):
+        return int(port) if len(port) < 9 and int(port) < 65536 else None
+    try:
+        return socket.getservbyname(port, "tcp") if port else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def read_forward(key: str, value: str) -> Forward | None:
+    """Take a value apart. None for what ssh rejects and for what the form has no place for, both stay text."""
+    if "\\" in value or not value.isprintable():
+        return None  # ssh takes another round of escapes out of these
+    args = split_args(value)
+    want = {"localforward": (2,), "remoteforward": (1, 2), "dynamicforward": (1,)}[key]
+    if len(args) not in want:
+        return None
+    kind = "local" if key == "localforward" else "socks" if key == "dynamicforward" else \
+        "remote" if len(args) == 2 else "back"
+    f = Forward(kind)
+    # to ssh anything with a slash is a socket file
+    if "/" in args[0]:
+        if f.proxy or ":" in args[0]:
+            return None
+        f = f._replace(path=args[0])
+    else:
+        m = _LISTENS.fullmatch(args[0])
+        number = port_number(m[3]) if m else None
+        if not m or number is None or (f.here and not number):
+            return None
+        f = f._replace(port=m[3], bind=m[1] if m[1] is not None else m[2])
+    if f.proxy:
+        return f
+    if "/" in args[1]:
+        return None if ":" in args[1] else f._replace(to_path=args[1])
+    m = _LEADS.fullmatch(args[1])
+    return f._replace(host=m[1] or m[2], to=m[3]) if m and port_number(m[3]) else None
+
+
+def _bracket(host: str) -> str:
+    """An IPv6 address needs brackets in front of a port."""
+    return f"[{host}]" if ":" in host else host
+
+
+def forward_text(f: Forward, was: Forward | None = None, raw: str = "") -> str:
+    """Spell it for the config. With was, read from raw, a side that didn't change stays as they wrote it."""
+    listen = f.path or ("" if f.bind is None else _bracket(f.bind) + ":") + f.port
+    sides = [quote_arg(listen)]
+    if not f.proxy:
+        sides.append(quote_arg(f.to_path or f"{_bracket(f.host)}:{f.to}"))
+    old = re.findall(r'"[^"]*"|[^\s"]+', raw) if was else []
+    if was and len(old) == 2 - was.proxy:
+        if was[1:4] == f[1:4]:
+            sides[0] = old[0]
+        if was[4:] == f[4:] and not (f.proxy or was.proxy):
+            sides[1] = old[1]
+    return " ".join(sides)
+
+
+def _is_loopback(host: str | None) -> bool:
+    """Whether an address only means the machine itself."""
+    return host in ("localhost", "::1") or bool(host and re.fullmatch(r"127\.[0-9.]+", host))
+
+
+def is_open(f: Forward, gateway: bool = False) -> bool:
+    """Whether other machines can use it. gateway is GatewayPorts, which opens the ones here that don't say."""
+    if f.path:
+        return False
+    return f.here and gateway if f.bind is None else not _is_loopback(f.bind)
+
+
+class Use(NamedTuple):
+    """A forward somewhere in the config, and where."""
+    forward: Forward
+    value: str  # as it's written
+    key: str
+    nth: int  # which one of its block's lines for that option
+    block: Block
+    counts: bool  # for a host we're editing
+    edited: bool  # it's even in the block we're editing
+
+
+class Scene(NamedTuple):
+    """What else matters to the forwards of the host in a form, see App.forward_scene()."""
+    name: str  # what to call the server
+    uses: list[Use]  # all there are, ours included
+    marked: bool  # it's about the marked hosts
+    shared: bool  # more than one host gets them
+    gateway: bool  # GatewayPorts is on
+    required: bool  # Require forwards is on
+    root: bool  # they log in as root
+    tunnel: bool  # it's a host for forwards only
+    unlink: bool  # StreamLocalBindUnlink is on
+
+
+EVERYONE = ("", "*", "0.0.0.0", "::")
+
+
+def forward_says(f: Forward, scene: Scene) -> str:
+    """What a complete forward does, in one plain sentence."""
+    name = scene.name
+    ours, theirs = ("here", name) if f.here else (f"on {name}", "this machine")
+    if f.path:
+        what = f"the socket {f.path} {ours}"
+    elif f.any_port:
+        what = f"a free port {ours}"
+    elif is_open(f, scene.gateway) and f.bind in (None, *EVERYONE):
+        what = f"port {f.port} {ours}, open to {'your' if f.here else 'its'} network,"
+    else:
+        what = f"{_bracket(f.bind or 'localhost')}:{f.port} {ours}"
+    if f.proxy:
+        what += f" is a SOCKS proxy, programs that use it go out through {theirs}"
+    elif f.to_path:
+        what += f" opens the socket {f.to_path} on {theirs}"
+    elif _is_loopback(f.host):
+        what += f" opens port {f.to} on {theirs} itself"
+    else:
+        what += f" opens {_bracket(f.host)}:{f.to} as {theirs} sees it"
+    return what + (". ssh says which port when you connect" if f.any_port else "")
+
+
+def same_spot(f: Forward, g: Forward) -> bool:
+    """Whether two forwards on the same machine want the same port or socket file."""
+    if f.path or g.path:
+        return f.path == g.path
+    if port_number(f.port) != port_number(g.port) or f.any_port:
+        return False
+
+    def spots(bind: str | None) -> set[str]:
+        """The addresses it takes. 4 and 6 are all of that family."""
+        return {"127.0.0.1", "::1"} if bind in (None, "localhost") else {"4", "6"} if bind in ("", "*") else \
+            {{"0.0.0.0": "4", "::": "6"}.get(bind or "", bind or "")}
+
+    def family(spot: str) -> str:
+        return "6" if ":" in spot or spot == "6" else "4"
+    return any(a == b or (family(a) == family(b) and family(a) in (a, b)) for a in spots(f.bind) for b in spots(g.bind))
+
+
+def forward_users(f: Forward, scene: Scene) -> str:
+    """Who can connect to it, for the form."""
+    if not is_open(f, scene.gateway):
+        return "Only this machine" if f.here else "Only the server itself"
+    if f.bind not in (None, *EVERYONE):
+        return f"Whoever can reach {f.bind}"
+    return ("Anyone on your network" if f.here else "Anyone on the server's network") + \
+        (", GatewayPorts is on" if f.bind is None else "")
+
+
+def free_port(f: Forward, scene: Scene) -> str:
+    """A port to listen on, going by where it leads: the same number, or one that's allowed and nobody has yet."""
+    port = port_number(f.to) or 1080
+    # macOS has its own screen sharing on 5900
+    port += 8000 if port < 1024 else int(port == 5900)
+    taken = {port_number(use.forward.port) for use in scene.uses if use.forward.here == f.here}
+    return str(next((p for p in range(port, 65536) if p not in taken), port))
+
+
+def forward_trouble(f: Forward, scene: Scene, skip: tuple[str, int] | None = None,
+                    required: bool | None = None) -> list[str]:
+    """What may go wrong with a forward, a sentence or two each. skip is the option and place it has now.
+
+    required says if Require forwards will be on, None goes by what's in the config.
+    """
+    out: list[str] = []
+    where, spot = "here" if f.here else "on the server", f.path or f"port {f.port}"
+    mine: list[str] = []
+    others: dict[str, None] = {}
+    for use in scene.uses:
+        if use.forward.here != f.here or (use.edited and (use.key, use.nth) == skip) or not same_spot(f, use.forward):
+            continue
+        if use.edited:
+            mine.append(use.value + (f" on {use.block.patterns[0]}" if scene.marked else ""))
+        elif use.counts:
+            mine.append(f"{use.value} from {_spot(use.block)}")
+        elif f.here and use.block.patterns:
+            others[use.block.patterns[0]] = None
+    if mine:
+        out.append(f"{spot[0].upper()}{spot[1:]} {where} is already taken by {few(mine, 2)}. "
+                   "Only one of them can work.")
+    if f.here and scene.shared:
+        out.append(f"Several hosts get this one, but only one connection at a time can have {spot} here.")
+    elif others:
+        out.append(f"{few(list(others))} use{'s' * (len(others) == 1)} {spot} here too. They can't have it at once, so "
+                   "whichever connects second goes without.")
+    number = None if f.path else port_number(f.port)
+    low = bool(number and number < 1024) and (f.here or not scene.root)
+    if low and f.here:
+        out.append(f"Ports below 1024 usually need root here. {(number or 0) + 8000} doesn't.")
+    elif low:
+        out.append("On the server only root can open ports below 1024. Log in as root or pick a higher one.")
+    if is_open(f, scene.gateway):
+        out.append("Anyone who can reach this machine over the network can use it, without a password." if f.here else
+                   "The server has to allow that, with GatewayPorts in its own sshd_config. Usually it doesn't, and then "
+                   "only the server itself can use it.")
+    if f.path.startswith("~") or f.to_path.startswith("~"):
+        out.append("ssh doesn't know ~ here and looks for a folder with that name. Use the full path.")
+    if f.path and f.here and not scene.unlink:
+        out.append("If the socket file is still there from last time, this fails. "
+                   "StreamLocalBindUnlink yes replaces it.")
+    if not (scene.required if required is None else required) and (
+            low or scene.tunnel or (f.here and (others or scene.shared))):
+        out.append("If it fails ssh connects anyway and only warns. Turn on Require forwards to have it stop instead.")
+    return out
 
 
 def _taken(doc: Document, alias: str) -> str | None:
@@ -7503,8 +7750,10 @@ class App:
         with self.layer(field.name, field.help):
             while True:
                 values = get_values(self.block(self.doc, index), field.key)
-                at, key = self.popup(field.label, [Item(v) for v in values] + [Item("Add...")],
-                                     "Enter edit  D remove  U undo  Esc done", at)
+                forwards = field.key in FORWARD_KEYS
+                items = self.forward_items(index, field, alias, values) if forwards else \
+                    [Item(v) for v in values] + [Item("Add...")]
+                at, key = self.popup(field.label, items, "Enter edit  D remove  U undo  Esc done", at, helps=forwards)
                 if key == ESC:
                     return
                 if key in UNDO or key == REDO:
@@ -7524,6 +7773,12 @@ class App:
                     else:
                         done = self.set(index, field.key, values[:at] + values[at + 1:], alias)
                     self.removed(done, values[at])
+                elif forwards and (key in ENTER or key == " ") and at == len(values):
+                    at += self.add_forward(index, field, alias)  # stay on Add...
+                elif forwards and (key in ENTER or key == " ") and read_forward(field.key, values[at]):
+                    forward = read_forward(field.key, values[at])
+                    assert forward
+                    self.edit_forward(index, field, alias, forward, values[at], at)
                 elif key in ENTER or key == " ":
                     text = values[at] if at < len(values) else ""
                     own_line = field.repeat == "lines" and at < len(values)
@@ -7541,6 +7796,343 @@ class App:
                         if done:
                             at += at == len(values)  # stay on Add...
                             break
+
+    # port forwards
+
+    def forward_scene(self, index: Index, alias: str | None) -> Scene:
+        """Look up once what the sentences and warnings about a form's forwards need."""
+        block, all_blocks = self.block(self.doc, index), self.doc.blocks()
+        if isinstance(block, MarkedBlock):
+            hosts = [block.others(a, b) for a, b in block.each]
+            edited = {b.index for _, b in block.each}
+        else:
+            hosts, edited = [relevant(all_blocks, block, alias)], {block.index}
+
+        def counts(key: str) -> set[str]:
+            """What ssh takes for an option, over all the hosts. "" where nothing sets it."""
+            return {next((_decode(l, "single").lower() for b in blocks for l in b.options if l.key == key), "")
+                    for blocks in hosts}
+
+        near, uses = {b.index for blocks in hosts for b in blocks} | edited, []
+        for doc in [self.doc] + [s.doc for s in self.sources]:
+            for b in doc.blocks() if doc is not self.doc else all_blocks:
+                seen: Counter[str] = Counter()
+                for line in b.options if b.kind != "match" else []:
+                    if line.key in FORWARD_KEYS:
+                        f = read_forward(line.key, line.value)
+                        if f:
+                            ours = doc is self.doc and b.index in near
+                            uses.append(Use(f, line.value, line.key, seen[line.key], b, ours,
+                                            ours and b.index in edited))
+                        seen[line.key] += 1
+        wide = block.kind == "preamble" or (block.kind == "host" and not any(map(is_concrete, block.patterns)))
+        name = alias if alias and not isinstance(index, tuple) else "the server"
+        return Scene(name if cells(clean(name)) <= 30 else fit(name, 27) + "...", uses,
+                     isinstance(block, MarkedBlock), wide or len(edited) > 1, "yes" in counts("gatewayports"),
+                     counts("exitonforwardfailure") == {"yes"}, counts("user") == {"root"},
+                     "none" in counts("sessiontype"), counts("streamlocalbindunlink") == {"yes"})
+
+    def forward_help(self, says: str, trouble: list[str], more: str = "") -> list[Text]:
+        """For the bottom of the screen: what it does, then what may go wrong, then the rest."""
+        wide = max(20, self.scr.getmaxyx()[1] - 3)
+        parts = [(says, curses.A_BOLD)] + [(t, self.warn) for t in trouble] + [(more, 0)]
+        return [[(line, attr)] for text, attr in parts if text for line in wrap(text, wide)]
+
+    def forward_items(self, index: Index, field: Field, alias: str | None, values: list[str]) -> list[Item]:
+        """The rows of a forward list: the value as it is, and what it means."""
+        scene = self.forward_scene(index, alias)
+        wide = min(max((cells(clean(v)) for v in values), default=0), max(16, self.scr.getmaxyx()[1] // 3))
+        items = []
+        for n, value in enumerate(values):
+            f = read_forward(field.key, value)
+            says = forward_says(f, scene) if f else "only as text"
+            help = self.forward_help(says, forward_trouble(f, scene, (field.key, n))) if f else \
+                f"sshcfg can't take this one apart, so Enter edits it as text. {field.help}"
+            short = re.sub(r"^localhost:", "port ", says)  # or the end, which matters more, gets cut at 80 columns
+            items.append(Item(f"{pad(value, wide)}  {short}", "", f"{field.name} {value}", help))
+        return items + [Item("Add...", "", field.name, field.help)]
+
+    def add_forward(self, index: Index, field: Field, alias: str | None) -> bool:
+        """Start from a common one, an empty form, or a value typed right here. True if it added one to this list."""
+        scene = self.forward_scene(index, alias)
+        kind = next(k for k, (key, _) in FORWARD_KINDS.items() if key == field.key)
+        starts = [("Fill in a form...", Forward(kind))]
+        if kind == "socks":
+            f = Forward(kind)
+            starts.append(("SOCKS proxy", f._replace(port=free_port(f, scene))))
+        for label, port in COMMON_FORWARDS if kind != "socks" else []:
+            f = Forward(kind, host="localhost", to=port)
+            starts.append((f"{pad(label, 22)}port {port}", f._replace(port=free_port(f, scene))))
+        find, at = "", 0
+        with self.layer():
+            while True:
+                words = find.lower().split()
+                picks: list[tuple[Item, Forward | None]] = []  # None is what they typed
+                for label, f in starts:
+                    if all(w in label.lower() for w in words):
+                        picks.append((Item(label, "", field.name, self.forward_help(
+                            forward_says(f, scene), [], "Enter opens it in a form, where you can change all of it.")
+                            if f.port else "Say what you want to reach, and sshcfg writes the line for you."), f))
+                value = tidy_forward(find.strip())
+                if value:
+                    known = read_forward(field.key, value)
+                    help = self.forward_help(forward_says(known, scene), forward_trouble(known, scene)) if known else \
+                        field.help
+                    # a real forward is what they mean, anything else is more likely a search
+                    picks.insert(0 if known else len(picks), (Item(f'Use "{value}"', "", field.name, help), None))
+                at, key = self.popup(f"{field.label}: {find}" if find else f"Add to {field.label}", [item for item, _ in picks],
+                                     "Type to find or enter a value  Enter accept  Esc cancel", at, True,
+                                     (max(44, cells(clean(value)) + 10), len(starts)), helps=True)
+                if key == ESC:
+                    return False
+                if key in ENTER:
+                    start = picks[at][1]
+                    if start:
+                        return self.edit_forward(index, field, alias, start)
+                    if self.put_forward(index, field, alias, field.key, value):
+                        return True
+                elif self.typed(find, key) != find:
+                    find, at = self.typed(find, key), 0
+
+    def put_forward(self, index: Index, field: Field, alias: str | None, key: str, value: str,
+                    nth: int | None = None, require: list[str] | None = None) -> bool:
+        """Write a forward, as one undo step. False if it didn't happen.
+
+        field is the list it was opened from and nth its place there, None for a new one. key is the option it goes
+        in now. require is what to set Require forwards to, None leaves that alone.
+        """
+        block = self.block(self.doc, index)
+        old, there = get_values(block, field.key), get_values(block, key)
+        moves = nth is not None and key != field.key
+        label = FIELD[key].label
+        if isinstance(index, tuple):
+            if nth is None:
+                return self.set(index, key, there + [value], alias)
+            if not moves:
+                return self.set(index, key, [value], alias, nth)
+            assert isinstance(block, MarkedBlock)
+            if any(get_values(b, key) != there for _, b in block.each):
+                self.message(f"They don't all have the same {label}, so add it there and remove this one.")
+                return False
+            done = self.set_all(index, {field.key: old[:nth] + old[nth + 1:], key: there + [value]}, alias)
+            if done and self.note_good:
+                self.message(f"Moved it to {label} on {count_hosts(len(index))}. U undoes it.", good=True)
+            return done
+
+        def fresh() -> Block:
+            """Every edit makes the last one stale."""
+            return defaults_block(self.doc) if index is None else self.doc.blocks()[index]
+
+        def change() -> None:
+            """The new line goes in before the old one goes, so there's always one to copy the indent from."""
+            error = check_value(key, value)
+            if error:
+                raise ValueError(f"{label} {error}")
+            line = [l for l in fresh().options if l.key == field.key][nth] if moves and nth is not None else None
+            replace_value(self.doc, fresh(), key, len(there) if nth is None or moves else nth, value)
+            if line:
+                drop_line(self.doc, line)
+            if require is not None:
+                set_values(self.doc, fresh(), "exitonforwardfailure", require)
+        done = self.apply(change, alias, f"{label} on {self.where(index, alias)}")
+        if done and not self.note and (moves or nth is None):
+            f = read_forward(key, value)
+            trouble = forward_trouble(f, self.forward_scene(index, alias), (key, len(there))) if f else []
+            if key != field.key:
+                trouble.insert(0, f"It's under {label} now.")
+            self.message(" ".join(trouble), good=len(trouble) == 1 and key != field.key)
+        return done
+
+    def edit_forward(self, index: Index, field: Field, alias: str | None, start: Forward,
+                     raw: str = "", nth: int | None = None) -> bool:
+        """The form for one forward. raw and nth are the value it's from and its place, new ones have neither.
+
+        Nothing is written before they accept it. True if that added one to the list it was opened from.
+        """
+        f, new, scene = start, nth is None, self.forward_scene(index, alias)
+        spelled, spelling = start, raw  # sides that stay the same keep this spelling
+        only = FIELD["exitonforwardfailure"]
+        required = scene.required
+        at = -1 if new else 1  # below 0 it goes to what's missing
+        with self.layer():
+            while True:
+                key_to, direction = FORWARD_KINDS[f.kind]
+                needs = {"port": f.port or f.path}
+                if not f.proxy:
+                    needs.update(host=f.host or f.to_path, to=f.to or f.to_path)
+                missing = [part for part, value in needs.items() if not value]
+                text = "" if missing else spelling if spelling and f == spelled else \
+                    forward_text(f, spelled, spelling)
+                same = f == start if new else text == raw and key_to == field.key
+
+                near, far = ("here", "there") if f.here else ("there", "here")
+                rows = [("kind", "Direction", direction.format(scene.name),
+                         "Which side gets the port, and which side it leads to. SOCKS is for browsers and other programs "
+                         "that let you set a proxy: they say where to go themselves."),
+                        ("port", f"{'Socket' if f.path else 'Port'} {near}",
+                         f.path or ("0, the server picks a free one" if f.any_port else f.port),
+                         f"The port {'on this machine' if f.here else 'on the server'} that programs connect to."
+                         + (" Pick one above 1023." if f.here else " 0 lets the server pick a free one.")
+                         + ("" if f.proxy else " Or the full path of a socket file."))]
+                if not f.proxy:
+                    side = "the server" if f.here else "this machine"
+                    rows.append(("host", f"{'Socket' if f.to_path else 'Address'} {far}", f.to_path or f.host,
+                                 f"Where it leads, by the name {side} knows it. localhost is {side} itself. "
+                                 "Or the full path of a socket file."))
+                    if not f.to_path:
+                        rows.append(("to", f"Port {far}", f.to,
+                                     "The port of what you want to reach, like 80 for a web site or 5432 for "
+                                     "PostgreSQL."))
+                if not f.path:
+                    rows.append(("who", "Who may use it", forward_users(f, scene),
+                                 "Leave it at one machine unless others really need it, there's no password on it."))
+                if not scene.marked:
+                    rows.append(("require", only.label, "[*] yes" if required else "[ ] no",
+                                 f"For all forwards of this host. {only.help}"))
+                rows += [("text", "As text", text,
+                          f"What goes behind {FIELD[key_to].name} in the config, if you'd rather type it."),
+                         ("done", "Add this forward" if new else "Use this forward", "",
+                          "Enter puts it in. Like any edit it's not in the real file until you save.")]
+                names = [row[0] for row in rows]
+                if at < 0:
+                    at = names.index((missing + ["done"])[0])
+                labels = [row[1].lower() for row in rows if row[0] in missing]
+                says = f"Still needs {', '.join(labels)}" if missing else forward_says(f, scene)
+                skip = None if nth is None else (field.key, nth)
+                trouble = [] if missing else forward_trouble(f, scene, skip, required)
+                items = [Item([(pad(label, LABEL - 1) + " ", 0),
+                               ("needed", self.warn) if part in missing else (value, curses.A_BOLD)],
+                              "", label, self.forward_help(says, trouble, help)) for part, label, value, help in rows]
+                high, wide = self.scr.getmaxyx()
+                title = f"{tilde(self.store.target)} > {scene.name} > {'New forward' if new else 'Forward'}"
+                sub = trouble[0] if trouble and high < 16 else ""  # no room for it below
+                help_rows = max(len(i.help) for i in items)
+
+                def paint(item: Item | None) -> tuple[int, int, int, int]:
+                    """The screen around the form. What the forward does is at the bottom."""
+                    assert item  # there are always rows
+                    y, height = self.frame(title, "Enter change  Esc back", sub, item.caption, item.help, help_rows)
+                    return y, 1, height, wide - 2
+
+                at, key = self.menu(items, paint, at, helps=True)
+                if key == ESC:
+                    if same and required == scene.required:
+                        return False
+                    actions = {} if missing else {"y": "use it"}
+                    actions.update(n="forget it", c="keep editing")
+                    answer = self.confirm("Use this forward?", [says], actions)
+                    if answer != "y":
+                        if answer == "n":
+                            return False
+                        continue
+                    at = len(rows) - 1
+                elif key not in ENTER and key != " ":
+                    continue
+                part, label, _, help = rows[at]
+                if part == "done":
+                    if missing:
+                        self.message(f"{says}.")
+                        at = -1
+                        continue
+                    if not new and same and required == scene.required:
+                        return False
+                    require = None
+                    if required != scene.required:
+                        # what it would get anyway needs no line
+                        above = inherited(self.doc, self.block(self.doc, index), only.key, alias)[0] == ["yes"]
+                        require = [] if required == above else ["yes" if required else "no"]
+                    if self.put_forward(index, field, alias, key_to, text, nth, require):
+                        return new and key_to == field.key
+                elif part == "require":
+                    line = find_shadow(self.doc, self.block(self.doc, index), only.key, alias)
+                    if line:
+                        self.message(self.shadow_text(line, only.key))
+                    else:
+                        required = not required
+                elif part == "text":
+                    said = tidy_forward(self.prompt(label, text, FIELD[key_to].name, help) or "")
+                    parts = read_forward(key_to, said) if said else None
+                    if parts:
+                        f, spelled, spelling = parts, parts, said
+                        at = -1
+                    elif said and self.put_forward(index, field, alias, key_to, said, nth):
+                        return new and key_to == field.key  # no form for that one, ssh had its say
+                else:
+                    now = self.ask_forward(part, label, help, f, scene)
+                    if now.to and not (now.port or now.path):
+                        now = now._replace(port=free_port(now, scene))
+                    if missing and now != f:
+                        at = -1
+                    f = now
+
+    def ask_forward(self, part: str, label: str, help: str, f: Forward, scene: Scene) -> Forward:
+        """Ask for one row of the form, until it's a good answer. Returns f as it is if they back out."""
+        if part == "kind":
+            kinds = list(FORWARD_KINDS)
+            picked = self.choose(label, [FORWARD_KINDS[k][1].format(scene.name) for k in kinds], kinds.index(f.kind),
+                                 label, help)
+            f = f if picked is None else f._replace(kind=kinds[picked])
+            if f.proxy:
+                f = f._replace(path="", host="", to="", to_path="")
+            return f._replace(port="") if f.here and f.any_port else f
+        text = {"port": f.path or f.port, "host": f.to_path or f.host or "localhost", "to": f.to, "who": ""}[part]
+        if part == "who":
+            single = f.bind if f.bind not in (None, *EVERYONE) and not _is_loopback(f.bind) else ""
+            opened = is_open(f, scene.gateway)
+            picked = self.choose(label, (["Only this machine", "Anyone on your network"] if f.here else
+                                         ["Only the server itself", "Anyone on the server's network"])
+                                 + [f"Whoever can reach {single or 'one of its addresses'}..."],
+                                 2 if single else int(opened), label, help)
+            if picked is None or (picked == int(opened) and not single):
+                return f  # don't respell what's the same
+            if picked < 2:
+                # spelled out, GatewayPorts can't open it
+                return f._replace(bind="*" if picked else "localhost" if f.here and scene.gateway else None)
+            text = single or ""
+        near = f.here == (part in ("port", "who"))  # is it something on this machine
+        while True:
+            said = self.prompt(label, text, label, help)
+            if not said:
+                return f
+            text = said
+            if part in ("port", "host") and said[0] in "/~%$" and not (part == "port" and f.proxy):
+                path = os.path.expanduser(said) if near else said
+                if path[0] == "~":
+                    self.message("ssh doesn't know ~ here. Use the full path, starting with /.")
+                elif "/" not in path or re.search(r'[:\\"]', path):
+                    self.message("That path won't work, it needs a / and can't have a colon, quote or backslash.")
+                elif part == "port":
+                    return f._replace(path=path, port="", bind=None)
+                else:
+                    return f._replace(to_path=path, host="", to="")
+                continue
+            port = said
+            address: str | None = None
+            if part == "port":
+                pair = _LISTENS.fullmatch(said)
+                if pair:
+                    port, address = pair[3], pair[1] if pair[1] is not None else pair[2]
+            elif part != "to":
+                port, address = "", said[1:-1] if said[0] == "[" and said[-1] == "]" else said
+                pair = None if re.fullmatch(_IPV6, address) else _LEADS.fullmatch(said)
+                if pair and part == "host":
+                    port, address = pair[3], pair[1] or pair[2]
+                if re.search(r"[\s/\[\]\\\"']", address) or (":" in address and not re.fullmatch(_IPV6, address)):
+                    self.message("That's not an address. Only a name or IP, like db.internal, 10.0.0.9 or ::1.")
+                    continue
+            number = port_number(port)
+            if port and number is None:
+                self.message(f"{port} isn't a port. Use a number from 1 to 65535.")
+            elif number == 0 and (part != "port" or f.here):
+                self.message("0 only works for a port on the server, which then picks a free one.")
+            elif part == "port":
+                return f._replace(port=port, path="", bind=f.bind if address is None else address)
+            elif part == "to":
+                return f._replace(to=port)
+            elif part == "host":
+                return f._replace(host=address or "", to=port or f.to, to_path="")
+            else:
+                return f._replace(bind=address)
 
     # options we have no widget for
 
