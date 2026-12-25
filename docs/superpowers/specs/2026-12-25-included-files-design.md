@@ -104,10 +104,10 @@ Each step keeps every test passing.
 1. Stand-ins: check edited files through the main config. Nothing changes on screen
 2. Several documents: rows, inherited values and `Ledger` know which file they're about (done, and forms show what comes from which file)
 3. Saving several files: journal, order, recovery. Tested on its own, killed at every step, before anything uses it (done)
-4. `E` and its form, undo across files, title bar, headings, save dialog, and what to ask about a cut-off save at startup
-5. Delete, copy, groups, sharing within a file, marks, notes
+4. `E` and its form, undo across files, title bar, save dialog, and what to ask about a cut-off save at startup (done, on the branch)
+5. Delete, copy, groups, sharing within a file, marks, headings in the list. Renaming or deleting a host has to follow the `ProxyJump`s in other files too
 6. Moving a host to another file
-7. Problems, backups, restore and leftovers for included files
+7. Problems, backups, restore, leftovers and history for included files. `T` has to test unsaved edits in them, now it reads those files from disk. A file that changed on disk can only be overwritten so far, not combined
 8. Random sessions over several files, compared with real ssh as before
 
 Steps 1 to 3 can go into `main` early. 4 to 7 go in together, half an editor is worse than none.

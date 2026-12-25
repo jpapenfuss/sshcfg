@@ -283,7 +283,7 @@ class EditingTests(EditCase):
         inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
         t = self.start(f"Include {inc}\nHost *\n  User other\n  Compression yes\n")
         self.pick(t, "db1", "e")
-        t.wait_for("Read-only, from ~/work")
+        t.wait_for("~/work > db1")
         self.assertNotIn("ignored", t.redraw())
         t.wait_for("[-] yes, from Defaults in ~/.ssh/config")
         t.wait_for("User admin")

@@ -339,7 +339,7 @@ class JumpTests(ListCase):
         self.pick(t, "Compress traffic", "l")
         t.wait_for("This is line 4.")
         t.send(" ", "[ ] no")  # this one is ours to edit
-        t.send(ESC, "Read-only")
+        t.send(ESC, "~/work > w1")
         t.wait_for("Compress traffic [-] no, from Defaults in ~/.ssh/config")
 
     def test_from_the_config_to_an_included_file(self):
@@ -349,7 +349,7 @@ class JumpTests(ListCase):
         t.wait_for("Port 5, from Defaults in ~/work")
         self.pick(t, "User", "l")
         t.wait_for("This is line 3.")
-        t.wait_for("Read-only, from ~/work")
+        t.wait_for("~/work > Defaults")
         t.send(ESC, "User me ignored")
         t.send(ESC, "Enter connect")
         t.wait_for("User me ignored, see line 3 of ~/work")  # the preview
@@ -361,6 +361,7 @@ class JumpTests(ListCase):
         app = m.App.__new__(m.App)
         inc = doc("Port 1\n\nHost b\n  User x\n")
         app.doc = doc("Match user git\n  Port 22\n")
+        app.stores, app.open_file = {}, lambda d: False
         app.sources, app.floor, app.ceiling = [m.Source("/work", inc, True)], 3, ([], 0)
         seen = []
         app.edit_block = lambda *a, **k: seen.append((*a, k["source"], k["goto"]))

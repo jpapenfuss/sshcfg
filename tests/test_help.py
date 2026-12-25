@@ -197,7 +197,7 @@ class TableTests(KeyCase):
         self.same(self.working(self.FORM, self.MIDDLE + "e/key\r"), listed("any", "form", "edit"))
 
     def test_read_only_form(self):
-        text = f"Include {write(os.path.join(self.dir, 'inc'), MANY)}\n"
+        text = f"Include {write(os.path.join(self.dir, 'inc'), MANY, 0o400)}\n"
         states = self.FORM, self.MIDDLE + "e/key\r"
         works, table = self.working(*states, text=text), listed("any", "form")
         for key in works - table:
@@ -260,7 +260,7 @@ class FooterTests(KeyCase):
                          self.LIST.replace("Q quit", "U undo  S save  Q quit"))
 
     def test_read_only(self):
-        text = f"Include {write(os.path.join(self.dir, 'inc'), MANY)}\n"
+        text = f"Include {write(os.path.join(self.dir, 'inc'), MANY, 0o400)}\n"
         self.assertEqual(self.foot("e", text=text), "/ find  Tab section  Esc back")
 
     def test_help_is_always_in_the_corner(self):

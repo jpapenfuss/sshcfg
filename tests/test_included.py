@@ -1,0 +1,223 @@
+"""Editing hosts in included files, from the host list to the save."""
+from __future__ import annotations
+
+import os
+import signal
+import unittest
+
+from helpers import Tui, doc, load, write
+from test_edit import EditCase
+from test_saving import no_root, read
+
+m = load()
+ESC = "\x1b"
+WORK = "# by hand\nHost db1\n  User admin\n\nHost db2\n  Port 1\n"
+
+
+class IncludedCase(EditCase):
+    def both(self, work: str = WORK, rest: str = "Host a\n  Port 5\n", mode: int = 0o600) -> Tui:
+        """sshcfg with a config that includes ~/work."""
+        self.work = write(os.path.join(self.home, "work"), work, mode)
+        self.full = f"Include {self.work}\n\n{rest}"
+        return self.start(self.full)
+
+    def change(self, t: Tui, host: str, row: str, value: str) -> None:
+        """Set an option of a host, and go back to the list."""
+        self.pick(t, host, "e")
+        t.wait_for(f"> {host}")
+        self.pick(t, row, "\r")
+        t.wait_for("Enter accept")
+        self.type(t, value)
+        t.wait_for(f"{row} {value}")
+        t.send(ESC, "Enter connect")
+
+    def ours(self) -> list[str]:
+        """What sshcfg left next to the included file, backups aside."""
+        return [n for n in os.listdir(self.home) if n.startswith(".work.sshcfg")]
+
+
+class SaveTests(IncludedCase):
+    def test_edit_and_save_only_that_file(self):
+        t = self.both()
+        self.change(t, "db2", "Port", "22")
+        t.wait_for("unsaved changes")
+        self.assertEqual(read(self.work), WORK)
+        t.send("s", "Save these changes?")
+        t.wait_for("~/work")
+        t.send("y", "Saved. Backup: ~/.work.bak-")
+        self.assertEqual(read(self.work), WORK.replace("Port 1", "Port 22"))
+        self.assertEqual(self.text(), self.full)
+        self.assertNotIn("unsaved", t.redraw())
+        t.send("q")
+        self.assertEqual(t.wait_exit(), 0)
+        self.assertEqual(self.ours(), [])
+
+    def test_both_files_at_once(self):
+        t = self.both()
+        self.change(t, "db2", "Port", "22")
+        self.change(t, "a", "Port", "6")
+        t.send("s", "Save these changes to 2 files?")
+        t.wait_for("+ Port 22")
+        t.send("y", "Saved 2 files, with a backup next to each.")
+        self.assertEqual((read(self.work), self.text()),
+                         (WORK.replace("Port 1", "Port 22"), self.full.replace("Port 5", "Port 6")))
+        self.assertFalse([n for n in os.listdir(os.path.dirname(self.config)) if "journal" in n])
+
+    def test_undo_goes_to_the_right_file(self):
+        t = self.both()
+        self.change(t, "db2", "Port", "22")
+        self.change(t, "a", "Port", "6")
+        t.send("h", "Not saved yet")
+        t.wait_for("Port on db2")
+        t.send(ESC, "Enter connect")
+        t.send("u", "Undid: Port on a, now 5")
+        t.wait_for("unsaved changes")
+        t.send("u", "Undid: Port on db2, now 1")
+        self.assertNotIn("unsaved", t.redraw())
+        t.send("\x12", "Redid: Port on db2, now 22")
+        t.send("sy", "Saved. Backup")
+        self.assertEqual((read(self.work), self.text()), (WORK.replace("Port 1", "Port 22"), self.full))
+        t.send("u", "Undid: Port on db2, now 1")  # past the save
+        t.send("sy", "Saved. Backup")
+        self.assertEqual(read(self.work), WORK)
+
+    def test_rename_and_note(self):
+        t = self.both()
+        self.pick(t, "db1", "e")
+        self.pick(t, "Alias", "\r")
+        t.wait_for("Enter accept")
+        self.type(t, "main-db")
+        t.wait_for("~/work > main-db")
+        t.send(ESC, "Enter connect")
+        t.wait_for("> main-db")  # still selected
+        t.send("sy", "Saved. Backup")
+        self.assertEqual(read(self.work), WORK.replace("db1", "main-db"))
+
+    def test_name_thats_taken_in_the_config(self):
+        t = self.both()
+        self.pick(t, "db1", "e")
+        self.pick(t, "Alias", "\r")
+        t.wait_for("Enter accept")
+        self.type(t, "a")
+        t.wait_for("a is already in ~/.ssh/config")
+
+    def test_v_sees_the_edit(self):
+        t = self.both()
+        self.change(t, "db2", "Port", "4242")
+        t.send("v", "db2, what ssh will do")
+        t.wait_for("With your unsaved changes")
+        t.wait_for("4242")
+        t.wait_for("from ~/work, line 6")
+
+    def test_ssh_rejects_it(self):
+        t = self.both()
+        self.pick(t, "db2", "e")
+        self.pick(t, "Address", "\r")
+        t.wait_for("Enter accept")
+        self.type(t, "%z.example.com")
+        t.wait_for("ssh doesn't accept this")
+        t.send("a", "1 error, can't save")
+        t.send(ESC, "Enter connect")
+        t.send("s", "Can't save, ssh rejects")
+        t.send("u", "Undid: Address on db2")
+        self.assertNotIn("error", t.redraw())
+
+    def test_defaults_there(self):
+        t = self.both(WORK + "\nHost *\n  Compression yes\n")
+        self.pick(t, "a", "e")
+        self.pick(t, "Compress traffic", "l")
+        t.wait_for("~/work > Defaults")
+        t.send(" ", "[ ] no")
+        t.send(ESC, "[-] no, from Defaults in ~/work")
+        t.send(ESC, "Enter connect")
+        t.send("sy", "Saved. Backup")
+        self.assertIn("Compression no", read(self.work))
+
+
+class GuardTests(IncludedCase):
+    @no_root
+    def test_unwritable(self):
+        t = self.both(mode=0o400)
+        self.pick(t, "db1", "e")
+        t.wait_for("Read-only, from ~/work: you can't write there.")
+
+    def test_generated_file_asks_once(self):
+        t = self.both("# Generated by box, do not edit\nHost db1\n  Port 1\n")
+        self.pick(t, "db1", "e")
+        t.wait_for("another program writes this file")
+        t.send("n", "Enter connect")
+        t.send("e", "another program writes this file")
+        t.send("y", "~/work > db1")
+        t.send(ESC, "Enter connect")
+        t.send("e", "~/work > db1")
+
+    def test_include_that_would_read_our_files(self):
+        folder = os.path.join(self.home, "d")
+        write(folder + "/.one", "Host db1\n")
+        t = self.start(f"Include {folder}/.*\nHost a\n")
+        self.pick(t, "db1", "e")
+        t.wait_for("ssh would read sshcfg's own files there")
+
+    def test_looking_leaves_nothing(self):
+        t = self.both()
+        self.pick(t, "db1", "e")
+        t.wait_for("~/work > db1")
+        t.send(ESC, "Enter connect")
+        self.assertEqual(self.ours(), [])
+
+    def test_changed_on_disk(self):
+        t = self.both()
+        self.change(t, "db2", "Port", "22")
+        write(self.work, WORK + "# theirs\n")
+        t.send("s", "~/work changed on disk")
+        t.send("c", "Enter connect")
+        self.assertEqual(read(self.work), WORK + "# theirs\n")
+        t.send("s", "~/work changed on disk")
+        t.send("o", "-# theirs")
+        t.send("y", "Saved. Backup")
+        self.assertEqual(read(self.work), WORK.replace("Port 1", "Port 22"))
+
+    def test_quit_asks(self):
+        t = self.both()
+        self.change(t, "db2", "Port", "22")
+        t.send("q", "Quit without saving them?")
+        t.send("d")
+        self.assertEqual(t.wait_exit(), 0)
+        self.assertEqual((read(self.work), self.ours()), (WORK, []))
+
+
+class CutOffTests(IncludedCase):
+    def cut(self) -> None:
+        """A save of both files that died after the first."""
+        self.work = write(os.path.join(self.home, "work"), WORK)
+        self.full = f"Include {self.work}\nHost a\n"
+        write(self.config, self.full)
+        pid = os.fork()
+        if not pid:
+            real = m.Store._move
+
+            def move(temp: str, path: str) -> None:
+                if path == os.path.realpath(self.config):
+                    os.kill(os.getpid(), signal.SIGKILL)
+                real(temp, path)
+            m.Store._move = staticmethod(move)
+            main, work = m.Store(self.config), m.Store(self.work)
+            m.Store._move = staticmethod(move)
+            m.save_together(main, [(work, doc("Host new\n")), (main, doc(self.full + "Host b\n"))])
+            os._exit(1)
+        os.waitpid(pid, 0)
+
+    def test_at_startup(self):
+        for answer, work, more in (("f", "Host new\n", "Host b\n"), ("t", WORK, "")):
+            self.cut()
+            self.assertEqual(read(self.work), "Host new\n")
+            t = self.start(None, "Finish the save, or take it back?")
+            t.wait_for("~/work: saved")
+            t.wait_for("~/.ssh/config: not saved yet")
+            t.send(answer + "\r", "Q quit")
+            self.assertEqual((read(self.work), self.text()), (work, self.full + more))
+            t.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -305,7 +305,7 @@ class ViewTests(EditCase):
         t.wait_for(self.SEEN)
         self.assertEqual(self.row(t, "Address"), "Address 10.0.0.9 from ~/work, line 2")
         t.send("\x1b", "Q quit")
-        t.send("e", "Read-only")
+        t.send("e", "~/work > db1")
         t.send("v", self.SEEN)
 
     def test_wildcard_asks_for_a_name(self):

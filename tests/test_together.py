@@ -213,7 +213,7 @@ class ScreenTests(EditCase):
         self.assertNotIn(" u ", next(ln for ln in t.lines() if "User" in ln))  # looked again
 
     def test_v_leads_into_an_included_file(self):
-        inc = write(os.path.join(self.home, "work"), "Host db\n  User admin\n")
+        inc = write(os.path.join(self.home, "work"), "Host db\n  User admin\n", 0o400)
         t = self.start(f"Include {inc}\n")
         t.send("v", "what ssh will do")
         self.pick(t, "User", "l")

@@ -423,7 +423,7 @@ class BlockTests(EditCase):
         t.wait_for("read-only")
 
     def test_included_host_is_read_only(self):
-        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
+        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n", 0o400)
         t = self.start(f"Include {inc}\nHost a\n")
         self.pick(t, "db1", "d")
         t.wait_for("db1 is in ~/work")

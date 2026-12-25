@@ -232,7 +232,7 @@ class NoteUiTests(EditCase):
         t.wait_for("> Address")
 
     def test_included_is_read_only(self):
-        inc = write(os.path.join(self.home, "work"), "# ask Kim\nHost db\n  Port 1\n")
+        inc = write(os.path.join(self.home, "work"), "# ask Kim\nHost db\n  Port 1\n", 0o400)
         t = self.start(f"Include {inc}\n")
         t.wait_for("# ask Kim")
         t.send("ej", "> Note ask Kim")
