@@ -10210,7 +10210,7 @@ class App:
                 new = [n for n in here if n.label not in {w.label for w in was}]
                 gone = {w.label for w in was} - {n.label for n in here}
                 if same or (len(new) == 1 and gone == {r.label}):
-                    self.marks.remove(self.mark_of(r))
+                    self.marks.discard(self.mark_of(r))  # gone already if the alias is there twice
                     self.marks.add(self.mark_of((same or new)[0]))
 
     def toggle_mark(self, row: Row) -> bool:

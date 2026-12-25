@@ -4,6 +4,7 @@ import stat
 import unittest
 
 from helpers import doc, load, write
+from test_focus import ListCase
 from test_install import HOSTS, InstallCase
 
 m = load()
@@ -70,6 +71,17 @@ class HeadingTests(unittest.TestCase):
     def test_comment_above_a_label_still_is(self):
         d = doc("# billing\n#### web1 ####\nHost web1\n")
         self.assertEqual(m.get_note(d, d.blocks()[1]), ["billing"])
+
+
+class MarkTests(ListCase):
+    def test_alias_twice_on_its_line(self):
+        t = self.start("Host a b b\n  Port 1\n\nHost c\n")
+        t.send("j ", "1 marked")
+        t.send("k", "> a")
+        t.send("D", "a")
+        t.send("y", "U undo")
+        t.send("u", "> a")
+        self.assertNotIn("didn't work", t.redraw())
 
 
 class OwnKeyTests(InstallCase):
