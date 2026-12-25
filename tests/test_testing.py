@@ -181,7 +181,9 @@ class RealTests(unittest.TestCase):
     def test_jump_hosts_are_kept_quiet_too(self):
         write(f"{self.dir}/theirs", self.host("jump", more="  StrictHostKeyChecking accept-new\n"))
         got = self.run_tests(
-            self.host("jump", more="  StrictHostKeyChecking accept-new\n") + "Host a\n  ProxyJump jump\n"
+            self.host("jump", more="  StrictHostKeyChecking accept-new\n") +
+            # without a key ssh would look at the real ones
+            f"Host a b\n  IdentityFile {self.dir}/good\nHost a\n  ProxyJump jump\n"
             f"Host b\n  ProxyCommand ssh -o UserKnownHostsFile={self.dir}/known -W %h:%p -F {self.dir}/theirs jump\n")
         self.assertEqual(got, {"jump": "host key unknown", "a": "jump host key unknown", "b": "jump host key unknown"})
 
