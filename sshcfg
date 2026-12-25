@@ -1054,11 +1054,21 @@ def _is_loopback(host: str | None) -> bool:
     return host in ("localhost", "::1") or bool(host and re.fullmatch(r"127\.[0-9.]+", host))
 
 
-def is_open(f: Forward, gateway: bool = False) -> bool:
-    """Whether other machines can use it. gateway is GatewayPorts, which opens the ones here that don't say."""
+def is_open(f: Forward, gateway: bool | None = False) -> bool | None:
+    """Whether other machines can use it. gateway is GatewayPorts, which opens the ones here that don't say.
+
+    None if it takes that and we can't tell what it is.
+    """
     if f.path:
         return False
-    return f.here and gateway if f.bind is None else not _is_loopback(f.bind)
+    if f.bind is None:
+        return gateway if f.here else False
+    return not _is_loopback(f.bind)
+
+
+def _yes_no(value: str) -> str:
+    """ssh takes true and false for yes and no too. value is lowercase."""
+    return {"true": "yes", "false": "no"}.get(value, value)
 
 
 class Use(NamedTuple):
@@ -1078,7 +1088,7 @@ class Scene(NamedTuple):
     uses: list[Use]  # all there are, ours included
     marked: bool  # it's about the marked hosts
     shared: bool  # more than one host gets them
-    gateway: bool  # GatewayPorts is on
+    gateway: bool | None  # GatewayPorts is on, None if we can't tell
     required: bool  # Require forwards is on
     root: bool  # they log in as root
     tunnel: bool  # it's a host for forwards only
@@ -1096,6 +1106,8 @@ def forward_says(f: Forward, scene: Scene) -> str:
         what = f"the socket {f.path} {ours}"
     elif f.any_port:
         what = f"a free port {ours}"
+    elif is_open(f, scene.gateway) is None:
+        what = f"port {f.port} here, which GatewayPorts may open to your network,"
     elif is_open(f, scene.gateway) and f.bind in (None, *EVERYONE):
         what = f"port {f.port} {ours}, open to {'your' if f.here else 'its'} network,"
     else:
@@ -1131,12 +1143,19 @@ def same_spot(f: Forward, g: Forward) -> bool:
 
 def forward_users(f: Forward, scene: Scene) -> str:
     """Who can connect to it, for the form."""
+    if is_open(f, scene.gateway) is None:
+        return "Depends on GatewayPorts"
     if not is_open(f, scene.gateway):
         return "Only this machine" if f.here else "Only the server itself"
     if f.bind not in (None, *EVERYONE):
         return f"Whoever can reach {f.bind}"
     return ("Anyone on your network" if f.here else "Anyone on the server's network") + \
         (", GatewayPorts is on" if f.bind is None else "")
+
+
+def private(f: Forward, scene: Scene) -> Forward:
+    """Spell out that only this machine may use it, if leaving it out could mean something else."""
+    return f if is_open(f, scene.gateway) is False or f.bind is not None else f._replace(bind="localhost")
 
 
 def free_port(f: Forward, scene: Scene) -> str:
@@ -1181,7 +1200,11 @@ def forward_trouble(f: Forward, scene: Scene, skip: tuple[str, int] | None = Non
         out.append(f"Ports below 1024 usually need root here. {(number or 0) + 8000} doesn't.")
     elif low:
         out.append("On the server only root can open ports below 1024. Log in as root or pick a higher one.")
-    if is_open(f, scene.gateway):
+    if is_open(f, scene.gateway) is None:
+        out.append("GatewayPorts decides if others on your network can use this too, without a password. It may be set "
+                   "for some hosts only, in a Match block or in another file. Only this machine under Who may use it "
+                   "settles it.")
+    elif is_open(f, scene.gateway):
         out.append("Anyone who can reach this machine over the network can use it, without a password." if f.here else
                    "The server has to allow that, with GatewayPorts in its own sshd_config. Usually it doesn't, and then "
                    "only the server itself can use it.")
@@ -7811,8 +7834,9 @@ class App:
 
         def counts(key: str) -> set[str]:
             """What ssh takes for an option, over all the hosts. "" where nothing sets it."""
-            return {next((_decode(l, "single").lower() for b in blocks for l in b.options if l.key == key), "")
-                    for blocks in hosts}
+            found = {next((_decode(l, "single").lower() for b in blocks for l in b.options if l.key == key), "")
+                     for blocks in hosts}
+            return found if key in ("user", "sessiontype") else {_yes_no(v) for v in found}
 
         near, uses = {b.index for blocks in hosts for b in blocks} | edited, []
         for doc in [self.doc] + [s.doc for s in self.sources]:
@@ -7829,9 +7853,56 @@ class App:
         wide = block.kind == "preamble" or (block.kind == "host" and not any(map(is_concrete, block.patterns)))
         name = alias if alias and not isinstance(index, tuple) else "the server"
         return Scene(name if cells(clean(name)) <= 30 else fit(name, 27) + "...", uses,
-                     isinstance(block, MarkedBlock), wide or len(edited) > 1, "yes" in counts("gatewayports"),
+                     isinstance(block, MarkedBlock), wide or len(edited) > 1, self.gateway_ports(block, alias),
                      counts("exitonforwardfailure") == {"yes"}, counts("user") == {"root"},
                      "none" in counts("sessiontype"), counts("streamlocalbindunlink") == {"yes"})
+
+    def gateway_ports(self, block: Block, alias: str | None) -> bool | None:
+        """Whether GatewayPorts is on for the host in a form, or all the marked ones. None if only ssh can tell.
+
+        That's when it may come from a Match block, another file, or is only set for some of the hosts.
+        """
+        kept: dict[int, list[Block]] = {}  # by document, only the blocks that matter
+
+        def values(doc: Document, sources: list[Source], name: str | None,
+                   own: int | None) -> Iterator[tuple[str, bool]]:
+            """What it may be set to, in ssh's order, and if it surely is. own is our block, None in other files."""
+            if id(doc) not in kept:
+                kept[id(doc)] = [b for b in doc.blocks()
+                                 if any(l.key in ("gatewayports", "include") for l in b.options)]
+            for b in kept[id(doc)]:
+                if b.kind == "host" and name and b.index != own and not host_matches(b.patterns, name):
+                    continue
+                sure = own is not None and b.kind != "match" and (b.index == own or applies(b, name))
+                for line in b.options:
+                    if line.key == "gatewayports":
+                        yield _yes_no(_decode(line, "single").lower()), sure
+                    elif line.key == "include":
+                        if any(set(arg) & set("%[\\\0") for arg in split_args(line.value)):
+                            yield "?", False  # load_includes() can't follow these either
+                        for s in sources:
+                            if s.line is line:
+                                yield from values(s.doc, sources, name, None)
+
+        system = None if self.config_arg else system_config()
+        last: tuple[Document, list[Source]] | None = None
+        beyond = set()  # what the system config adds for everyone
+        if system:
+            doc = Document.from_bytes(f"Include {quote_arg(system)}\n".encode("utf-8", "surrogateescape"))
+            sources, errors, _ = load_includes(doc, os.path.dirname(system))
+            last, beyond = (doc, sources), {"?"} if errors else set()
+        found: set[str] = set()
+        for name, own in [(a, b.index) for a, b in block.each] if isinstance(block, MarkedBlock) else \
+                [(alias, block.index)]:
+            for value, sure in values(self.doc, self.sources, name, own):
+                found.add(value)
+                if sure:
+                    break
+            else:
+                found |= beyond | {"no"}  # ssh's default
+                if last:
+                    found |= {value for value, _ in values(*last, name, None)}
+        return found == {"yes"} if len(found) == 1 and "?" not in found else None
 
     def forward_help(self, says: str, trouble: list[str], more: str = "") -> list[Text]:
         """For the bottom of the screen: what it does, then what may go wrong, then the rest."""
@@ -7857,12 +7928,13 @@ class App:
         """Start from a common one, an empty form, or a value typed right here. True if it added one to this list."""
         scene = self.forward_scene(index, alias)
         kind = next(k for k, (key, _) in FORWARD_KINDS.items() if key == field.key)
-        starts = [("Fill in a form...", Forward(kind))]
+        blank = private(Forward(kind), scene)
+        starts = [("Fill in a form...", blank)]
         if kind == "socks":
-            f = Forward(kind)
-            starts.append(("SOCKS proxy", f._replace(port=free_port(f, scene))))
+            port = free_port(blank, scene)
+            starts.append((f"SOCKS proxy on port {port}", blank._replace(port=port)))
         for label, port in COMMON_FORWARDS if kind != "socks" else []:
-            f = Forward(kind, host="localhost", to=port)
+            f = blank._replace(host="localhost", to=port)
             starts.append((f"{pad(label, 22)}port {port}", f._replace(port=free_port(f, scene))))
         find, at = "", 0
         with self.layer():
@@ -8074,7 +8146,9 @@ class App:
             kinds = list(FORWARD_KINDS)
             picked = self.choose(label, [FORWARD_KINDS[k][1].format(scene.name) for k in kinds], kinds.index(f.kind),
                                  label, help)
-            f = f if picked is None else f._replace(kind=kinds[picked])
+            if picked is not None and kinds[picked] != f.kind:
+                was, f = f, f._replace(kind=kinds[picked])
+                f = f if was.here else private(f, scene)  # on the server that was private without saying so
             if f.proxy:
                 f = f._replace(path="", host="", to="", to_path="")
             return f._replace(port="") if f.here and f.any_port else f
@@ -8085,12 +8159,14 @@ class App:
             picked = self.choose(label, (["Only this machine", "Anyone on your network"] if f.here else
                                          ["Only the server itself", "Anyone on the server's network"])
                                  + [f"Whoever can reach {single or 'one of its addresses'}..."],
-                                 2 if single else int(opened), label, help)
-            if picked is None or (picked == int(opened) and not single):
-                return f  # don't respell what's the same
-            if picked < 2:
-                # spelled out, GatewayPorts can't open it
-                return f._replace(bind="*" if picked else "localhost" if f.here and scene.gateway else None)
+                                 2 if single else None if opened is None else int(opened), label, help)
+            if picked is None:
+                return f
+            if picked == 0:
+                # spelled out, GatewayPorts can't open it. On the server that's not ours to say
+                return f if _is_loopback(f.bind) else f._replace(bind="localhost" if f.here else None)
+            if picked == 1:
+                return f if f.bind in EVERYONE else f._replace(bind="*")
             text = single or ""
         near = f.here == (part in ("port", "who"))  # is it something on this machine
         while True:

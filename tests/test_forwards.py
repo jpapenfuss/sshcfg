@@ -1,7 +1,9 @@
 """Port forwards: taking them apart, saying what they do, and the form."""
 import os
+import tempfile
 import time
 import unittest
+from unittest import mock
 
 from helpers import doc, load, write
 from test_edit import EditCase, needs_trailing_comments
@@ -129,6 +131,61 @@ class TroubleTests(unittest.TestCase):
         self.assertIn("doesn't know ~", self.trouble("8080 ~/s"))
 
 
+class SceneTests(unittest.TestCase):
+    def scene(self, text, sources=(), alias="a", config="x"):
+        app = m.App.__new__(m.App)
+        app.doc, app.sources, app.config_arg = doc(text), list(sources), config
+        index = next((b.index for b in app.doc.blocks() if alias and alias in b.patterns), None)
+        return app.forward_scene(index, alias)
+
+    def test_gateway_ports(self):
+        for text, want in (
+                ("Host a\n", False), ("Host a\n  GatewayPorts yes\n", True), ("Host a\n  GatewayPorts TRUE\n", True),
+                ("Host a\n  GatewayPorts false\n", False), ("Host b\n  GatewayPorts yes\nHost a\n", False),
+                ("Host a\n  GatewayPorts no\nMatch all\n  GatewayPorts yes\n", False),
+                ("Match all\n  GatewayPorts yes\nHost a\n  GatewayPorts no\n", None),
+                ("Match all\n  GatewayPorts no\nHost a\n", False),
+                ("Host a\nMatch all\n  GatewayPorts yes\n", None),
+                ("Host a\nMatch all\n  Include x%h\n", None), ("Include x%h\nHost a\n", None),
+                ("Host a\n  GatewayPorts yes\n  Include x%h\n", True)):
+            with self.subTest(text):
+                self.assertIs(self.scene(text).gateway, want)
+
+    def test_defaults_reach_other_hosts(self):
+        self.assertIsNone(self.scene("Host a\n  GatewayPorts yes\nHost *\n  Port 1\n", alias=None).gateway)
+
+    def test_included_files(self):
+        def included(text, body):
+            d = doc(text)
+            source = m.Source("/x", doc(body), True, next(l for l in d.lines if l.key == "include"))
+            app = m.App.__new__(m.App)
+            app.doc, app.sources, app.config_arg = d, [source], "x"
+            return app.forward_scene(next(b.index for b in d.blocks() if "a" in b.patterns), "a").gateway
+        self.assertIsNone(included("Include /x\nHost a\n", "GatewayPorts true\n"))
+        self.assertFalse(included("Include /x\nHost a\n", "Host b\n  GatewayPorts yes\n"))
+        self.assertTrue(included("Host a\n  GatewayPorts yes\n  Include /x\n", "GatewayPorts no\n"))
+
+    def test_system_config(self):
+        with tempfile.TemporaryDirectory() as folder:
+            write(os.path.join(folder, "d", "local"), "GatewayPorts yes\n")
+            path = write(os.path.join(folder, "ssh_config"), "Host *\n  Include d/*\n")
+            with mock.patch.object(m, "system_config", lambda: path):
+                self.assertIsNone(self.scene("Host a\n", config=None).gateway)
+                self.assertFalse(self.scene("Host a\n  GatewayPorts no\n", config=None).gateway)
+                self.assertFalse(self.scene("Host a\n", config="x").gateway)
+
+    def test_true_is_yes(self):
+        s = self.scene("Host a\n  ExitOnForwardFailure true\n  StreamLocalBindUnlink True\n  User True\n")
+        self.assertEqual((s.required, s.unlink, s.root), (True, True, False))
+
+    def test_unclear(self):
+        f = m.read_forward("localforward", "1 h:1")
+        self.assertIn("GatewayPorts may open", m.forward_says(f, scene(gateway=None)))
+        self.assertIn("GatewayPorts decides", " ".join(m.forward_trouble(f, scene(gateway=None))))
+        for key, value in (("localforward", "localhost:1 h:1"), ("remoteforward", "1 h:1")):
+            self.assertNotIn("GatewayPorts", m.forward_says(m.read_forward(key, value), scene(gateway=None)))
+
+
 class FormTests(EditCase):
     def list(self, row="Local forwards", text=WEB, host="web1"):
         t = self.edit(host, text)
@@ -197,13 +254,49 @@ class FormTests(EditCase):
         t.send(ESC, "Esc done")
         self.assertNotIn("unsaved", t.redraw())
 
-    def test_only_this_machine_is_left_alone(self):
-        t = self.list()
-        t.send("\r", "> Port here")
+    def test_only_this_machine(self):
+        for value, keys, want in (("8080", ESC, "8080"), ("8080", "\r", "localhost:8080"),
+                                  ("127.0.0.1:8080", "\r", "127.0.0.1:8080"), ("*:8080", "k\r", "localhost:8080")):
+            with self.subTest(value, keys=keys):
+                t = self.list(text=f"Host web1\n  LocalForward {value} h:80\n")
+                t.send("\r", "> Port here")
+                self.pick(t, "Who may use it")
+                t.wait_for("Esc cancel")
+                t.send(keys, "Enter change")
+                t.wait_for(f"As text {want} h:80")
+                if value == want:
+                    t.send(ESC, "Esc done")
+                    self.assertNotIn("unsaved", t.redraw())
+
+    def unsure(self, text, says="Depends on GatewayPorts"):
+        """Never claims it's private, and picking that makes it so."""
+        t = self.list(text=text)
+        self.assertNotIn("localhost:8080 here", t.redraw())
+        t.send("\r", says)
+        self.assertNotIn("Who may use it Only", t.redraw())
         self.pick(t, "Who may use it")
-        t.send("\r", "Enter change")
-        t.send(ESC, "Esc done")
-        self.assertNotIn("unsaved", t.redraw())
+        self.pick(t, "( ) Only this machine")
+        t.wait_for("As text localhost:8080 10.0.0.9:80")
+        t.wait_for("Who may use it Only this machine")
+        self.pick(t, "Use this forward")
+        t.wait_for("Esc done")
+        self.save(t)
+        self.assertEqual(self.text(), text.replace(" 8080", " localhost:8080"))
+
+    def test_gateway_ports_true(self):
+        self.unsure(WEB + "\nHost *\n  GatewayPorts True\n", "Anyone on your network, GatewayPorts is on")
+
+    def test_gateway_ports_in_a_match_block(self):
+        self.unsure("Match user git\n  GatewayPorts yes\n\n" + WEB)
+
+    def test_gateway_ports_in_an_included_file(self):
+        inc = write(os.path.join(self.home, "work"), "GatewayPorts true\n")
+        self.unsure(f"Include {inc}\n\n" + WEB)
+
+    def test_new_one_gets_it_spelled_out(self):
+        t = self.list(text="Match user git\n  GatewayPorts yes\n\nHost web1\n  Port 1\n")
+        t.send("\rredis", "opens port 6379")
+        t.send("\r", "As text localhost:6379 localhost:6379")
 
     def test_open_it_up(self):
         t = self.list()
@@ -344,6 +437,13 @@ class FormTests(EditCase):
         screen = t.redraw()
         self.assertIn("localhost:8080 here opens 10.0.0.9:80 as web1 sees it", screen)
         self.assertIn("web2 uses port 8080 here too", screen)
+
+    def test_new_direction_stays_private(self):
+        t = self.list("Remote forwards", "Match user git\n  GatewayPorts yes\n\nHost web1\n  RemoteForward 9000 h:80\n")
+        t.send("\r", "Only the server itself")
+        self.pick(t, "Direction")
+        self.pick(t, "( ) Open something")
+        t.wait_for("As text localhost:9000 h:80")
 
     def test_included_hosts_count(self):
         inc = write(os.path.join(self.home, "work"), "Host db1\n  DynamicForward 8080\n")
