@@ -35,7 +35,7 @@ from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import partial
-from itertools import chain, count
+from itertools import chain, count, permutations
 from typing import Callable, Container, Dict, Hashable, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, \
     TypedDict, Union
 
@@ -7022,13 +7022,14 @@ class Store:
         os.close(fd)
         raise PermissionError(errno.EPERM, "not ours")
 
-    def _claim(self, path: str) -> int:
+    @classmethod
+    def _claim(cls, path: str) -> int:
         """Lock a leftover and return the open file. BlockingIOError if its sshcfg is still running.
 
         Any other OSError if it's gone, isn't ours or the drive has no locks.
         """
         for _ in range(5):
-            fd = self._open_ours(path)
+            fd = cls._open_ours(path)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if os.path.samestat(os.fstat(fd), os.stat(path, follow_symlinks=False)):
@@ -7171,6 +7172,264 @@ class Leftover(NamedTuple):
     base: Union[bytes, None]  # what the edits started from, None if we can't tell
     when: float  # last edit
     lock: int  # open file, forget() and release() close it
+
+
+# --- saving several files ---
+#
+# Nothing can swap several files at once. So before the first swap a journal goes next to the config, with the old and
+# new contents of them all. From then on whoever finds it can finish the save or take it back, without anything else.
+
+class SaveCutOff(Exception):
+    """A save stopped halfway and some files are new, some old. The journal is still there, see Journal.find()."""
+
+
+class Swap(NamedTuple):
+    """One file of a save."""
+    path: str  # the real one, not a link
+    old: bytes | None  # None if there was none
+    new: bytes
+    mode: int  # the old one's permissions, 0 without one
+
+
+def _sync(folder: str) -> None:
+    """Make renames in a folder survive a power cut. Some filesystems won't, never mind then."""
+    with suppress(OSError):
+        fd = os.open(folder, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def _new_mode(old: int) -> int:
+    """Permissions for a file we save. As root it keeps the old ones, /etc/ssh/ssh_config is no use to others at 0600."""
+    return old & 0o755 if old and os.geteuid() == 0 else 0o600
+
+
+class Journal:
+    """A save of several files that's going on or got cut off. Locked for as long as we have it."""
+
+    def __init__(self, path: str, lock: int, swaps: list[Swap]) -> None:
+        self.path, self.lock, self.swaps = path, lock, swaps
+
+    @staticmethod
+    def name(config: str) -> str:
+        """Where the journal for a config goes. config is its real path."""
+        folder, name = os.path.split(config)
+        return os.path.join(folder, f".{name}.sshcfg.journal")
+
+    @classmethod
+    def start(cls, store: Store, swaps: list[Swap]) -> Journal:
+        """Write a new one, whole and locked. store is the main config's. From here on the save counts as decided."""
+        files = [{"path": s.path, "old": None if s.old is None else base64.b64encode(s.old).decode(),
+                  "new": base64.b64encode(s.new).decode(), "mode": s.mode} for s in swaps]
+        path, lock = cls.name(store.target), -1
+        temp = store._temp(json.dumps({"version": 1, "files": files}).encode(), store.dir)
+        try:
+            lock = os.open(temp, os.O_RDWR)
+            with suppress(OSError):  # some network drives can't
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            store._move(temp, path)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(temp)
+            if lock >= 0:
+                os.close(lock)
+            raise
+        _sync(store.dir)
+        return cls(path, lock, swaps)
+
+    @classmethod
+    def find(cls, config: str) -> Journal | None:
+        """The journal of a save that got cut off with only some files done. settle() or release() it.
+
+        config is the main one's real path. One that got through all the same, or never got to the first file, goes
+        right away: there's nothing to decide, and those edits are still in their working copies. BlockingIOError if
+        that save is still going on, ValueError if we can't read the journal, any other OSError if it isn't ours.
+        """
+        path = cls.name(config)
+        try:
+            lock = Store._claim(path)
+        except FileNotFoundError:
+            return None
+        try:
+            said = json.loads(Store._slurp(lock))
+            if said["version"] != 1:
+                raise ValueError("a newer sshcfg wrote it")
+            swaps = [Swap(str(f["path"]), None if f["old"] is None else base64.b64decode(f["old"], validate=True),
+                          base64.b64decode(f["new"], validate=True), int(f["mode"])) for f in said["files"]]
+            journal = cls(path, lock, swaps)
+            states = {s for _, s in journal.states()}
+        except (KeyError, TypeError, AttributeError) as e:
+            os.close(lock)
+            raise ValueError("it's damaged") from e
+        except BaseException:
+            os.close(lock)
+            raise
+        if not {"old", "new"} <= states:
+            journal.drop()
+            return None
+        return journal
+
+    def states(self) -> list[tuple[str, str]]:
+        """Each file with what it is now: old, new, or other if somebody changed it since."""
+        out = []
+        for s in self.swaps:
+            now = _read_or_none(s.path)
+            out.append((s.path, "new" if now == s.new else "old" if now == s.old else "other"))
+        return out
+
+    def settle(self, finish: bool) -> list[str]:
+        """Finish the save, or take it back, and remove the journal. Returns the files somebody changed since.
+
+        Those stay as they are. On an OSError the journal stays too, and trying again is fine.
+        """
+        left = []
+        # taking it back goes the other way around, so a host on its way is still never missing
+        for s in self.swaps if finish else self.swaps[::-1]:
+            now = _read_or_none(s.path)
+            want, instead = (s.new, s.old) if finish else (s.old, s.new)
+            if now == want:
+                continue
+            if now != instead:
+                left.append(s.path)
+                continue
+            if want is None:
+                os.unlink(s.path)
+            else:
+                folder, name = os.path.split(s.path)
+                fd, temp = tempfile.mkstemp(prefix=f".{name}.sshcfg-", suffix=".tmp", dir=folder)
+                Store._fill(fd, temp, want)
+                try:
+                    os.chmod(temp, _new_mode(s.mode) if finish else s.mode)
+                    Store._move(temp, s.path)
+                except BaseException:
+                    with suppress(OSError):
+                        os.unlink(temp)
+                    raise
+            _sync(os.path.dirname(s.path))
+        self.drop()
+        return left
+
+    def drop(self) -> None:
+        """Remove it, the files are how they should be."""
+        try:
+            os.unlink(self.path)
+        finally:
+            self.release()
+        _sync(os.path.dirname(self.path))
+
+    def release(self) -> None:
+        """Let go of it but keep it, so it comes up again next time."""
+        if self.lock >= 0:
+            os.close(self.lock)
+            self.lock = -1
+
+
+def _read_or_none(path: str) -> bytes | None:
+    """A file's content, None if there is none."""
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+def swap_order(swaps: list[Swap], fine: Callable[[Mapping[str, bytes]], bool]) -> tuple[list[Swap], bool]:
+    """The order to save files in, and whether every step on the way is one ssh can live with.
+
+    Dying in between leaves that step live until sshcfg runs again. So no host may be missing in one, and fine() has
+    to agree: it gets the new contents by path, for the files that are done.
+    """
+    def hosts(data: bytes | None) -> set[str]:
+        return {p for ln in Document.from_bytes(data or b"").lines if ln.key == "host"
+                for p in split_args(ln.value) if is_concrete(p)}
+    old, new = {s.path: hosts(s.old) for s in swaps}, {s.path: hosts(s.new) for s in swaps}
+    keep = set().union(*old.values()) & set().union(*new.values())
+    known: dict[frozenset[str], bool] = {}
+
+    def good(order: Sequence[Swap]) -> bool:
+        """Try every step between the first file and the last."""
+        for n in range(1, len(order)):
+            done = {s.path: s.new for s in order[:n]}
+            key = frozenset(done)
+            if key not in known:
+                there = set().union(*(new[p] if p in done else old[p] for p in old))
+                known[key] = keep <= there and fine(done)
+            if not known[key]:
+                return False
+        return True
+
+    # files that only get hosts first, ones that only lose some last
+    first = sorted(swaps, key=lambda s: (bool(old[s.path] - new[s.path]), not new[s.path] - old[s.path]))
+    if good(first):
+        return first, True
+    if len(swaps) <= 5:  # 120 orders, but only 30 different steps to ask about
+        for order in permutations(first):
+            if good(order):
+                return list(order), True
+    return first, False
+
+
+def save_together(config: Store, changes: list[tuple[Store, Document]], seen: list[bytes] | None = None) -> list[str | None]:
+    """Store.save() for several files, in this order. Returns the backups, None for a file that wasn't there yet.
+
+    config is the main one's store, whether or not that's among the changes. seen is what the user agreed to replace,
+    file by file. ChangedOnDisk and OSError mean every file is as it was, SaveCutOff that not even that worked.
+    Killed at any point each file is whole, and Journal.find() knows if there's something to sort out.
+    """
+    with signals_held():
+        config.resolve()
+        os.makedirs(config.dir, mode=0o700, exist_ok=True)
+        # only two saves in the same instant could both get past this
+        if os.path.lexists(Journal.name(config.target)):
+            raise SaveCutOff("an earlier save isn't finished. Restart sshcfg to sort it out")
+        swaps: list[Swap] = []
+        temps: list[str] = []
+        backups: list[str | None] = []
+        journal = None
+        try:
+            for n, (store, doc) in enumerate(changes):
+                store.resolve()
+                old = store._read()
+                if seen is not None and (old or b"") != seen[n]:
+                    raise ChangedOnDisk
+                mode = 0 if old is None else stat.S_IMODE(os.stat(store.target).st_mode)
+                swaps.append(Swap(store.target, old, doc.to_bytes(), mode))
+            for (store, _), s in zip(changes, swaps):
+                os.makedirs(store.dir, mode=0o700, exist_ok=True)
+                temps.append(store._temp(s.new, store.dir))
+                os.chmod(temps[-1], _new_mode(s.mode))
+                backups.append(None if s.old is None else store._backup(s.old))
+            if any(store._read() != s.old for (store, _), s in zip(changes, swaps)):
+                raise ChangedOnDisk  # writing those took a moment
+            journal = Journal.start(config, swaps)
+            for (store, _), s, temp in zip(changes, swaps, temps):
+                if _read_or_none(s.path) != s.old:
+                    raise ChangedOnDisk
+                store._move(temp, s.path)
+        except BaseException:
+            for temp in temps:
+                with suppress(OSError):
+                    os.unlink(temp)
+            if journal:
+                try:
+                    journal.settle(False)
+                except OSError as e:
+                    journal.release()
+                    if {"old", "new"} <= {state for _, state in journal.states()}:
+                        raise SaveCutOff(f"only some files got saved, and putting them back failed: {e.strerror}") from e
+            for backup in filter(None, backups):
+                with suppress(OSError):
+                    os.unlink(backup)
+            raise
+        for folder in {store.dir for store, _ in changes}:
+            _sync(folder)
+        with suppress(OSError):  # it's all saved, and find() sees that
+            journal.drop()
+        for (store, _), s in zip(changes, swaps):
+            store.rebase(s.new)
+    return backups
 
 
 # --- two versions of a config ---

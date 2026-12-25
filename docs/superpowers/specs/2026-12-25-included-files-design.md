@@ -75,7 +75,7 @@ With one file changed, it's the save we have. With more:
 
 1. Compare every file with what we started from. If any changed on disk, stop and ask, as today
 2. Write every new version and every backup, and sync them. Nothing is live yet
-3. Write the journal next to the main config: which files, their new versions, their backups, and a hash of each. Sync it. From here on the save counts as decided
+3. Write the journal next to the main config, with the old and new content of every file. It needs nothing else to recover, so nobody can clean up the wrong thing in between. Sync it. From here on the save counts as decided
 4. Swap the files in one by one, each atomic
 5. Remove the journal
 
@@ -86,7 +86,7 @@ If we get killed in 4, the live files are a mix until sshcfg runs again. Two thi
 - **Order.** Files that only gain hosts go first, ones that lose some go last. A host on its way between files is in both for a moment, never in neither
 - **Every mix gets checked too.** Before the first swap, ssh looks at each step along the way. If it would refuse one, try another order. If there's none, say so in the save dialog and let the user decide
 
-At startup, a journal nobody holds a lock on means a save got cut off. Show which files are done and offer to finish it or take it back. A file that matches neither its old nor its new version was changed by somebody else since: leave that one alone and say so.
+At startup, a journal nobody holds a lock on means a save got cut off. If all files are new or all old, it goes without asking. Show which files are done and offer to finish it or take it back. A file that matches neither its old nor its new version was changed by somebody else since: leave that one alone and say so.
 
 ## Under the hood
 
@@ -102,9 +102,9 @@ At startup, a journal nobody holds a lock on means a save got cut off. Show whic
 Each step keeps every test passing.
 
 1. Stand-ins: check edited files through the main config. Nothing changes on screen
-2. Several documents: rows, inherited values, `Ledger` and undo know which file they're about. All but undo is in, and forms already show what comes from which file
-3. Saving several files: journal, order, recovery. Tested on its own, killed at every step, before anything uses it
-4. `E` and its form, title bar, headings, save dialog
+2. Several documents: rows, inherited values and `Ledger` know which file they're about (done, and forms show what comes from which file)
+3. Saving several files: journal, order, recovery. Tested on its own, killed at every step, before anything uses it (done)
+4. `E` and its form, undo across files, title bar, headings, save dialog, and what to ask about a cut-off save at startup
 5. Delete, copy, groups, sharing within a file, marks, notes
 6. Moving a host to another file
 7. Problems, backups, restore and leftovers for included files
