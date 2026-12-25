@@ -1411,6 +1411,11 @@ def set_patterns(doc: Document, block: Block, patterns: list[str]) -> None:
         if error:
             raise ValueError(error)
     assert block.header and block.start is not None  # only hosts have patterns to change
+    label = next((t for t in _titles(doc.lines[block.first:block.start])[-1:] if t[3] in block.patterns), None)
+    fresh = [p for p in patterns if p not in block.patterns]
+    if label and label[3] not in patterns and fresh:
+        # a heading with the old name would look like a group's from now on
+        doc.lines[doc.lineno(label[2]) - 1] = _retitle(label[2], fresh[0])
     doc.lines[block.start] = block.header.with_value(" ".join(map(quote_arg, patterns)))
 
 
@@ -1556,7 +1561,11 @@ def _note_places(doc: Document, block: Block) -> list[list[Line]]:
     while end < block.end and doc.lines[end].kind == "comment":
         end += 1
     behind = [block.header] if block.patterns and "#" in block.header.trail else []
-    return [doc.lines[block.first:block.start], behind, doc.lines[block.start + 1:end]]
+    above = doc.lines[block.first:block.start]
+    titles = _titles(above)
+    if not titles or titles[-1][3] not in block.patterns:
+        above = above[_heading(above):]  # what's on top of a group's heading is about the group
+    return [above, behind, doc.lines[block.start + 1:end]]
 
 
 def note_lines(doc: Document, block: Block) -> list[Line]:
@@ -4535,7 +4544,9 @@ def _key_trouble(value: str) -> tuple[bool, str, str, str] | None:
                 "Other users on this machine have access to the file, so ssh refuses to use it. "
                 f"Run: chmod 600 {_shell(value)}", "")
     if not os.access(path, os.R_OK):
-        return True, f"key {value} can't be read", "The file belongs to someone else, so ssh skips it.", ""
+        why = f"The file's permissions don't let you. Run: chmod 600 {_shell(value)}" if st.st_uid == os.getuid() else \
+            "The file belongs to someone else, so ssh skips it."
+        return True, f"key {value} can't be read", why, ""
     return None
 
 
@@ -4818,6 +4829,7 @@ class Try(NamedTuple):
     key: str = ""  # lowercase setting Enter goes to
     add: str = ""  # or the value Enter adds to it
     forget: bool = False  # Enter removes the old host key
+    install: bool = False  # Enter puts their public key on the server
 
 
 def probe_config(live: bytes, system: str | None, fork: bool) -> bytes:
@@ -5162,8 +5174,12 @@ def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[s
     elif f.offered:
         why.append(f"It didn't take {'any of ' * (len(f.offered) > 1)}the key{'s' * (len(f.offered) > 1)} ssh offered: "
                    f"{_some([tilde(k) for k in f.offered], 4)}.")
-        tries.append(Try("On the server", "The public half of your key has to be in ~/.ssh/authorized_keys there. "
-                         "ssh-copy-id puts it there if a password still works, or ask the admin."))
+        if typed:
+            tries.append(Try("Install your key", "The server may not know your key yet. This puts the public half there, "
+                             "if you can still log in with a password.", install=True))
+        else:
+            tries.append(Try("On the server", "The public half of your key has to be in ~/.ssh/authorized_keys there. "
+                             "The server takes no passwords, so ask whoever runs it."))
     elif "publickey" in f.methods:
         why.append("ssh had no key to offer." if value("identityfile") else
                    "No key is set, and ssh found none under its standard names or in your agent.")
@@ -7222,6 +7238,8 @@ KEYS = [
          "in"),
     Bind("keys", "The highlighted key", "F", "Let only you read the file, or ssh refuses it", "fix permissions",
          "open"),
+    Bind("keys", "The highlighted key", "Y", "Install it on a server, to log in without a password"),
+    Bind("keys", "More keys", "N", "Make a new one", "new key"),
     Bind("keys", "Undo and save", "U, Ctrl-Z", "Undo, back to when you opened this screen", "undo", "changed"),
     Bind("keys", "Undo and save", "Ctrl-R", "Redo what you undid here"),
     Bind("keys", "Undo and save", "S", "Show what changed, then save", "save", "changed"),
@@ -10637,7 +10655,7 @@ class App:
         # naming one key stops ssh from trying these, and that may be how they get in now
         until = f" Until then, ssh only tries {few(tried)} here if your agent has {'them' if tried[1:] else 'it'}." \
             if tried else ""
-        self.message(f"Made {path} and picked it. Next: get {pub} onto the server, the key doesn't work before that."
+        self.message(f"Made {path} and picked it. Next: get {pub} onto the server, Y in the host list does that."
                      f"{until} U unpicks it, the file stays. {said}".strip(), good=not said)
 
     def new_key(self, name: str = "", comment: str = "") -> str | None:
@@ -10684,8 +10702,7 @@ class App:
             return None
         self.made |= {path}
         shown = tilde(path)
-        self.message(f"Made {shown}. Next: get {os.path.basename(path)}.pub onto the server, the key doesn't work "
-                     "before that.", good=True)
+        self.message(f"Made {shown}. Next: get {os.path.basename(path)}.pub onto the server, Y does that.", good=True)
         return shown
 
     def pick_key_type(self) -> KeyType | None:
@@ -11797,7 +11814,10 @@ class App:
                     self.undo(floor)
                 elif key == REDO:
                     self.redo(ceiling)
-                # Hook: new_key() goes here, it works without a key in the list. Then scanned = None to see it
+                elif key in ("n", "N"):
+                    made = self.new_key()
+                    if made:
+                        on, scanned = os.path.expanduser(made), None
                 elif not now:
                     continue
                 elif key in ENTER or key == " ":
@@ -11824,7 +11844,9 @@ class App:
                     if now.path and not now.public and len(came) == 1:
                         learned[now.path] = came[0]
                     self.message(said[0], good=said[1])
-                # Hook: install_key(now.path) goes here, now is the highlighted KeyFile
+                elif key in ("y", "Y"):
+                    self.send_key(now)
+                    scanned = None  # it may have written the .pub, or set the key for the host
 
     def key_agent(self) -> tuple[str, str]:
         """The socket of the agent ssh asks for a host without its own Agent socket, and why there's none to ask."""
@@ -11958,6 +11980,22 @@ class App:
         if len(uses) == 1:
             self.message(f"{uses[0].name} is the only one with {key.name}.")
         return True
+
+    def send_key(self, key: KeyFile) -> None:
+        """Install a key on the server of a host they pick, the ones that use it first."""
+        if not key.path:
+            self.message(f"{key.name}: {key.why or key.state}.")
+            return
+        using = {id(u.row) for u in self.key_rows(key)}
+        rows = sorted((r for r in self.rows if r.alias), key=lambda r: id(r) not in using)
+        if not rows:
+            self.message("No hosts yet. Go back and press A to add one.")
+            return
+        wide = min(30, max(cells(clean(r.label)) for r in rows))
+        picked = self.choose(f"Install {key.name} on", [
+            f"{pad(r.label, wide)}  {'uses it' if id(r) in using else r.hostname}".rstrip() for r in rows])
+        if picked is not None:
+            self.install_key(rows[picked], key.path)
 
     def use_key(self, key: KeyFile) -> None:
         """Give a key to the marked hosts, or to one they pick. One undo step."""
@@ -12373,7 +12411,9 @@ class App:
         """Enter on one of the things to try. row is the host that failed, None if it isn't in the list."""
         if t.forget:
             self.forget_host_key(f)
-        elif not t.key:
+        elif t.install and row:
+            self.install_key(row)
+        elif not t.key and not t.install:
             self.confirm(t.label, [t.help], {"c": "close"})
         elif not row:
             self.message(f"{f.host} isn't in your list, so there's no setting to go to. Add it with A in the list.")
