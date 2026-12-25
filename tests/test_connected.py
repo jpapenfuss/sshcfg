@@ -77,10 +77,9 @@ class MarkTests(ListCase):
     def test_alias_twice_on_its_line(self):
         t = self.start("Host a b b\n  Port 1\n\nHost c\n")
         t.send("j ", "1 marked")
-        t.send("k", "> a")
-        t.send("D", "a")
-        t.send("y", "U undo")
-        t.send("u", "> a")
+        t.send("ke", "> a b b")
+        t.send("k" * 40 + "\r", "Enter accept")
+        t.send("\x15a z\r", "> a z")
         self.assertNotIn("didn't work", t.redraw())
 
 
