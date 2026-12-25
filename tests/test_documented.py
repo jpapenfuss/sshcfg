@@ -21,9 +21,9 @@ class DocumentedTests(unittest.TestCase):
             cls.all = list(functions(ast.parse(f.read())))
 
     def test_docstrings(self):
-        # one inside another function gets one only if its name doesn't say it
-        self.assertEqual([name for name, node, inside in self.all if not inside and not ast.get_docstring(node)
-                          and not name.endswith("__init__")], [])
+        # up to three lines, one inside another function can speak for itself. So can an __init__
+        self.assertEqual([name for name, node, inside in self.all if not ast.get_docstring(node) and not (
+            node.end_lineno - node.lineno < 3 and (inside or name.endswith("__init__")))], [])
 
     def test_hints(self):
         missing = []

@@ -697,6 +697,7 @@ def host_matches(patterns: list[str], alias: str) -> bool:
     """Whether a Host line with these patterns applies to alias. A ! that hits rules it out, whatever else does."""
     # not fnmatch: ssh has no [sets]
     def hit(pattern: str) -> bool:
+        """One pattern, without its !, against the alias."""
         if not set("*?") & set(pattern):
             return pattern == alias  # nearly all of them, and compiling thousands of regexes is slow
         rx = "".join({"*": ".*", "?": "."}.get(c) or re.escape(c) for c in pattern)
@@ -1297,6 +1298,7 @@ def ssh_home() -> str:
 def _expand_env(path: str) -> str:
     """Fill in ${NAME} like ssh does. _BadInclude if one isn't set, ssh gives up there too."""
     def value(match: re.Match[str]) -> str:
+        """What a ${NAME} stands for. ssh refuses the config if it's not set, so that's an error here too."""
         if match[1] not in os.environ:
             raise _BadInclude(f"{path}: {match[1]} is not set")
         return os.environ[match[1]]
@@ -1308,6 +1310,7 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
     sources, errors, notes = [], [], []
 
     def walk(current: Document, listed: bool, depth: int) -> None:
+        """Load everything a file includes, in order. listed is whether its hosts go in the host list."""
         for block in current.blocks():
             # an Include under some other host only counts for that host, so its hosts aren't ours to list
             here = listed and (block.kind == "preamble" or block.patterns == ["*"])
@@ -1331,6 +1334,7 @@ def load_includes(doc: Document, ssh_dir: str) -> tuple[list[Source], list[str],
                         load(name, here, depth, line)
 
     def load(path: str, listed: bool, depth: int, line: Line) -> None:
+        """One included file and what that includes in turn. ssh skips files that don't exist, so we do too."""
         if depth > MAX_NESTING:
             raise _BadInclude(f"{path}: includes nested too deep")
         if not os.path.isfile(path):
@@ -1385,6 +1389,7 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
     rows = []
 
     def add(alias: str | None, label: str, block: Block, source: str | None, d: Document, note: list[str]) -> None:
+        """One row. source is the included file's path, None if the host is in the config itself."""
         first = {k: (get_values(block, k) or [""])[0] for k in ("hostname", "user", "identityfile")}
         rows.append(Row(alias, label, block, source, first["hostname"], first["user"],
                         os.path.basename(first["identityfile"]), d, note))
@@ -1646,6 +1651,7 @@ def _read(program: str, text: str) -> Login:
         put(line.key if line.key in FIELD else line.keyword.replace('"', ""), get_values(block, line.key))
 
     def value_flag(flag: str, value: str) -> None:
+        """Turn a flag with a value into options. ValueError if it can't be part of a host."""
         flag = "p" if flag == "P" and program in ("scp", "sftp") else flag
         if flag in _NO_LOGIN and program == "ssh":
             raise ValueError(f"With -{flag} ssh doesn't log in anywhere.")
@@ -1671,6 +1677,7 @@ def _read(program: str, text: str) -> Login:
             leave_out(f"-{flag}", _LEFT_OUT.get(flag, "sshcfg doesn't know it as a setting"))
 
     def yes_flag(flag: str) -> None:
+        """Same for a flag without a value. Ones that only matter for a single connection go in the left out list."""
         if flag in _NO_LOGIN and program == "ssh":
             raise ValueError(f"With -{flag} ssh doesn't log in anywhere.")
         if flag in _YES_FLAGS and (program == "ssh" or flag in "C46" or (flag == "A" and program != "ssh-copy-id")):
@@ -2268,6 +2275,10 @@ def reach(doc: Document, sources: list[Source], name: str) -> list[tuple[Origin,
     out: list[tuple[Origin, bool]] = []
 
     def walk(current: Document, path: str | None, sure: bool) -> None:
+        """Collect the lines that apply in one file, going into its includes where they stand.
+
+        path is None for the config itself. sure is False below a Match, where only ssh knows if it applies.
+        """
         linenos = {id(l): n for n, l in enumerate(current.lines, 1)}
         for block in current.blocks():
             if block.kind == "host" and not host_matches(block.patterns, name):
@@ -2495,6 +2506,7 @@ class Reach:
     """Finds the blocks for a name without trying them all."""
 
     def __init__(self, blocks: list[Block]) -> None:
+        """Sort the blocks by what their patterns look like, so a lookup only tries the few that could match."""
         # the numbers are places in blocks, to get them back in file order
         self.exact: dict[str, list[tuple[int, Block]]] = {}
         self.picky = {n for n, b in enumerate(blocks) if any(p.startswith("!") for p in b.patterns)}  # have exclusions
@@ -2536,6 +2548,7 @@ class Survey:
     """
 
     def __init__(self, doc: Document, sources: list[Source]) -> None:
+        """Work out once what every line does for every name, so each check only has to look it up."""
         self.doc, self.blocks = doc, doc.blocks()
         self.lines = {id(l): n for n, l in enumerate(doc.lines, 1)}  # by id(), like the rest here
         self.home = {id(l): b for b in self.blocks for l in ([b.header] if b.header else []) + b.options}
@@ -2699,6 +2712,7 @@ def _find_ignored(s: Survey, outdated: set[str]) -> Iterator[Finding]:
             same = [l for l in block.options if l.key == line.key]
 
             def join(doc: Document, same: list[Line] = same) -> None:
+                """Put all the values on the first line and drop the others."""
                 _swap(same[0], " ".join(l.value for l in same))(doc)
                 for l in same[1:]:
                     drop_line(doc, l)
@@ -2788,6 +2802,7 @@ def _find_addresses(s: Survey) -> Iterator[Finding]:
             if not check_value("hostname", address) and all(get_values(block, k) in ([], [v]) for k, v in new.items()):
                 def split(doc: Document, i: int = block.index,
                           new: dict[str, str] = {"hostname": address, **new}) -> None:
+                    """Give each part of the address its own option."""
                     for k, v in new.items():
                         set_values(doc, doc.blocks()[i], k, [v])
                 fix = Fix("splits it up", "Split into " + ", ".join(
@@ -3089,6 +3104,7 @@ class Store:
     """
 
     def __init__(self, path: str) -> None:
+        """Find the real file behind path and start a working copy. OSError if it's one we shouldn't touch."""
         self.path = os.path.abspath(os.path.expanduser(path))
         self.copy = ""  # its path. write() can move it, so don't hold on to this
         self.lock = -1  # open file that holds the copy's lock, -1 for none
@@ -3714,6 +3730,7 @@ def _block_text(doc: Document, block: Block) -> list[str]:
 def pair_blocks(old: Document, new: Document) -> dict[int, int]:
     """Which block of new each one of old became, by index. The same names can be in there twice."""
     def unpaired(doc: Document, taken: set[int], key: Callable[[Document, Block], tuple]) -> dict[tuple, list[int]]:
+        """Blocks that don't have a partner yet, by whatever key says about them."""
         out: dict[tuple, list[int]] = {}
         for b in doc.blocks():
             if b.index not in taken:
@@ -3888,6 +3905,7 @@ class Finder:
     TERMS = ("via", "user", "key")  # what can go before a colon. From the second on in the order of the columns
 
     def __init__(self, rows: list[Row]) -> None:
+        """Fold everything there is to search in once, typing a filter goes over all of it for every key."""
         self.rows = rows
         self.columns = {id(r): tuple(map(fold, r.text())) for r in rows}  # folded, like the notes
         self.notes = {id(r): fold(" ".join(r.note)) for r in rows}
@@ -3928,6 +3946,7 @@ class Finder:
     def via(self, row: Row) -> list[str]:
         """Every host on the way to this one, folded."""
         def direct(name: str) -> list[str]:
+            """The hops this name's own ProxyJump lists, without theirs."""
             if (id(row.doc), name) not in self.hops:
                 self.hops[id(row.doc), name] = self.first_hops(self.reach(row.doc, row.block, name))
             return self.hops[id(row.doc), name]
@@ -3982,6 +4001,7 @@ class Finder:
                 files.setdefault(r.source, len(files) + 1 if r.source else 0)
 
             def place_in_list(r: Row) -> tuple[int, float, list[str | tuple[int, str]]]:
+                """Sort key: recently used first, then the rest by file, and wildcards last."""
                 if not r.alias:
                     return 2, 0, []  # their order means something to ssh, leave it
                 if r.alias in key[1]:
@@ -4053,6 +4073,7 @@ class History:
     ORDERS = ("file", "name", "recent")
 
     def __init__(self, config: str) -> None:
+        """Read what's there for this config. A missing or broken file just means no history."""
         self.config = os.path.realpath(config)  # all configs share one file, this is our key in it
         base = os.environ.get("XDG_STATE_HOME", "")
         if not os.path.isabs(base):  # the spec says to ignore those
@@ -4165,6 +4186,7 @@ class History:
     def used(self, alias: str) -> None:
         """Count a connection to alias, now."""
         def change(data: dict) -> None:
+            """Count one more, unless another window switched the history off meanwhile."""
             if data["history"]:
                 hosts = data["hosts"].setdefault(self.config, {})
                 hosts[alias] = time.time(), hosts.get(alias, (0, 0))[1] + 1
@@ -4174,6 +4196,7 @@ class History:
     def move(self, names: dict[str, str | None]) -> None:
         """After a save, old alias to new one. None forgets it. If the new one has a history they add up."""
         def change(data: dict) -> None:
+            """Carry the counts over to the new names. None as a new name forgets the host."""
             hosts = data["hosts"].get(self.config, {})
             taken = {new: hosts.pop(old) for old, new in names.items() if old in hosts}
             for new, (last, count) in taken.items():
@@ -4197,6 +4220,7 @@ class History:
     def turn(self, on: bool) -> str:
         """Off forgets everything too."""
         def change(data: dict) -> None:
+            """Off also forgets every host, for all configs."""
             data["history"] = on
             if not on:
                 data["hosts"].clear()
@@ -4427,6 +4451,7 @@ HELP = "  ? help"
 class Layer:
     """One screen or popup. The ones below stay painted underneath."""
     def __init__(self, caption: str = "", help: str | Sequence[Text] = "") -> None:
+        """Whoever opens it sets paint once it knows what to draw."""
         self.caption, self.help = caption, help  # if there's help, frame() shows these instead of its own
         self.paint: Callable[[], None] = lambda: None  # draws all of it, runs again for every key
         self.top = 0  # how far the list is scrolled
@@ -4465,6 +4490,10 @@ class App:
 
     def __init__(self, stdscr: curses.window, store: Store, config_arg: str | None, agreed: bool | None = None,
                  filter: str = "") -> None:
+        """Set everything up without drawing. agreed is whether ssh accepted the config, None if it wasn't asked.
+
+        filter is what the host list starts out with, from the command line.
+        """
         self.scr = stdscr
         self.store = store
         self.config_arg = config_arg
@@ -4775,6 +4804,7 @@ class App:
     def hints(self, footer: str, width: int) -> list[Text]:
         """Turns "Enter select  Esc back" into rows with the keys standing out. Two spaces go between hints."""
         def split(width: int) -> list[list[tuple[str, int]]]:
+            """Lay the hints out for a width, as rows of pieces. A key and what it does stay together."""
             rows: list[list[tuple[str, int]]] = [[]]
             used = 0
             for hint in footer.split("  "):
@@ -4922,6 +4952,7 @@ class App:
         page = 1
 
         def draw() -> None:
+            """The list, scrolled as little as it takes to show the selected row and one more."""
             nonlocal page
             self.painting = layer.paint
             y, x, page, width = paint(items[selected] if items else None)
@@ -4991,6 +5022,7 @@ class App:
         text, at = initial, len(initial)
 
         def draw() -> None:
+            """The box, with text scrolled sideways so the caret is always in it."""
             room = self.scr.getmaxyx()[1] - LABEL - 6  # so it lines up with the values
             y, x, _, width = self.box(title, 1, min(80, room), "Enter accept  Ctrl-U clear  Esc cancel")
             start = at
@@ -5086,11 +5118,13 @@ class App:
         page = 1
 
         def folded(width: int) -> Iterator[tuple[str, int]]:
+            """The lines wrapped to width, each part with its attribute."""
             for line in lines:
                 text, attr = (line, 0) if isinstance(line, str) else line[0]
                 yield from ((part, attr) for part in wrap(text, width))
 
         def draw() -> None:
+            """The box and the part of the text that fits, with a count if there's more."""
             nonlocal top, page
             w = self.scr.getmaxyx()[1] - 6
             wide = min(w, max([40, len(footer)] + [cells(part) for part, _ in folded(w)]))
@@ -5147,6 +5181,7 @@ class App:
         top, page, most = 0, 1, 0
 
         def folded(width: int) -> Iterator[Text]:
+            """The groups wrapped to width, with the text lined up behind the longest key."""
             for head, rows in groups.items():
                 yield from [""] * (head != next(iter(groups))) + [[(head, self.accent)]]
                 for name, text in rows:
@@ -5155,6 +5190,7 @@ class App:
                     yield from (" " * left[head] + part for part in rest)
 
         def draw() -> None:
+            """The box over the whole screen, with a count if it has to scroll."""
             nonlocal top, page, most
             h, w = self.scr.getmaxyx()
             self.region, self.anchor = (1, h - 1), 0  # nothing below matters now, take all of it
@@ -5390,6 +5426,7 @@ class App:
                     [(f"... {len(help) - room + 1} more lines, press Enter to see them", self.dim)]]
 
             def paint(item: Item | None) -> tuple[int, int, int, int]:
+                """The screen around the list, with the start of the selected edit's diff at the bottom."""
                 assert item and isinstance(item.help, list)  # there's always one, with its diff
                 back = item.head == "Not saved yet"
                 footer = f"Enter show it all  B {'go back to before it' if back else 'bring it back'}  " \
@@ -5998,6 +6035,7 @@ class App:
         fitted: dict[int, Login] = {}  # only for rows they get to, it can mean asking ssh
 
         def paint(item: Item | None) -> tuple[int, int, int, int]:
+            """The screen around the list, with what the selected host would set. Reads each command once."""
             footer = "Enter add  Esc show all" if typing else \
                 f"Enter add  Space pick several  / find  Esc {'show all' if find else 'back'}"
             i = shown[next(n for n, x in enumerate(items) if x is item)] if item else None
@@ -6167,6 +6205,7 @@ class App:
                 items = [Item([(labels[i], 0)]) for i in shown]
 
                 def paint(item: Item | None) -> tuple[int, int, int, int]:
+                    """The screen around the list, with what restoring the selected one would change."""
                     h, w = self.scr.getmaxyx()
                     n = next((n for n, x in enumerate(items) if x is item), 0)
                     # comparing hundreds takes a while, so only the ones near the screen
@@ -6185,6 +6224,7 @@ class App:
                     return y + 1, 1, height - 1, w - 2
 
                 def preview(b: Backup, room: int) -> list[Text]:
+                    """The diff from what we have now to that backup, cut to room lines. Kept, reading them is slow."""
                     if b.id not in diffs:
                         try:
                             old = Document.from_bytes(self.store.read_backup(b))
@@ -6373,6 +6413,7 @@ class App:
             return
 
         def names(rows: list[Row]) -> dict[int, list[Row]]:
+            """Our own hosts by block, to pair up old and new names."""
             out: dict[int, list[Row]] = {}
             for r in rows:
                 if r.alias and not r.source:
@@ -6594,6 +6635,7 @@ class App:
         block = self.marked_block(targets)
 
         def label(key: str) -> str:
+            """The option's name in the form, or as one of the hosts spells it."""
             if key.lower() in FIELD:
                 return FIELD[key.lower()].label
             return next((l.keyword.replace('"', "") for _, b in block.each for l in b.options
@@ -6631,6 +6673,7 @@ class App:
             adding = answer == "a"
 
         def result(b: Block, key: str, values: list[str]) -> list[str]:
+            """The values one block ends up with: added to its own, one of them replaced, or all new."""
             own = get_values(b, key)
             if adding:
                 return own + [v for v in values if v not in own]
@@ -6647,6 +6690,7 @@ class App:
             return True
 
         def change() -> None:
+            """Set it on every host that doesn't have it yet."""
             # bottom up, so the blocks still to come stay where they are
             for index in sorted({b.index for _, b in hit}, reverse=True):
                 for k, v in options.items():
@@ -6743,6 +6787,7 @@ class App:
             lines += ["", "These lines go:"] + [l.raw.rstrip("\r\n") for l in cut]
 
         def change() -> None:
+            """Delete the blocks, or only take the names out where unmarked hosts share one."""
             for i in sorted(doomed, reverse=True):  # bottom up, so the rest stay where they are
                 if i in keep:
                     set_patterns(self.doc, blocks[i], rest[i])
@@ -6787,6 +6832,7 @@ class App:
             return True  # don't create Host * just to unset something in it
 
         def change() -> None:
+            """Check every value before touching anything, then set them. Creates Defaults if index is None."""
             for key, values in options.items():
                 for v in values:
                     error = check_value(key, v)
@@ -7102,6 +7148,7 @@ class App:
                     at, again = next((i for i, x in enumerate(items) if (x.head, x.text[0][0]) == again), at), None
 
                 def matches() -> list[int]:
+                    """Rows that match what's typed after /, best first."""
                     # names first, or a word in some help text would win over the option itself
                     want = find.lower()
                     names = [i for i, x in enumerate(items) if want in f"{x.text[0][0]} {x.caption}".lower()]
@@ -7113,6 +7160,7 @@ class App:
                 rows = max(len(wrap(str(i.help), wide)) for i in items)
 
                 def paint(item: Item | None) -> tuple[int, int, int, int]:
+                    """The screen around the form, with the selected option's help at the bottom."""
                     assert item  # the form always has rows
                     y, height = self.frame(f"{tilde(self.store.target)} > {title}", footer, sub,
                                            item.caption, item.help, rows)
@@ -7236,6 +7284,7 @@ class App:
                 follow = answer == "y"
 
             def change() -> None:
+                """Rename the host, and in the Jump through of the ones behind it if they said so."""
                 set_patterns(self.doc, self.doc.blocks()[index], names)
                 blocks = self.doc.blocks()  # each one only changes its own line, so these stay good
                 for b in behind if follow else []:
@@ -7566,6 +7615,7 @@ class App:
                 words, want = find.lower().split(), find.strip().lower()
 
                 def rank(option: tuple[str, str, str]) -> int:
+                    """How well an option fits what's typed, 0 is best. 4 means only its help mentions it."""
                     name, label, help = (x.lower() for x in option)
                     return 0 if want == name else 1 if want and name.startswith(want) else \
                         2 if all(w in name for w in words) else 3 if all(w in f"{name} {label}" for w in words) else 4
@@ -7717,6 +7767,7 @@ class App:
                                     and want in f"{x.text[1][0]} {x.help}".lower()]
 
                 def paint(item: Item | None) -> tuple[int, int, int, int]:
+                    """The screen around the list, with where the selected value comes from at the bottom."""
                     assert item  # there's always the command
                     footer = "Enter done  Ctrl-U clear" if typing else \
                         f"Enter whole value  / find{'  N next' if find else ''}  L its line  Tab section  Esc back"
@@ -8064,6 +8115,7 @@ class App:
                            default=0)  # enough to keep it from jumping
 
                 def paint(item: Item | None) -> tuple[int, int, int, int]:
+                    """The screen around the list, with the selected problem explained at the bottom."""
                     fix = "F fix it  " if item and found[next(i for i, x in enumerate(items) if x is item)].fix else ""
                     y, height = self.frame(f"{tilde(self.store.target)} > Problems",
                                            ("Enter go to it  " if item else "") + fix + "U undo  S save  Esc back",
@@ -8292,6 +8344,7 @@ class App:
                                      for r in self.rows), default=0))
 
             def paint(item: Item | None) -> tuple[int, int, int, int]:
+                """The screen around the list, with a preview of the selected host at the bottom."""
                 i = next((i for i, x in enumerate(items) if x is item), None)
                 if i is not None and i not in previews:
                     previews[i] = self.preview(rows[i])
