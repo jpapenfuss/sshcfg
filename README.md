@@ -618,7 +618,7 @@ compdef _sshcfg sshcfg
 ## Limits
 
 - `Match` blocks and hosts from `Include`d files are read-only.
-- The "from" and "ignored" notes in the form and `via:` don't take `Match` blocks or included files into account. `V` does.
+- The "from" and "ignored" notes in the form don't take `Match` blocks into account, and `via:` neither those nor included files. `V` does.
 - Renaming a host updates the `ProxyJump`s in this file, not in included ones.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
 - `B` can delete backups over 1 MB, but not show or restore them.

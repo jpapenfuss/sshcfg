@@ -146,7 +146,7 @@ class SeveralFilesTests(unittest.TestCase):
         self.file("new", "Host new\n")
         for edited, want in (("Host y\n", ["y"]), ("Include new\n", ["new"])):
             mine, d = doc(edited), doc("Include outer\n")
-            sources = m.load_includes(d, self.dir, {inner: mine})[0]
+            sources = m.load_includes(d, self.dir, lambda p: mine if p == inner else m.read_document(p))[0]
             self.assertIs(sources[1].doc, mine)
             self.assertEqual([r.alias for r in m.host_rows(d, sources) if r.alias], want)
 

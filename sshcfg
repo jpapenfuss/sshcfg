@@ -2530,12 +2530,12 @@ class MarkedBlock(Block):
     Only for reading. Index and position are the first marked host's, the header is a dummy.
     """
     each: list[tuple[str, Block]]  # every marked host, by alias
-    near: dict[str, list[Block]]  # relevant() by alias
+    near: dict[str, list[Block]]  # App.near() by alias
     rows: dict[str, tuple[Text, Text, str]]  # what the form shows by option, once it's worked out
 
     def others(self, alias: str, block: Block) -> list[Block]:
-        """relevant() for one marked host and its block, from the few in near."""
-        return [b for b in self.near[alias] if b.index == block.index or applies(b, alias)]
+        """App.near() for one marked host and its block."""
+        return self.near[alias]
 
     def shadowed(self, doc: Document, key: str) -> list[str]:
         """Hosts where an earlier line beats what their own block says, or would say."""
@@ -2619,14 +2619,20 @@ def included_files(arg: str, ssh_dir: str) -> list[str] | None:
     return sorted(glob.glob(os.path.join(ssh_dir, os.path.expanduser(path))))
 
 
+def read_document(path: str) -> Document:
+    """A file as it is on disk. OSError if it can't be read."""
+    with open(path, "rb") as f:
+        return Document.from_bytes(f.read())
+
+
 def load_includes(doc: Document, ssh_dir: str,
-                  edited: Mapping[str, Document] | None = None) -> tuple[list[Source], list[str], list[str]]:
+                  read: Callable[[str], Document] = read_document) -> tuple[list[Source], list[str], list[str]]:
     """Included files in ssh's order, errors that sink the config, and harmless notes.
 
-    ssh_dir is what relative paths start from. edited has documents to use instead of what's on disk, by real path.
+    ssh_dir is what relative paths start from. read gets a real path, once for each file.
     """
     sources, errors, notes = [], [], []
-    docs = dict(edited or {})  # one per file, however often and by whatever name ssh reads it
+    docs: dict[str, Document] = {}  # one per file, however often and by whatever name ssh reads it
     seen: set[int] = set()  # the ones walk() has been through, by id()
 
     def walk(current: Document, listed: bool, depth: int) -> None:
@@ -2659,8 +2665,7 @@ def load_includes(doc: Document, ssh_dir: str,
         real = os.path.realpath(path)
         if real not in docs:
             try:
-                with open(path, "rb") as f:
-                    docs[real] = Document.from_bytes(f.read())
+                docs[real] = read(real)
             except OSError as e:
                 errors.append(f"{path}: {e.strerror}")
                 return
@@ -8400,6 +8405,7 @@ class App:
     found: Finder | None = None  # get it from finder(), this one can be about old rows
     not_here: set[str] | None = None  # options this ssh doesn't have, once somebody wants the list
     known_algorithms: dict[str, tuple[list[str], list[str]]] = {}  # see algorithms(), it makes its own
+    order: tuple[list[list[Line]], Order] | None = None  # get it from near(). The lines are what it's for
     redos: list[Undone] = []  # what undo took back, a new list whenever an edit clears it
     saved = 0  # how many undos there were at the last save. Fewer now means they undid past it
     # header and alias. The deleted ones stay, undo needs them
@@ -8447,6 +8453,7 @@ class App:
         # redos and how many it had when the form opened, Ctrl-R stops there. Another list since then means
         # everything in it was undone in the form
         self.ceiling: tuple[list[Undone], int] = self.redos, 0
+        self.files: dict[str, Document] = {}  # the included files by real path, see read_file()
         self.rows: list[Row] = []  # every host of ours and the included files, in file order and unfiltered
         self.focus: Row | None = None  # selected in the list, refresh_rows keeps it current
         self.painting: Callable[[], None] | None = None  # paint of the layer whose menu is drawing right now
@@ -8490,12 +8497,37 @@ class App:
 
     def refresh_rows(self) -> None:
         """Read the includes and work out the rows again, after any change to doc.lines. Keeps focus and marks."""
-        self.sources: list[Source] = load_includes(self.doc, os.path.join(ssh_home(), ".ssh"))[0]
+        self.sources: list[Source] = load_includes(self.doc, os.path.join(ssh_home(), ".ssh"), self.read_file)[0]
         old, self.rows = self.rows, host_rows(self.doc, self.sources)
         if self.focus:
             self.focus = self.follow(self.focus, old)
         if self.marks:
             self.follow_marks(old)
+
+    def read_file(self, path: str) -> Document:
+        """An included file for load_includes(). The same Document as last time unless it changed on disk.
+
+        Forms hold on to theirs, and an edit in one file reads all the others again.
+        """
+        new, old = read_document(path), self.files.get(path)
+        if not old or [ln.raw for ln in old.lines] != [ln.raw for ln in new.lines]:
+            self.files[path] = old = new
+        return old
+
+    def near(self, doc: Document, block: Block, alias: str | None) -> list[Block]:
+        """The blocks that decide what block's options do for alias, with the ones from other files. See Order.near().
+
+        doc is the file block is in. Just block if ssh only gets to that file for some hosts.
+        """
+        now = [self.doc.lines[:], *(s.doc.lines for s in self.sources)]
+        if not self.order or self.order[0] != now:
+            self.order = now, Order(self.doc, self.store.target, self.sources)
+        return self.order[1].near(doc, block, alias) or [block]
+
+    def setting_from(self, index: Index, key: str, alias: str | None) -> list[str]:
+        """What a form's block gets for an option from elsewhere, see inherited()."""
+        block = self.block(self.doc, index)
+        return inherited(self.doc, block, key, alias, self.near(self.doc, block, alias))[0]
 
     def follow(self, row: Row, old: list[Row]) -> Row | None:
         """Find row again after an edit. None if it's gone. old is what rows was before."""
@@ -9941,7 +9973,7 @@ class App:
             named = row.alias == login.name
             there: dict[str, list[str]] = {"hostname": [row.hostname or row.alias], "user": [row.user],
                                            "port": get_values(row.block, "port")
-                                           or inherited(row.doc, row.block, "port", row.alias)[0]}
+                                           or inherited(row.doc, row.block, "port", row.alias, self.near(row.doc, row.block, row.alias))[0]}
             goes = f"{row.alias} goes to {login._replace(options={k: v for k, v in there.items() if any(v)}).text}."
             lines: list[Text] = [f"{row.alias} is already an alias. {goes}" if named else goes]
             actions = {"o": f"open {fit(row.alias, 20)}", **({} if named else {"a": "add another"}), "c": "cancel"}
@@ -10819,14 +10851,7 @@ class App:
         blocks = self.doc.blocks()
         each = [(alias, blocks[i]) for i, alias in targets]
         # going over every block for every host is slow in big configs, so find the ones that could matter first
-        wide: list[Block] = []
-        named: dict[str, list[Block]] = {}
-        for b in blocks:
-            if b.kind == "preamble" or any(not is_concrete(p) for p in b.patterns):
-                wide.append(b)
-            for p in b.patterns:
-                named.setdefault(p, []).append(b)
-        near = {a: sorted({b.index: b for b in wide + named[a]}.values(), key=lambda b: b.index) for a, _ in each}
+        near = {a: self.near(self.doc, b, a) for a, b in each}
         first = each[0][1]
         block = MarkedBlock(first.index, "marked", parse_line("Host"), first.first, first.start, first.end,
                             common_options([b for _, b in each]), each, near, {})
@@ -11595,10 +11620,11 @@ class App:
             if done and lines > 1 and not self.note:  # the form may only have shown one of them
                 self.message(f"{field.label} unset, all {lines} lines. U brings it back.", good=True)
             return done
-        others, where = inherited(self.doc, block, field.key, alias)
+        blocks = self.near(self.doc, block, alias)
+        others, where = inherited(self.doc, block, field.key, alias, blocks)
         if others:
             then = "a value here would only add to it" if adds_up(field.key) else \
-                "a value here would be ignored" if find_shadow(self.doc, block, field.key, alias) else \
+                "a value here would be ignored" if find_shadow(self.doc, block, field.key, alias, blocks) else \
                 "or set a different value here"
             where = where.replace("top of file", "the top of the file")
             self.message(f"Not set here, it comes from {where}. Change it there, {then}.")
@@ -11606,35 +11632,50 @@ class App:
             self.message("Already unset.")
         return False
 
-    def shadow_text(self, line: Line, key: str) -> str:
-        """Why key does nothing here: line comes first. line can also be the rival, ProxyCommand for ProxyJump."""
+    def file_of(self, line: Line) -> Document:
+        """Which file a line is in, ours if it's gone."""
+        return next((s.doc for s in self.sources if line in s.doc.lines), self.doc)
+
+    def line_name(self, line: Line, doc: Document | None = None) -> str:
+        """line 5, or line 5 of ~/.ssh/work if that isn't doc. None is our own config."""
+        there = self.file_of(line)
+        path = next((s.path for s in self.sources if s.doc is there), self.store.target)
+        return f"line {there.lineno(line)}" + ("" if there is (doc or self.doc) else f" of {tilde(path)}")
+
+    def shadow_text(self, line: Line, key: str, doc: Document | None = None) -> str:
+        """Why key does nothing here: line comes first. line can also be the rival, ProxyCommand for ProxyJump.
+
+        doc is the file here is in, None for our own config.
+        """
         first = "uses the first one it finds" if line.key == key.lower() else \
             "takes only the first of ProxyJump and ProxyCommand"
-        return f"{self.place(line)} already sets {line.keyword} {line.value}, and ssh {first}."
+        return f"{self.place(line, doc)} already sets {line.keyword} {line.value}, and ssh {first}."
 
-    def place(self, line: Line) -> str:
-        """Host prod-* on line 470"""
-        block = next(b for b in self.doc.blocks() if line in b.options)
+    def place(self, line: Line, doc: Document | None = None) -> str:
+        """Host prod-* on line 470. doc is as for line_name()."""
+        block = next(b for b in self.file_of(line).blocks() if line in b.options)
         if block.kind == "preamble":
-            return f"At the top of the file, line {self.doc.lineno(line)}"
+            return f"At the top of the file, {self.line_name(line, doc)}"
         assert block.header  # only the preamble has none
         name = "Defaults" if block.patterns == ["*"] else f"{block.header.keyword} {block.header.value}"
-        return f"{name if cells(name) <= 60 else fit(name, 60) + '...'} on line {self.doc.lineno(line)}"
+        return f"{name if cells(name) <= 60 else fit(name, 60) + '...'} on {self.line_name(line, doc)}"
 
-    def cause(self, block: Block, key: str, line: Line | None, alias: str | None) -> Line | None:
+    def cause(self, doc: Document, block: Block, key: str, line: Line | None, alias: str | None) -> Line | None:
         """The line that beats a row, or the one it gets its value from. line is the row's own, if it has one.
 
+        doc is the file block is in.
         Asks if there are several. None, with a message unless they backed out, if there's nowhere to go.
         """
-        own = next((b for b in self.doc.blocks() if line in b.options), block)
+        own = next((b for b in doc.blocks() if line in b.options), block)
         alias = None if own.kind == "preamble" else alias
+        blocks = self.near(doc, own, alias)
         if isinstance(block, MarkedBlock) and own.kind != "preamble":
             found = self.marked_causes(block, key)
         elif not line or adds_up(key):
-            found = origins(self.doc, own, key, alias)
+            found = origins(doc, own, key, alias, blocks)
         else:
             first = next(ln for ln in own.options if ln.key == key)
-            winner = find_shadow(self.doc, own, key, alias) or (first if first is not line else None)
+            winner = find_shadow(doc, own, key, alias, blocks) or (first if first is not line else None)
             found = [winner] if winner else []
         if not found:
             self.message("Nowhere to go from here. L works on settings that are ignored or come from somewhere else.")
@@ -11642,7 +11683,7 @@ class App:
         if len(found) == 1:
             return found[0]
         name = FIELD[key].label if key in FIELD else found[0].keyword
-        picked = self.choose(f"{name}: go to", [f"{self.place(ln)}: {ln.value}" for ln in found], 0)
+        picked = self.choose(f"{name}: go to", [f"{self.place(ln, doc)}: {ln.value}" for ln in found], 0)
         return None if picked is None else found[picked]
 
     def marked_causes(self, block: MarkedBlock, key: str) -> list[Line]:
@@ -11682,17 +11723,18 @@ class App:
         """Before they change key: say so if an earlier line makes that pointless."""
         if isinstance(index, tuple):
             return self.warn_marked(index, key)
-        line = find_shadow(self.doc, self.block(self.doc, index), key, alias)
+        block = self.block(self.doc, index)
+        line = find_shadow(self.doc, block, key, alias, self.near(self.doc, block, alias))
         if line:
             self.message(self.shadow_text(line, key))
 
-    def ignored(self, line: Line | None) -> Text:
-        """A row's status when line beats it. Empty without one."""
-        return [(f"  ignored, see line {self.doc.lineno(line)}", self.warn)] if line else ""
+    def ignored(self, line: Line | None, doc: Document | None = None) -> Text:
+        """A row's status when line beats it. Empty without one. doc is as for line_name()."""
+        return [(f"  ignored, see {self.line_name(line, doc)}", self.warn)] if line else ""
 
-    def field_row(self, block: Block, field: Field, alias: str | None, ours: bool,
+    def field_row(self, doc: Document, block: Block, field: Field, alias: str | None, known: bool,
                   blocks: list[Block]) -> tuple[Text, Text, str]:
-        """Value, status and help. Without ours the block is from another file, so there's nothing to compare to."""
+        """Value, status and help. Without known only some hosts get to block's file, so there's nothing to compare to."""
         if isinstance(block, MarkedBlock):
             return self.marked_row(block, field)
 
@@ -11700,11 +11742,11 @@ class App:
             return ", ".join(os.path.basename(v) if field.type == "keys" else v for v in values)
 
         values = get_values(block, field.key)
-        others, where = inherited(self.doc, block, field.key, alias, blocks) if ours else ([], "")
+        others, where = inherited(doc, block, field.key, alias, blocks) if known else ([], "")
         if not values:
             mark = "[-] " if field.type == "bool" else ""
             help = field.help
-            if mark and ours:
+            if mark and known:
                 help = f"Not set here, so ssh uses {f'{others[0]} from {where}' if others else 'its default'}. " \
                     f"{'L goes there. ' if others else ''}{help}"
             elif others:
@@ -11719,9 +11761,9 @@ class App:
             tail = [("  not found" + (f": {show(missing)}" if len(values) > 1 else ""), self.bad)] if missing else []
             return text, tail + ([(f"  +{len(others)} from {where}", self.dim)] if others else []), \
                 ("L goes to the others. " if others else "") + field.help
-        winner = find_shadow(self.doc, block, field.key, alias, blocks) if ours else None
-        why = f"{self.shadow_text(winner, field.key)} L goes there. " if winner else ""
-        return text, self.ignored(winner), why + field.help
+        winner = find_shadow(doc, block, field.key, alias, blocks) if known else None
+        why = f"{self.shadow_text(winner, field.key, doc)} L goes there. " if winner else ""
+        return text, self.ignored(winner, doc), why + field.help
 
     def edit_block(self, doc: Document, index: Index, alias: str | None, readonly: bool = False,
                    at: int = 0, source: str = "", goto: Line | None = None) -> None:
@@ -11739,7 +11781,8 @@ class App:
             while True:
                 block = self.block(doc, index)
                 # rebuilt after every action, any edit can add, drop or move rows
-                blocks = relevant(doc.blocks(), block, alias)
+                blocks = self.near(doc, block, alias)
+                known = ours or any(s.doc is doc and s.listed for s in self.sources)
                 items: list[Item] = []
                 actions: list[tuple[Callable[[], object], Callable[[], object] | None]] = []  # change it, unset it
                 held: list[list[Line] | tuple[Line, ...]] = []  # the lines each row is about
@@ -11762,7 +11805,7 @@ class App:
                 def raw_row(line: Line, i: Index, alias: str | None) -> None:
                     """A single line as is, for options without a widget and those above the first host."""
                     field = FIELD.get(line.key)
-                    own = block if i == index else blocks[0]
+                    own = block if i == index else doc.blocks()[0]
                     same = [ln for ln in own.options if ln.key == line.key]
 
                     def edit() -> None:
@@ -11772,20 +11815,20 @@ class App:
                         else:
                             self.edit_line(i, line, alias)
                     winner = None
-                    if ours and not adds_up(line.key):
+                    if known and not adds_up(line.key):
                         if isinstance(own, MarkedBlock):
                             winner = next(iter(self.marked_causes(own, line.key)), None)
                         else:
                             winner = find_shadow(doc, own, line.key, alias, blocks)
                         winner = winner or (same[0] if line is not same[0] else None)
                     row(field.label if field else line.keyword, line.value, field.name if field else line.keyword,
-                        (f"{self.shadow_text(winner, line.key)} L goes there. " if winner else "")
+                        (f"{self.shadow_text(winner, line.key, doc)} L goes there. " if winner else "")
                         + describe(line.keyword.replace('"', "")),
                         edit,
                         lambda: self.removed(
                             self.remove(i, line.key, next(n for n, ln in enumerate(same) if ln is line), alias),
                             f"{line.keyword} {line.value}"),
-                        self.ignored(winner), [line])
+                        self.ignored(winner, doc), [line])
 
                 title, sub = " ".join(block.patterns) or (
                     f"{block.header.keyword} {block.header.value}".strip() if block.header else "Top of file"), ""
@@ -11796,7 +11839,7 @@ class App:
                         assert not isinstance(index, tuple)  # marked blocks have no patterns
                         row(*self.note_row(doc, block, index, alias))
                     head = "Top of file, beats every host"
-                    for line in blocks[0].options if index is None else []:
+                    for line in doc.blocks()[0].options if index is None else []:
                         if line.key != "include":
                             raw_row(line, 0, None)
                 elif block.kind == "host":
@@ -11818,7 +11861,7 @@ class App:
                     head = group
                     for f in FIELDS:
                         if f.group == group and f.key not in self.hidden:
-                            text, tail, help = self.field_row(block, f, alias, ours, blocks)
+                            text, tail, help = self.field_row(doc, block, f, alias, known, blocks)
                             row(f.label, text, f.name, help, partial(self.edit_field, index, f, alias),
                                 partial(self.unset, index, f, alias), tail,
                                 [ln for ln in block.options if ln.key == f.key])
@@ -11832,7 +11875,7 @@ class App:
                     elif line.key not in FIELD or line.key in self.hidden:
                         raw_row(line, index, alias)
                 for f in self.marked_others(block) if isinstance(block, MarkedBlock) else []:
-                    text, tail, help = self.field_row(block, f, None, ours, blocks)
+                    text, tail, help = self.field_row(doc, block, f, None, known, blocks)
                     row(f.label, text, f.name, help, partial(self.edit_text, index, f, "", None),
                         partial(self.unset, index, f, None), tail)
                 if not readonly:
@@ -11905,15 +11948,15 @@ class App:
                 elif key in ("l", "L"):
                     mine = next(iter(held[at]), None)
                     target = None
-                    if ours:
-                        target = self.cause(block, mine.key if mine else items[at].caption.lower(), mine, alias)
+                    if known:
+                        target = self.cause(doc, block, mine.key if mine else items[at].caption.lower(), mine, alias)
                     else:
-                        self.message("Settings from other files aren't compared, so there's nowhere to go.")
+                        self.message("ssh only reads this file for some hosts, so sshcfg can't tell what goes before it.")
                     if target and any(target in lines for lines in held):
                         goto = target
                         self.message(f"This is line {doc.lineno(target)}.")
                     elif target:
-                        self.show_line(doc, target, alias, title)
+                        self.show_line(self.file_of(target), target, alias, title)
                         goto, again = mine, row_key  # an edit in there can move the rows here
                         done = len(self.undos)
                 elif readonly:
@@ -12033,14 +12076,15 @@ class App:
         values = get_values(self.block(self.doc, index), field.key)
         current = values[0] if values else ""
         block = self.block(self.doc, index)
-        other = inherited(self.doc, block, field.key, alias)[0]
+        blocks = self.near(self.doc, block, alias)
+        other = inherited(self.doc, block, field.key, alias, blocks)[0]
         if field.type == "bool":
             # start with the value that changes something
             order = ["no", "yes"] if other == ["yes"] else ["yes", "no"]
             following = {order[0]: [order[1]], order[1]: []}.get(current, [order[0]])
             if self.set(index, field.key, following, alias) and field.key == "identitiesonly" and following == ["yes"] \
                     and not isinstance(index, tuple) \
-                    and not get_values(block, "identityfile") + inherited(self.doc, block, "identityfile", alias)[0]:
+                    and not get_values(block, "identityfile") + inherited(self.doc, block, "identityfile", alias, blocks)[0]:
                 self.message("No key chosen yet, so ssh only tries the standard ones like ~/.ssh/id_ed25519. "
                              "Pick yours under Private keys.")
             return
@@ -12113,7 +12157,7 @@ class App:
         room = self.scr.getmaxyx()[1] - 16 - max(map(cells, hosts.values()), default=0)
         wide = min(max(map(cells, names), default=0), max(20, room))
         options = [(f"{n}{' ' * (wide - cells(n))}  {hosts[n]}".rstrip(), n) for n in names]
-        if current == "none" or inherited(self.doc, block, "proxyjump", alias)[0]:
+        if current == "none" or inherited(self.doc, block, "proxyjump", alias, self.near(self.doc, block, alias))[0]:
             options.insert(0, ("none, connect directly", "none"))
         self.pick(index, field, current, alias, options, "Somewhere else...")
 
@@ -12197,7 +12241,7 @@ class App:
         if not done or old or not values:
             if done and dropped and not self.note:
                 self.say_switched(rows[at][0], dropped, at < len(old),
-                                  bool(inherited(self.doc, self.block(self.doc, index), field.key, alias)[0]))
+                                  bool(self.setting_from(index, field.key, alias)))
             return
         only = FIELD["identitiesonly"]
         if not get_values(self.block(self.doc, index), only.key) and self.confirm(
@@ -12226,7 +12270,7 @@ class App:
         """
         block = self.block(self.doc, index)
         old = get_values(block, field.key)
-        first = not old and not inherited(self.doc, block, field.key, alias)[0]
+        first = not old and not inherited(self.doc, block, field.key, alias, self.near(self.doc, block, alias))[0]
         self.message("")  # whatever is there after this came from the edit
         if isinstance(index, tuple) and old and ticked == old:  # they all have these, so it's only adding one
             done = self.set(index, field.key, [path], alias, len(old))
@@ -12738,12 +12782,13 @@ class App:
                     require = None
                     if required != scene.required:
                         # what it would get anyway needs no line
-                        above = inherited(self.doc, self.block(self.doc, index), only.key, alias)[0] == ["yes"]
+                        above = self.setting_from(index, only.key, alias) == ["yes"]
                         require = [] if required == above else ["yes" if required else "no"]
                     if self.put_forward(index, field, alias, key_to, text, nth, require):
                         return new and key_to == field.key
                 elif part == "require":
-                    line = find_shadow(self.doc, self.block(self.doc, index), only.key, alias)
+                    block = self.block(self.doc, index)
+                    line = find_shadow(self.doc, block, only.key, alias, self.near(self.doc, block, alias))
                     if line:
                         self.message(self.shadow_text(line, only.key))
                     else:
@@ -14392,7 +14437,7 @@ class App:
         if not row:
             return ""
         own = get_values(row.block, key)
-        blocks = self.finder().reach(row.doc, row.block, row.alias)
+        blocks = self.near(row.doc, row.block, row.alias)
         return ", ".join(own or inherited(row.doc, row.block, key, row.alias, blocks)[0])
 
     def follow_advice(self, f: Failure, t: Try, row: Row | None) -> None:
@@ -14576,20 +14621,20 @@ class App:
     def preview(self, row: Row) -> list[Text]:
         """The bottom of the host list: note, settings, a jump host from elsewhere. At most PREVIEW lines."""
         options, extra, note = row.block.options, [], self.note_preview(row)
-        blocks = self.finder().reach(row.doc, row.block, row.alias)
-        if row.alias and not row.source and not get_values(row.block, "proxyjump"):
-            via, where = inherited(self.doc, row.block, "proxyjump", row.alias, blocks)
+        blocks = self.near(row.doc, row.block, row.alias)
+        if row.alias and not get_values(row.block, "proxyjump"):
+            via, where = inherited(row.doc, row.block, "proxyjump", row.alias, blocks)
             if via:
                 extra = [[(f"ProxyJump {via[0]}, from {where}", self.dim)]]
         room = PREVIEW - len(extra) - len(note)
         lines = []
         for ln in options[:room]:
             winner = None
-            if not row.source and not adds_up(ln.key):
+            if not adds_up(ln.key):
                 first = next(o for o in options if o.key == ln.key)
-                winner = find_shadow(self.doc, row.block, ln.key, row.alias, blocks)
+                winner = find_shadow(row.doc, row.block, ln.key, row.alias, blocks)
                 winner = winner or (first if first is not ln else None)
-            lines.append([(ln.keyword + " ", self.dim), (ln.value, 0), *self.ignored(winner)])
+            lines.append([(ln.keyword + " ", self.dim), (ln.value, 0), *self.ignored(winner, row.doc)])
         if len(options) > room:
             lines[-1] = [(f"... {len(options) - room + 1} more, press E to see them", self.dim)]
         return note + (lines + extra or [[("Nothing set.", self.dim)]])
@@ -15684,7 +15729,7 @@ class App:
             if [os.path.expanduser(v) for v in has("identityfile")] != [way.key.replace("%", "%%")]:
                 out["identityfile"] = [tilde(way.key).replace("%", "%%")]
             out["identitiesonly"] = ["yes"]
-        others = [b for b in relevant(row.doc.blocks(), row.block, row.alias) if b.index != row.block.index]
+        others = [b for b in self.near(row.doc, row.block, row.alias) if b.index != row.block.index]
         if way.jump == "none" and any(get_values(b, "proxycommand") for b in others):
             out["proxycommand"] = ["none"]  # ProxyJump none doesn't stop those in OpenSSH 9.6
             if has("proxyjump"):
@@ -15712,10 +15757,10 @@ class App:
         lines: list[Text] = []
         for key, values in list(options.items()):
             label, old = FIELD[key].label, get_values(row.block, key)
-            winner = find_shadow(self.doc, row.block, key, row.alias)
+            winner = find_shadow(row.doc, row.block, key, row.alias, self.near(row.doc, row.block, row.alias))
             if values and winner and not any(winner is ln for ln in row.block.options):
                 del options[key]
-                lines.append(f"Not {label}: line {self.doc.lineno(winner)} sets it first, and ssh takes the first one.")
+                lines.append(f"Not {label}: {self.line_name(winner)} sets it first, and ssh takes the first one.")
                 continue
             new = [v for v in values if v not in old]
             gone = [v for v in old if v not in values]
@@ -15724,7 +15769,7 @@ class App:
         if not options:
             self.message(" ".join(str(ln) for ln in lines))
             return
-        more, where = inherited(self.doc, row.block, "identityfile", row.alias)
+        more, where = inherited(row.doc, row.block, "identityfile", row.alias, self.near(row.doc, row.block, row.alias))
         if "identityfile" in options and more:
             lines += ["", f"ssh keeps offering the keys from {where} too, those add up."]
         others = [p for p in row.block.patterns if p != row.alias]

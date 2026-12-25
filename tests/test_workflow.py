@@ -279,13 +279,13 @@ class EditingTests(EditCase):
         t.send("a", "Port 99999 ssh rejects this")
         t.wait_for("1 error, can't save")
 
-    def test_included_host_shows_only_its_own(self):
+    def test_included_host_gets_the_defaults_too(self):
         inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
         t = self.start(f"Include {inc}\nHost *\n  User other\n  Compression yes\n")
         self.pick(t, "db1", "e")
         t.wait_for("Read-only, from ~/work")
         self.assertNotIn("ignored", t.redraw())
-        self.assertNotIn("from Defaults", t.screen())
+        t.wait_for("[-] yes, from Defaults in ~/.ssh/config")
         t.wait_for("User admin")
 
 

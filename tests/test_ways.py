@@ -102,7 +102,9 @@ class CommandTests(WaysCase):
                            (host + "  ProxyCommand x\n", {"proxycommand": [], "proxyjump": ["none"]})):
             with self.subTest(text):
                 row = m.host_rows(doc(text), [])[0]
-                self.assertEqual(m.App.way_keeps(m.App.__new__(m.App), row, m.Way(jump="none")), want)
+                app = m.App.__new__(m.App)
+                app.doc, app.sources, app.store = row.doc, [], mock.Mock(target=self.config)
+                self.assertEqual(app.way_keeps(row, m.Way(jump="none")), want)
                 for key, values in want.items():
                     m.set_values(row.doc, row.doc.blocks()[1], key, values)
                 write(self.config, row.doc.to_bytes().decode())

@@ -331,11 +331,31 @@ class JumpTests(ListCase):
         t.wait_for("This is line 1.")
         t.send(ESC, "Read-only")
 
-    def test_other_files(self):
+    def test_from_an_included_file_to_the_config(self):
         inc = write(os.path.join(self.home, "work"), "Host w1\n  User x\n")
-        t = self.form("w1", f"Include {inc}\n")
+        t = self.form("w1", f"User top\nInclude {inc}\nHost *\n  Compression yes\n")
+        t.wait_for("User x ignored, see line 1 of ~/.ssh/config")
+        t.wait_for("Compress traffic [-] yes, from Defaults in ~/.ssh/config")
+        self.pick(t, "Compress traffic", "l")
+        t.wait_for("This is line 4.")
+        t.send(" ", "[ ] no")  # this one is ours to edit
+        t.send(ESC, "Read-only")
+        t.wait_for("Compress traffic [-] no, from Defaults in ~/.ssh/config")
+
+    def test_from_the_config_to_an_included_file(self):
+        inc = write(os.path.join(self.home, "work"), "\nHost *\n  User x\n  Port 5\n")
+        t = self.form("a", f"Include {inc}\nHost a\n  User me\nHost b\n  User me\n")
+        t.wait_for("User me ignored, see line 3 of ~/work")
+        t.wait_for("Port 5, from Defaults in ~/work")
         self.pick(t, "User", "l")
-        t.wait_for("Settings from other files aren't compared")
+        t.wait_for("This is line 3.")
+        t.wait_for("Read-only, from ~/work")
+        t.send(ESC, "User me ignored")
+        t.send(ESC, "Enter connect")
+        t.wait_for("User me ignored, see line 3 of ~/work")  # the preview
+        t.send("*", "2 marked")
+        t.send("e", "2 marked hosts")
+        t.wait_for("Port 5, from Defaults in ~/work")
 
     def test_shows_what_cant_be_edited(self):
         app = m.App.__new__(m.App)

@@ -102,7 +102,7 @@ At startup, a journal nobody holds a lock on means a save got cut off. Show whic
 Each step keeps every test passing.
 
 1. Stand-ins: check edited files through the main config. Nothing changes on screen
-2. Several documents: rows, inherited values, `Ledger` and undo know which file they're about
+2. Several documents: rows, inherited values, `Ledger` and undo know which file they're about. All but undo is in, and forms already show what comes from which file
 3. Saving several files: journal, order, recovery. Tested on its own, killed at every step, before anything uses it
 4. `E` and its form, title bar, headings, save dialog
 5. Delete, copy, groups, sharing within a file, marks, notes

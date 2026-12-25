@@ -242,6 +242,7 @@ Shell history (`I`):
 - Their hosts get a section per file, with its name and "read-only" in the heading. Filter and `Enter` work; `E` opens the form read-only; `D` says which file to edit.
 - **[call]** List hosts only from `Include` lines in the preamble or under `Host *`. Under any other block, ssh applies the included file only when that block matches, so listing its hosts would mislead. Show those lines read-only in the block's form instead.
 - `User` values from included files feed the user picker.
+- The form and the preview count included files where ssh reads them: a value can come from one, or be ignored because of one. That goes both ways, a host from an included file shows what it gets from the config. Files ssh only reads for some hosts aren't compared.
 
 ### Order matters
 
