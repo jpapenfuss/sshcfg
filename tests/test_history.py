@@ -148,8 +148,8 @@ class RedoTests(HistoryCase):
         t.send("u", "Undid: Local forwards on a, now with 2 b:2.")
         self.assertIn("> 2 b:2", t.redraw())
         t.send(REDO, "Redid: Local forwards on a, now without 2 b:2.")
-        self.assertIn("1 a:1 │", t.redraw())
-        self.assertNotIn("2 b:2 │", t.screen())
+        self.assertIn("│ 1 a:1 port", t.redraw())
+        self.assertNotIn("│ 2 b:2 port", t.screen())
         t.send(REDO, "Nothing to redo.")
 
     def test_saving_keeps_it(self):

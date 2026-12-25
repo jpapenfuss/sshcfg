@@ -71,12 +71,12 @@ class ListPopupTests(EditCase):
         t.wait_for("Nothing to remove here.")
 
     def test_clearing_an_entry(self):
-        t = self.open()
-        self.pick(t, "9090")
+        t = self.open("Host a\n  SendEnv X\n  SendEnv Y\n", "Send variables")
+        self.pick(t, "Y")
         t.wait_for("Enter accept")
         self.type(t, "")
         t.wait_for("Left as it was. D removes it.")
-        t.wait_for("> 9090 localhost:90")
+        t.wait_for("> Y")
 
 
 class UnsetTests(EditCase):

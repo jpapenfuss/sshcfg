@@ -85,7 +85,7 @@ class PickerTests(EditCase):
         t = self.edit("nas", MESSY.replace("  Port 2022\n", "  LocalForward 2 b:2\n"))
         self.pick(t, "Local forwards", " ")
         t.wait_for("Esc done")
-        t.send(" ", "Enter accept")
+        t.send(" ", "Use this forward")
         t.send("\x1b")
         t.redraw()
         t.send("x", "Removed 2 b:2")
