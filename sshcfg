@@ -4888,6 +4888,519 @@ def host_key_lines(name: str, path: str) -> list[tuple[int, str]]:
             re.findall(r"^# Host .* found: line (\d+) *\n(.*)$", run.stdout, re.M)]
 
 
+# --- testing hosts ---
+#
+# Real ssh logs in and we stop it right there, so no shell, command or forward ever starts. It reads a config of ours
+# with a few settings in front of theirs. Options on the command line won't do: ssh doesn't hand those on to jump hosts.
+
+TEST_TICK = 50  # ms between looks at the running ones
+TESTS_AT_ONCE = 8
+TESTS_PER_SERVER = 3  # sshd drops logins if too many are pending, and a jump host gets one for every host behind it
+TEST_ANSWER = 10  # seconds for a server to answer, if the config doesn't say
+TEST_LOGIN = 15  # and on top of that for logging in
+HANDFUL = 5  # more than this and we ask first
+# the first value wins, so these beat whatever the config says. LogLevel is for jump hosts, the test itself has its own
+TEST_FIRST = (
+    "BatchMode yes", "StrictHostKeyChecking yes", "UpdateHostKeys no", "CheckHostIP no", "AddKeysToAgent no",
+    "ControlMaster no", "PermitLocalCommand no", "RemoteCommand none", "ClearAllForwardings yes", "ForwardAgent no",
+    "ForwardX11 no", "Tunnel no", "ConnectionAttempts 1", "VisualHostKey no", "LogLevel INFO")
+
+
+class Verdict(NamedTuple):
+    """How a test went."""
+    kind: str  # works, asks (it will once you connect), fails, or none if it never got tested
+    text: str  # for the list
+    why: str  # what it means and what to do about it
+    key: str = ""  # the setting to look at if it fails
+    said: tuple[str, ...] = ()  # ssh's own words
+
+
+class HostTest:
+    """One host on the test screen."""
+    def __init__(self, row: Row) -> None:
+        """row has to have an alias."""
+        self.row = row
+        self.alias = row.alias or ""
+        self.verdict: Verdict | None = None  # None until it's done
+        self.plan: TestPlan | None = None  # None until ssh -G said how it connects
+        self.started = 0.0  # monotonic time, 0 while it waits
+        self.took = 0.0  # seconds, once it's done
+
+
+class TestPlan(NamedTuple):
+    """What we need to know about a host to test it."""
+    values: dict[str, list[str]]  # from ssh -G
+    hops: list[Hop]  # nearest first
+    server: str  # the one this machine connects to itself, or the command that does
+    answer: int  # seconds to wait for one
+
+
+class TestRun(NamedTuple):
+    """A process of ours, and what it's for."""
+    process: subprocess.Popen[bytes]
+    test: HostTest
+    asking: tuple[str, tuple[str, ...]] | None  # the host and arguments of an ssh -G, None for the real thing
+    files: str  # what its output files start with
+    log: str  # the file with ssh's own messages, empty for ssh -G
+    until: float  # monotonic time
+
+
+class _NotAsked(Exception):
+    """ssh -G has to run first. Carries the host and the arguments."""
+
+
+def _with_reason(reason: str, port: str) -> tuple[str, str, str]:
+    """Why a connection failed: for the list, in full, and the setting to look at. reason is the system's text."""
+    low = reason.lower()
+    if "refused" in low:
+        return "connection refused", (f"The machine is there, but nothing listens on port {port}. ssh may not be "
+                                      "running, or it uses another port."), "port"
+    if "timed out" in low:
+        return "timed out", "The machine may be off, the address wrong, or a firewall in between.", "hostname"
+    if re.search("no route|unreachable|host is down", low):
+        return "no way to get there", "Check the address, and that you're on the right network or VPN.", "hostname"
+    if re.search("not known|name resolution|no address|nodename", low):
+        return "name not found", "Check the address, and that you're on the right network or VPN.", "hostname"
+    return clean_end(reason), "Check the address and port.", "hostname"
+
+
+def clean_end(text: str) -> str:
+    """One of ssh's messages, ready to go inside a sentence."""
+    return text.strip().rstrip(".")
+
+
+def _key_names(log: str, what: str) -> list[str]:
+    """The keys in ssh's debug lines that start with what, by file or by their comment in the agent."""
+    names = re.findall(rf"^debug1: {what} (?:public )?key: (.+?) \S+ SHA256:", log, re.M)
+    return list(dict.fromkeys(tilde(name) for name in names))
+
+
+def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
+    """Find what stopped ssh in its messages. hop: they're from a jump host's ssh, not the one for the host itself."""
+    values, hops = plan.values, plan.hops
+    port = values.get("port", ["22"])[0]
+    whose = "jump host " if hop else ""
+
+    def named(host: str) -> str:
+        """The jump host a message is about, or the address if it's the host itself."""
+        if not hop:
+            return host
+        return next((h.name for h in hops if host in (h.name, h.address)), hops[0].name if len(hops) == 1 else host)
+
+    def find(pattern: str) -> re.Match[str] | None:
+        return re.search(pattern, text, re.M)
+
+    m = find(r"^channel \d+: open failed: ([^:\n]+): ?(.*)$")
+    if hop and m:
+        via = hops[-1].name if hops else "the jump host"
+        if "prohibited" in m[1]:
+            return Verdict("fails", f"not reachable from {via}, not allowed",
+                           f"{via} lets you in, but doesn't let you go on to this host. Ask whoever runs it.",
+                           "proxyjump")
+        short, why, key = _with_reason(m[2] or m[1], port)
+        return Verdict("fails", f"not reachable from {via}, {short}",
+                       f"{via} works, but can't get to this host. {why}", key)
+    m = find(r"Could not resolve hostname (.*?): ")
+    if m:
+        return Verdict("fails", f"{whose}name not found", f"There's no address for {m[1]}. Check the spelling, and "
+                       "that you're on the right network or VPN.", "proxyjump" if hop else "hostname")
+    m = find(r"^ssh: connect to host (.+) port (\d+): (.+)$")
+    if m:
+        short, why, key = _with_reason(m[3], m[2])
+        late = short == "timed out"
+        return Verdict("fails", f"{whose}{short}" if late else f"{whose}not reachable, {short}",
+                       f"{named(m[1])}, port {m[2]}: {clean_end(m[3])}. {why}", "proxyjump" if hop else key)
+    if find("REVOKED HOST KEY"):
+        return Verdict("fails", f"{whose or 'host '}key revoked", "The server's key is on a list of ones not to trust "
+                       "anymore. Don't connect before you've asked whoever runs it.", "hostname")
+    if find("HOST IDENTIFICATION HAS CHANGED"):
+        m = find(r"^Offending .*key in (.+):(\d+)")
+        at = f" The old one is in {tilde(m[1])}, line {m[2]}." if m else ""
+        return Verdict("fails", f"{whose or 'host '}key changed", "This isn't the key the server had before. It may "
+                       "have been set up again, or something else is answering in its place. Ask whoever runs it "
+                       f"first.{at}",
+                       "proxyjump" if hop else "hostname")
+    m = find(r"^No (\S+) host key is known for (.+?) and you")
+    if m or find("^Host key verification failed"):
+        takes = not hop and values.get("stricthostkeychecking", [""])[0] in ("accept-new", "no", "false", "off")
+        shown = find(r"^debug1: Server host key: \S+ (\S+)")
+        return Verdict("asks", f"{whose or 'host '}key unknown", (
+            f"The {whose or 'server'}".strip() + " answers, but ssh doesn't know its key yet. " + (
+                "Connecting adds it without asking, that's how it's set up here." if takes else
+                "Connect to see the key and say if it's the right one.")
+            + (f" It's {shown[1]}" if shown and not hop else "")))
+    m = find(r"^(?:.*@)?(.*?):? ?Permission denied \(([^)]*)\)")
+    if m:
+        ways, keys = m[2].split(","), [] if hop else _key_names(text, "Offering")
+        good = [] if hop else _key_names(text, "Server accepts")
+        broken = find(r'^Load key "(.+)": (.+)$')
+        cant = f" ssh couldn't use {tilde(broken[1])}: {clean_end(broken[2])}." if broken else ""
+        failed = find(r"^sign_and_send_pubkey: signing failed for .*: (.+)$")
+        if failed:
+            cant += f" Signing with the key failed: {clean_end(failed[1])}."
+        by = f"The jump host {named(m[1])}" if hop else "The server"
+        if find(r"^(?:debug1: )?Authenticated using .* with partial success"):
+            return Verdict("asks", "needs a password or code", "The server took your key, and wants a second step "
+                           "after that. Connect and it asks.")
+        if good and not cant:
+            return Verdict("asks", "needs a passphrase", f"The server takes {good[-1]}. ssh asks for that key's "
+                           "passphrase when you connect.")
+        if {"password", "keyboard-interactive"} & set(ways):
+            tried = f" It didn't take {few(keys)}." if keys and not good else ""
+            return Verdict("asks", f"{whose}needs a password",
+                           f"{by} answers, and asks for a password when you connect.{tried}{cant}")
+        if hop:
+            return Verdict("fails", "jump host refused your key", f"{by} only takes keys, and yours isn't one it "
+                           "knows. Test or edit it by itself.", "proxyjump")
+        offered = f"none of these is one it knows: {few(keys, 5)}" if keys else "ssh had none to offer"
+        return Verdict("fails", "key refused", f"The server only takes keys, and " + (
+            offered if not cant else "yours can't be used") + f".{cant} Check the key and the user, "
+            f"{values.get('user', ['?'])[0]}. The server needs the .pub half.", "identityfile")
+    if find("Too many authentication failures"):
+        return Verdict("fails", f"{whose}too many wrong keys", "ssh offered more keys than the server puts up with. "
+                       "Pick the right one, and turn on Only offer these keys.", "proxyjump" if hop else "identityfile")
+    m = find(r"^Unable to negotiate with .*?: (no matching .*?) found\. Their offer: (.*)$")
+    if m:
+        return Verdict("fails", f"{whose}{m[1]}", "ssh and the server have nothing in common there, usually because "
+                       f"one is a lot older. The server offers {m[2]}.", "proxyjump" if hop else "hostname")
+    if find("timed out during banner exchange"):
+        return Verdict("fails", f"{whose}timed out", "Something accepts the connection but doesn't answer like an ssh "
+                       "server. Check the port.", "proxyjump" if hop else "port")
+    return None
+
+
+def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdict:
+    """Make sense of a finished test. log is what its ssh said, err what jump hosts and proxy commands did.
+
+    Banners from servers end up in err too, so nothing in there can make a test pass. late: we ran out of patience.
+    """
+    log, err = log.replace("\r", ""), err.replace("\r", "")
+    values = plan.values
+    user, host, port = (values.get(k, ["?"])[0] for k in ("user", "hostname", "port"))
+    said = tuple(l for l in f"{log}\n{err}".split("\n") if l and not l.startswith("debug"))[-40:]
+    if re.search("^Authenticated to ", log, re.M):
+        keys = _key_names(log, "Server accepts")
+        return Verdict("works", "works", f"Logged in as {user} at {host}, port {port}"
+                       + (f", with {keys[-1]}" if keys else "")
+                       + (f", through {' and '.join(h.name for h in plan.hops)}" if plan.hops else "")
+                       + ". It left again without running anything.", said=said)
+    met = re.search("^debug1: Remote protocol version", log, re.M)
+    proxied = plan.hops or values.get("proxycommand", ["none"])[0] != "none"
+    found = _login_trouble(err, plan, True) if proxied and not met else None
+    found = found or _login_trouble(log, plan, False)
+    if late and (not found or found.kind != "asks"):
+        keys = _key_names(log, "Server accepts")
+        if keys:
+            found = Verdict("asks", "waits for your key", f"The server takes {keys[-1]}, but nothing confirmed "
+                            "using it. If it's a security key it wants a touch, so connect and do that.")
+        elif met:
+            found = Verdict("fails", "timed out", "The server answered, but logging in took too long. It may be busy.")
+        elif not found:
+            found = Verdict("fails", "timed out", f"No answer from {host}, port {port}. The machine may be off, the "
+                            "address wrong, or a firewall in between.", "proxyjump" if plan.hops else "hostname")
+    if not found and proxied and not met:
+        last = next((clean_end(l) for l in reversed(err.split("\n")) if l.strip()), "")
+        what = "jump host failed" if plan.hops else "proxy command failed"
+        found = Verdict("fails", what, f"It ended before the server answered{': ' + last if last else ''}.",
+                        "proxyjump" if plan.hops else "proxycommand")
+    if not found and re.search("^(kex_exchange_identification|Connection (closed|reset)|Received disconnect)",
+                               log, re.M):
+        found = Verdict("fails", "server hung up", "It answered and closed the connection before the login. It may be "
+                        "busy, or only let some addresses in.", "hostname")
+    if not found:
+        found = Verdict("fails", "failed",
+                        f"ssh says: {clean_end(said[-1])}." if said else "ssh ended without a reason.")
+    return found._replace(said=said)
+
+
+def quiet_proxy(command: str, config: str) -> str:
+    """The same proxy command, but an ssh in it won't ask or change anything either. Others stay as they are.
+
+    config is the -F for it, empty to leave that alone. A later -F in the command still wins.
+    """
+    m = re.match(r"\s*(?:exec\s+)?(?:[^\s'\"]*/)?ssh(?=\s)", command)
+    if not m:
+        return command
+    options = "".join(f" -o {o.replace(' ', '=')}" for o in TEST_FIRST)
+    return m[0] + (f" -F {config}" if config else "") + options + command[m.end():]
+
+
+@contextmanager
+def signals_later() -> Iterator[None]:
+    """Hold back whatever a signal would do, so a process can't start without us remembering it.
+
+    Not signals_held(), a program started in there would never see those signals.
+    """
+    came: list[int] = []
+    old = {s: signal.signal(s, lambda n, _: came.append(n)) for s in (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)}
+    try:
+        yield
+    finally:
+        for s, handler in old.items():
+            signal.signal(s, signal.SIG_DFL if handler is None else handler)
+        if came:
+            os.kill(os.getpid(), came[0])
+
+
+class Tester:
+    """Runs the tests, a few at a time. pump() does all the work, so call it often. close() leaves nothing behind.
+
+    Every ssh gets its own process group, which takes jump hosts and proxy commands along when we kill it. That also
+    means it has no terminal, so nothing it starts can ask there.
+    """
+    def __init__(self, data: bytes, commands: bool, given: bool) -> None:
+        """Set up a private folder. data is the whole config. OSError if that fails.
+
+        commands: they agreed to Match exec. given: the config came from -F, so ssh in a proxy command doesn't read it.
+        """
+        self.given = given
+        self.tests: list[HostTest] = []
+        self.runs: list[TestRun] = []
+        self.ending: list[tuple[subprocess.Popen[bytes], float]] = []  # told to stop, and when we stop being nice
+        self.changed = True  # is there anything new to show
+        self.shown = 0.0  # monotonic time of the last look at it
+        self.count = 0  # for file names
+        self.env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_ASKPASS")}
+        self.env["SSH_ASKPASS_REQUIRE"] = "never"  # or no terminal means a window that asks
+        # older ones don't know it, and would refuse to start. With it in a config ssh slips away into the background
+        fork = FIELD["port"]._replace(name="ForkAfterAuthentication", key="forkafterauthentication", type="bool",
+                                      choices=())
+        self.first = TEST_FIRST + (() if unsupported([fork]) else ("ForkAfterAuthentication no",))
+        # ssh pastes our path into a shell command for jump hosts, without quotes
+        where = tempfile.gettempdir()
+        safe = re.fullmatch(r"[\w/.+-]+", where, re.A)
+        self.dir = tempfile.mkdtemp(prefix="sshcfg-test-", dir=where if safe else "/tmp")
+        try:
+            self.load(data, commands)
+        except BaseException:
+            self.close()
+            raise
+
+    def load(self, data: bytes, commands: bool) -> None:
+        """Take this version of the config from now on, and forget what ssh -G said about the last one."""
+        self.data, self.commands = data, commands
+        self.config = os.path.join(self.dir, "config")
+        with open(self.config, "wb") as f:
+            f.write(data)
+        self.asked: dict[tuple[str, tuple[str, ...]], dict[str, list[str]] | Verdict] = {}
+        for t in self.tests:
+            t.plan = None
+
+    def left(self) -> int:
+        """How many aren't done."""
+        return sum(not t.verdict for t in self.tests)
+
+    def pulse(self) -> bool:
+        """pump(), and whether to draw the screen again: something changed, or the seconds are still counting."""
+        self.pump()
+        now = time.monotonic()
+        if self.changed or (self.runs and now - self.shown > 0.25):
+            self.changed, self.shown = False, now
+            return True
+        return False
+
+    def pump(self) -> None:
+        """See what finished and start the next ones. Only a few at a time, the keys wait for this."""
+        now = time.monotonic()
+        for process, until in self.ending[:]:
+            if process.poll() is not None or now > until:
+                self._signal(process, signal.SIGKILL)  # also gets what outlived it
+                if process.poll() is not None:
+                    self.ending.remove((process, until))
+        for run in self.runs[:]:
+            self._look(run)
+        waiting = [t for t in self.tests if not t.verdict and not t.started]
+        room, asking = 2, sum(bool(r.asking) for r in self.runs)
+        servers = Counter(r.test.plan.server for r in self.runs if r.test.plan)
+        busy = {id(r.test) for r in self.runs}
+        for t in waiting:
+            if not room:
+                break
+            if id(t) in busy:
+                continue
+            if not t.plan:
+                # Match exec commands don't have to run on top of each other
+                if asking < (1 if self.commands else 4):
+                    asked = self._prepare(t)
+                    asking += asked
+                    room -= asked
+                if not t.plan:
+                    continue
+            if sum(servers.values()) < TESTS_AT_ONCE and servers[t.plan.server] < TESTS_PER_SERVER:
+                servers[t.plan.server] += 1
+                room -= 1
+                self._connect(t, t.plan)
+
+    def _prepare(self, t: HostTest) -> bool:
+        """Work out the plan from what ssh -G said so far. True if that takes another one, which is running now."""
+        def ask(host: str, args: tuple[str, ...]) -> dict[str, list[str]]:
+            """What it said about a host. Hosts behind the same jump host share the answer."""
+            if (host, args) not in self.asked:
+                raise _NotAsked(host, args)
+            got = self.asked[host, args]
+            if isinstance(got, dict):
+                return got
+            return {"loop": []} if "jumps through itself" in got.text else {}
+        try:
+            values = ask(t.alias, ())
+            refused = self.asked[t.alias, ()]
+            if isinstance(refused, Verdict):
+                self._done(t, refused)
+                return False
+            hops = jump_chain(values.get("proxyjump", [""])[0], t.alias, ask)
+        except _NotAsked as e:
+            host, args = e.args
+            return self._start(t, ["-F", self.config, "-T", "-G", *args, "--", host], SSH_TIMEOUT, (host, args))
+        first = hops[0] if hops else None
+        command = first.command if first else values.get("proxycommand", [""])[0]
+        server = command if command not in ("", "none") else (first.address or first.name) if first else \
+            values.get("hostname", [t.alias])[0]
+        own = values.get("connecttimeout", ["none"])[0]
+        # theirs counts, that's how long they'd wait. Otherwise every jump host gets some time too
+        t.plan = TestPlan(values, hops, server.lower(), min(int(own), 60) if own.isdigit() and int(own) else
+                          TEST_ANSWER * (len(hops) + 1))
+        return False
+
+    def _connect(self, t: HostTest, plan: TestPlan) -> None:
+        """Start the real thing."""
+        self.count += 1
+        path = os.path.join(self.dir, str(self.count))
+        lines = list(self.first)
+        own = plan.values.get("proxycommand", [""])[0]
+        for name, command in [(t.alias, own)] + [(h.name, h.command) for h in plan.hops]:
+            quiet = quiet_proxy(command, "" if self.given else path)
+            if quiet != command:
+                lines += [f"Host {quote_arg(name)}", f"ProxyCommand {quiet}"]
+        # the end is for whoever doesn't set one, jump hosts mostly
+        lines += ["Host *", f"Include {self.config}", "Host *", f"ConnectTimeout {TEST_ANSWER}"]
+        try:
+            with open(path, "wb") as f:
+                f.write("\n".join(lines + [""]).encode("utf-8", "surrogateescape"))
+        except OSError as e:
+            self._done(t, Verdict("none", "not tested", f"Can't write to {self.dir}: {e.strerror}."))
+            return
+        t.started = time.monotonic()
+        # its own log, so nothing a server or proxy command prints can pass for it.
+        # A connection that's already open would say nothing about logging in, but jump hosts can use theirs
+        self._start(t, ["-F", path, "-E", path + ".log", "-N", "-T", "-o", "LogLevel=DEBUG1", "-o", "ControlPath=none",
+                        "-o", f"ConnectTimeout={plan.answer}", "--", t.alias], plan.answer + TEST_LOGIN,
+                    log=path + ".log")
+
+    def _start(self, t: HostTest, args: list[str], limit: float,
+               asking: tuple[str, tuple[str, ...]] | None = None, log: str = "") -> bool:
+        """Run ssh for a test. False if it won't start, and then the test is over. The rest is for TestRun."""
+        self.count += 1
+        files = os.path.join(self.dir, str(self.count))
+        # same trick as in _ssh_g(). For the real thing a proxy command needs the shell
+        env = {**self.env, "SHELL": NO_SHELL} if asking and not self.commands else self.env
+        try:
+            with open(files + ".out", "wb") as out, open(files + ".err", "wb") as err, signals_later():
+                process = subprocess.Popen(["ssh", *args], stdin=subprocess.DEVNULL, stdout=out, stderr=err, env=env,
+                                           start_new_session=True)
+                self.runs.append(TestRun(process, t, asking, files, log, time.monotonic() + limit))
+        except (OSError, ValueError) as e:  # ValueError is a NUL in the alias
+            why = "ssh not found" if isinstance(e, FileNotFoundError) else getattr(e, "strerror", None) or str(e)
+            self._done(t, Verdict("none", "not tested", f"Can't run ssh: {why}."))
+            return False
+        self.changed = self.changed or not asking
+        return True
+
+    @staticmethod
+    def _slurp(path: str) -> str:
+        """What's in one of our files so far. Empty if ssh hasn't made it yet."""
+        try:
+            with open(path, "rb") as f:
+                return f.read(1 << 20).decode("utf-8", "replace")
+        except OSError:
+            return ""
+
+    def _look(self, run: TestRun) -> None:
+        """Did it get anywhere?"""
+        ended = run.process.poll() is not None
+        late = not ended and time.monotonic() > run.until
+        if run.asking:
+            if ended or late:
+                self.runs.remove(run)
+                self._stop(run.process)
+                self.asked[run.asking] = _read_g(self._slurp(run.files + ".out")) if run.process.returncode == 0 else \
+                    self._refused(self._slurp(run.files + ".err"), late)
+            return
+        said = self._slurp(run.log)
+        if ended or late or "\nAuthenticated to " in said:
+            assert run.test.plan  # or it wouldn't have started
+            self.runs.remove(run)
+            self._stop(run.process)
+            self._done(run.test, judge_test(said, self._slurp(run.files + ".err"), run.test.plan, late))
+
+    def _refused(self, err: str, late: bool) -> Verdict:
+        """Why ssh -G had nothing to say."""
+        if late:
+            return Verdict("none", "not tested", "ssh took too long to read the config.")
+        if f'Shell "{NO_SHELL}"' in err:
+            return Verdict("none", "not tested", "The config runs commands now, with Match exec. T tests it again and "
+                           "asks about that first.")
+        lines = [l.replace(self.config, "the config").strip() for l in err.split("\n") if l.strip()]
+        if any("jumphost loop" in l for l in lines):
+            return Verdict("fails", "jumps through itself", "ssh won't connect like that. Set Jump through to none on "
+                           "the last one in the circle.", "proxyjump", tuple(lines))
+        text = next((l for l in lines if ": terminating, " not in l), "no reason given")
+        return Verdict("fails", "ssh rejects the config", f"ssh says: {clean_end(text)}.", "", tuple(lines))
+
+    def _done(self, t: HostTest, verdict: Verdict) -> None:
+        """Note down how it went."""
+        t.verdict, t.took = verdict, time.monotonic() - t.started if t.started else 0.0
+        self.changed = True
+
+    def again(self, t: HostTest) -> None:
+        """Put one back in line. It must be done."""
+        t.verdict, t.plan, t.started, t.took = None, None, 0.0, 0.0
+        self.changed = True
+
+    @staticmethod
+    def _signal(process: subprocess.Popen[bytes], signum: int) -> None:
+        """Send it to everything the process started. Fine if there's nobody left."""
+        with suppress(OSError):
+            os.killpg(process.pid, signum)
+
+    def _stop(self, process: subprocess.Popen[bytes]) -> None:
+        """Ask nicely, pump() makes sure of it."""
+        with signals_later():
+            self._signal(process, signal.SIGTERM)
+            self.ending.append((process, time.monotonic() + 0.5))
+
+    def pause(self) -> None:
+        """Kill what's running now. Those tests start over with the next pump()."""
+        with signals_later():  # or closing the window now could leave some running
+            for run in self.runs:
+                self._signal(run.process, signal.SIGTERM)
+            processes = [r.process for r in self.runs] + [p for p, _ in self.ending]
+            end = time.monotonic() + 0.3
+            while any(p.poll() is None for p in processes) and time.monotonic() < end:
+                time.sleep(0.005)
+            for p in processes:
+                self._signal(p, signal.SIGKILL)
+            for p in processes:
+                with suppress(subprocess.TimeoutExpired):  # stuck in the kernel, can't wait for that
+                    p.wait(1)
+            for run in self.runs:
+                run.test.started = 0.0
+            self.runs, self.ending, self.changed = [], [], True
+
+    def cancel(self) -> None:
+        """Stop now, and call the rest not tested."""
+        self.pause()
+        for t in self.tests:
+            if not t.verdict:
+                self._done(t, Verdict("none", "not tested", "You stopped before this one was done. T tests it."))
+
+    def close(self) -> None:
+        """Kill everything and remove our files."""
+        try:
+            self.pause()
+        finally:
+            shutil.rmtree(self.dir, ignore_errors=True)
+
+
 # --- saving ---
 
 class ChangedOnDisk(Exception):
@@ -6338,6 +6851,7 @@ KEYS = [
     Bind("list", "Hosts", "M", "Move it up or down in the file, or to a group. Renames groups too"),
     Bind("list", "Hosts", "V", "What ssh will really do for it"),
     Bind("list", "Hosts", "Y", "Install your public key on it, to log in without a password"),
+    Bind("list", "Hosts", "T", "Test if you can log in, without opening a session"),
     Bind("list", "Hosts", "I", "Find hosts to add in your shell history"),
     Bind("list", "Hosts", "K", "Your keys and who uses them. With Shift, k moves up"),
     Bind("list", "Hosts", "G", "Edit the defaults, for hosts that don't set their own", "defaults", "unfiltered", True),
@@ -6356,6 +6870,7 @@ KEYS = [
     Bind("marked", "Several hosts at once", "E", "Change a setting on all marked ones", "change marked"),
     Bind("marked", "Several hosts at once", "D", "Delete all marked ones", "delete marked"),
     Bind("marked", "Several hosts at once", "M", "Move all marked ones, or put them in a group", "move marked"),
+    Bind("marked", "Several hosts at once", "T", "Test if you can log in to the marked ones"),
     Bind("marked", "Several hosts at once", "/", "Filter, the marks stay", "filter"),
     Bind("marked", "Several hosts at once", "Esc", "Unmark all", "unmark"),
     Bind("marked", "Undo and save", "U, Ctrl-Z", "Undo the last change", "undo", "changed"),
@@ -6473,6 +6988,8 @@ class App:
     theirs: bytes | None = None  # what it said last time we read it
     answered: bytes | None = None  # the version they've already been asked about
     told: bytes | None = None  # same, for the message in forms
+    pulse: Callable[[], bool] | None = None  # key() runs it while it waits. True makes that return "", to draw again
+    due = False  # pulse wanted that, but a key came first
 
     def __init__(self, stdscr: curses.window, store: Store, config_arg: str | None, agreed: bool | None = None,
                  filter: str = "") -> None:
@@ -6597,7 +7114,25 @@ class App:
         Ctrl-C ends up in quit(), so this can raise SystemExit.
         """
         try:
-            key = self.scr.get_wch()
+            if self.pulse:
+                while True:
+                    self.due = self.pulse() or self.due
+                    # keys go first, or a busy pulse would never let one through
+                    self.scr.timeout(0 if self.due else TEST_TICK)
+                    asked = time.monotonic()
+                    try:
+                        key = self.scr.get_wch()
+                        break
+                    except curses.error:
+                        if self.due:
+                            self.due = False
+                            return ""
+                        if time.monotonic() - asked < TEST_TICK / 2000:  # too soon, so that's no timeout
+                            raise
+                    finally:
+                        self.scr.timeout(-1)
+            else:
+                key = self.scr.get_wch()
         except curses.error:
             # interrupted, or the terminal is gone for good
             self.errors += 1
@@ -11877,6 +12412,8 @@ class App:
             self.pick_order()
         elif key == "b":
             self.show_backups()
+        elif key == "t":
+            self.test_hosts(self.marked() or ([row] if row else []))
         return False
 
     def connect(self, row: Row) -> None:
@@ -12268,6 +12805,162 @@ class App:
         old = get_values(self.block(self.doc, row.block.index), "identityfile")
         if self.set(row.block.index, "identityfile", old + [path], row.alias) and not self.note:
             self.message(f"{said} {row.alias} uses it now. S saves that, U undoes it.", good=True)
+
+    # testing hosts
+
+    def test_data(self) -> tuple[bytes, bool, str]:
+        """The config to test with, unsaved edits and the system-wide one included.
+
+        Also whether it can run commands just by being read, and the path of the system-wide config if we had to leave
+        that out.
+        """
+        ssh_dir = os.path.join(ssh_home(), ".ssh")
+        sources, _, notes = load_includes(self.doc, ssh_dir)  # not self.sources, those can be old
+        # with -F ssh skips the system-wide file
+        system = None if self.config_arg else system_config()
+        both = with_system(self.doc, system, ssh_dir) if system else None
+        return (both or self.doc).to_bytes(), has_match_exec(self.doc, sources) or bool(notes), \
+            system if system and not both else ""
+
+    def may_test(self, count: int, commands: bool, more: Sequence[Text] = ()) -> bool:
+        """Ask before testing more than a handful, or if that runs commands. more goes below the text."""
+        lines: list[Text] = []
+        if count > HANDFUL:
+            lines += ["ssh logs in to each one and leaves again, without running anything there. Servers log that, and "
+                      "some block you for a while after too many failed logins.", *more]
+        if commands and not self.agreed:
+            lines += [""] * bool(lines) + ["The config has Match exec, or an Include sshcfg can't follow. Testing runs "
+                                           "any Match exec commands in it, same as connecting does."]
+        return not lines or self.confirm(f"Test {count_hosts(count)}?", lines, {"y": "test", "n": "cancel"}) == "y"
+
+    def test_hosts(self, rows: list[Row]) -> None:
+        """Log in to each of these and show how that went, without opening a session. Unsaved changes count."""
+        named: dict[str, Row] = {}
+        for r in rows:
+            if r.alias:
+                named.setdefault(r.alias, r)
+        if not named:
+            self.message(f"{rows[0].label}: can't test, it isn't a single host." if rows else "No host to test.")
+            return
+        data, commands, unread = self.test_data()
+        if not self.may_test(len(named), commands, self.hidden_text(rows) if len(rows) > 1 else []):
+            return
+        try:
+            tester = Tester(data, commands, bool(self.config_arg))
+        except OSError as e:
+            self.message(f"Can't test: {e.strerror}")
+            return
+        tester.tests = [HostTest(r) for r in named.values()]
+        self.pulse = tester.pulse
+        try:
+            with self.layer():
+                self.show_tests(tester, f"Without {unread}, sshcfg can't use that one here." if unread else "")
+        finally:
+            self.pulse = None
+            tester.close()
+
+    def show_tests(self, tester: Tester, warning: str) -> None:
+        """The list of tests while they run and after. warning goes above it once they're done."""
+        tests, at = tester.tests, 0
+        wide = min(24, max(cells(clean(t.alias)) for t in tests))
+        names = [pad(t.alias, wide) + "  " for t in tests]
+        colors = {"works": self.good, "asks": self.warn, "fails": self.bad, "none": self.dim}
+
+        def item(t: HostTest, name: str) -> Item:
+            """One host: how long it took so far, and how it went."""
+            v = t.verdict
+            took = t.took if v else time.monotonic() - t.started if t.started else 0
+            clock = f"{took:.1f} s" if v and took else f"{took:.0f} s" if t.started and not v else ""
+            text, attr = (v.text, colors[v.kind]) if v else ("testing" if t.started else "waiting", self.dim)
+            return Item([(name, 0), (clock.rjust(6) + "  ", self.dim), (text, attr)], "", t.alias, v.why if v else "")
+
+        while True:
+            items = [item(t, name) for t, name in zip(tests, names)]
+            left = tester.left()
+            kinds = Counter(t.verdict.kind for t in tests if t.verdict)
+            counts = ", ".join(f"{kinds[k]} {text}" for k, text in (
+                ("works", "work" if kinds["works"] != 1 else "works"), ("asks", "will ask you something"),
+                ("fails", "don't work" if kinds["fails"] != 1 else "doesn't work"), ("none", "not tested")) if kinds[k])
+            above = f"Testing, {left} to go. {counts}" if left else f"{counts}. {warning}"
+            if self.store.modified(self.doc):
+                above = f"With your unsaved changes. {above}"
+
+            def paint(item: Item | None) -> tuple[int, int, int, int]:
+                """The screen around the list, with what the selected result means at the bottom."""
+                v = tests[next((i for i, x in enumerate(items) if x is item), 0)].verdict
+                enter = "" if not v else "Enter test again  " if v.kind == "none" else \
+                    "Enter its settings  " if v.kind == "fails" else "Enter connect  "
+                footer = enter + "Space details  T test again  " * bool(v) + ("Esc stop" if left else "Esc back")
+                y, height = self.frame(f"{tilde(self.store.target)} > Test", footer, above,
+                                       item.caption if item else "", item.help if item else "", 3)
+                return y, 1, height, self.scr.getmaxyx()[1] - 2
+
+            said = self.note, self.note_good, self.note_bad
+            at, key = self.menu(items, paint, at)
+            t = tests[at]
+            v = t.verdict
+            if key == "":
+                self.message(*said)  # nobody pressed anything, so they may still be reading it
+            elif key == ESC:
+                if not tester.left():
+                    return
+                tester.cancel()
+                if not any(t.verdict and t.verdict.kind != "none" for t in tests):
+                    self.message("Stopped.")
+                    return
+                self.message("Stopped. Esc again goes back to the list.")
+            elif (key in ENTER or key in (" ", "t", "T")) and not v:
+                self.message(f"{t.alias} isn't done yet.")
+            elif key == " " and v:
+                lines: list[Text] = [v.text[:1].upper() + v.text[1:], "", v.why]
+                if v.said:
+                    lines += ["", [("What ssh says:", self.dim)], *v.said]
+                self.confirm(t.alias, lines, {"c": "close"})
+            elif v and (key in ("t", "T") or (key in ENTER and v.kind == "none")):
+                data, commands, _ = self.test_data()
+                if (commands and tester.commands) or self.may_test(1, commands):
+                    self.reload_tests(tester, data, commands)
+                    tester.again(t)
+            elif key in ENTER and v:
+                self.open_test(tester, t, v)
+
+    def reload_tests(self, tester: Tester, data: bytes, commands: bool) -> None:
+        """Have the tests that are still to come use this config. The ones running start over if it's another one."""
+        try:
+            if data != tester.data or commands != tester.commands:
+                tester.pause()
+                tester.load(data, commands)
+        except OSError as e:
+            self.message(f"Still testing the old version, can't write the new one: {e.strerror}")
+
+    def open_test(self, tester: Tester, t: HostTest, v: Verdict) -> None:
+        """Connect to a host that was tested, or open its form if that can't work. The other tests wait."""
+        row = next((r for r in self.rows if r is t.row), None) or next(
+            (r for r in self.rows if r.alias == t.alias and r.source == t.row.source), None)
+        if not row:
+            self.message(f"{t.alias} isn't in the list anymore.")
+            return
+        self.pulse = None
+        tester.pause()
+        try:
+            if v.kind != "fails":
+                self.connect(row)
+                return
+            field = FIELD.get(v.key)
+            old = self.changed
+            if field and field.key not in self.hidden:
+                self.changed = field.group, pad(field.label, LABEL - 1) + " "  # the form opens there
+            ours, before, rows = self.changed, list(self.doc.lines), self.rows
+            self.edit_block(row.doc, row.block.index, row.alias, bool(row.source) or row.block.kind == "match",
+                            source=tilde(row.source or ""))
+            if self.changed is ours:
+                self.changed = old
+            if self.doc.lines != before:
+                t.row = self.follow(row, rows) or t.row
+                t.verdict = Verdict("none", "changed since", f"It was: {v.text}. T tests it with your changes.")
+                self.reload_tests(tester, self.test_data()[0], tester.commands)
+        finally:
+            self.pulse = tester.pulse
 
 
 # --- startup ---
