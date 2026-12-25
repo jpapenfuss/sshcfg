@@ -261,7 +261,7 @@ class FieldTests(EditCase):
         self.pick(t, "Use this forward")
         t.wait_for("9 h:1")
         self.save(t)
-        self.assertEqual(self.text(), "Host a\n  localforward=9 h:1 # web\n  LocalForward 2 h:2\n")
+        self.assertEqual(self.text(), "Host a\n  localforward=localhost:9 h:1 # web\n  LocalForward 2 h:2\n")
 
     def test_users(self):
         t = self.edit("bastion")

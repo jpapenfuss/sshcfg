@@ -81,11 +81,6 @@ class SaysTests(unittest.TestCase):
             with self.subTest(value):
                 self.assertEqual(m.forward_says(m.read_forward(key, value), scene()), want)
 
-    def test_gateway_ports_opens_the_ones_that_do_not_say(self):
-        for value, want in (("1 h:1", True), ("localhost:1 h:1", False)):
-            self.assertEqual("open to your network" in m.forward_says(
-                m.read_forward("localforward", value), scene(gateway=True)), want)
-
 
 class TroubleTests(unittest.TestCase):
     def trouble(self, value, key="localforward", skip=None, **given):
@@ -122,7 +117,6 @@ class TroubleTests(unittest.TestCase):
 
     def test_who_can_use_it(self):
         self.assertIn("without a password", self.trouble("*:8080 h:80"))
-        self.assertIn("without a password", self.trouble("8080 h:80", gateway=True))
         self.assertIn("has to allow that", self.trouble("*:8080 h:80", "remoteforward"))
 
     def test_sockets(self):
@@ -132,58 +126,53 @@ class TroubleTests(unittest.TestCase):
 
 
 class SceneTests(unittest.TestCase):
-    def scene(self, text, sources=(), alias="a", config="x"):
-        app = m.App.__new__(m.App)
-        app.doc, app.sources, app.config_arg = doc(text), list(sources), config
-        index = next((b.index for b in app.doc.blocks() if alias and alias in b.patterns), None)
-        return app.forward_scene(index, alias)
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = folder.name
 
-    def test_gateway_ports(self):
+    def scene(self, text, config="x"):
+        app = m.App.__new__(m.App)
+        app.doc, app.config_arg = doc(text), config
+        app.sources = m.load_includes(app.doc, self.folder)[0]
+        return app.forward_scene(next(b.index for b in app.doc.blocks() if "a" in b.patterns), "a")
+
+    def test_gateway_ports_anywhere(self):
         for text, want in (
-                ("Host a\n", False), ("Host a\n  GatewayPorts yes\n", True), ("Host a\n  GatewayPorts TRUE\n", True),
-                ("Host a\n  GatewayPorts false\n", False), ("Host b\n  GatewayPorts yes\nHost a\n", False),
-                ("Host a\n  GatewayPorts no\nMatch all\n  GatewayPorts yes\n", False),
-                ("Match all\n  GatewayPorts yes\nHost a\n  GatewayPorts no\n", None),
-                ("Match all\n  GatewayPorts no\nHost a\n", False),
-                ("Host a\nMatch all\n  GatewayPorts yes\n", None),
-                ("Host a\nMatch all\n  Include x%h\n", None), ("Include x%h\nHost a\n", None),
-                ("Host a\n  GatewayPorts yes\n  Include x%h\n", True)):
+                ("Host a\n", False), ("Host a\n  GatewayPorts false\n", False), ("Host a\n  GatewayPorts No\n", False),
+                ("Host a\n  GatewayPorts yes\n", True), ("Host a\n  GatewayPorts TRUE\n", True),
+                ("Host a b\nHost b\n  GatewayPorts yes\n", True), ("Host a\nMatch all\n  GatewayPorts yes\n", True),
+                ("CanonicalizeHostname yes\nHost a\nHost a.example.com\n  GatewayPorts yes\n", True),
+                ("Host a\n  GatewayPorts no\nHost b\n  GatewayPorts yes\n", True),
+                ("Host a\nHost b\n  Include x%h\n", True), ("Host a\n  Include nothing-here\n", False)):
             with self.subTest(text):
                 self.assertIs(self.scene(text).gateway, want)
 
-    def test_defaults_reach_other_hosts(self):
-        self.assertIsNone(self.scene("Host a\n  GatewayPorts yes\nHost *\n  Port 1\n", alias=None).gateway)
-
     def test_included_files(self):
-        def included(text, body):
-            d = doc(text)
-            source = m.Source("/x", doc(body), True, next(l for l in d.lines if l.key == "include"))
-            app = m.App.__new__(m.App)
-            app.doc, app.sources, app.config_arg = d, [source], "x"
-            return app.forward_scene(next(b.index for b in d.blocks() if "a" in b.patterns), "a").gateway
-        self.assertIsNone(included("Include /x\nHost a\n", "GatewayPorts true\n"))
-        self.assertFalse(included("Include /x\nHost a\n", "Host b\n  GatewayPorts yes\n"))
-        self.assertTrue(included("Host a\n  GatewayPorts yes\n  Include /x\n", "GatewayPorts no\n"))
+        for body, want in (("Host b\n  GatewayPorts true\n", True), ("GatewayPorts no\n", False),
+                           ("Include y%h\n", True)):
+            path = write(os.path.join(self.folder, "inc"), body)
+            with self.subTest(body):
+                self.assertIs(self.scene(f"Host a\nHost c\n  Include {path}\n").gateway, want)
 
     def test_system_config(self):
-        with tempfile.TemporaryDirectory() as folder:
-            write(os.path.join(folder, "d", "local"), "GatewayPorts yes\n")
-            path = write(os.path.join(folder, "ssh_config"), "Host *\n  Include d/*\n")
-            with mock.patch.object(m, "system_config", lambda: path):
-                self.assertIsNone(self.scene("Host a\n", config=None).gateway)
-                self.assertFalse(self.scene("Host a\n  GatewayPorts no\n", config=None).gateway)
-                self.assertFalse(self.scene("Host a\n", config="x").gateway)
+        write(os.path.join(self.folder, "d", "local"), "GatewayPorts yes\n")
+        path = write(os.path.join(self.folder, "ssh_config"), "Host *\n  Include d/*\n")
+        with mock.patch.object(m, "system_config", lambda: path):
+            self.assertTrue(self.scene("Host a\n", None).gateway)
+            self.assertFalse(self.scene("Host a\n", "x").gateway)
 
     def test_true_is_yes(self):
         s = self.scene("Host a\n  ExitOnForwardFailure true\n  StreamLocalBindUnlink True\n  User True\n")
         self.assertEqual((s.required, s.unlink, s.root), (True, True, False))
 
-    def test_unclear(self):
+    def test_only_a_line_without_an_address_is_unclear(self):
         f = m.read_forward("localforward", "1 h:1")
-        self.assertIn("GatewayPorts may open", m.forward_says(f, scene(gateway=None)))
-        self.assertIn("GatewayPorts decides", " ".join(m.forward_trouble(f, scene(gateway=None))))
-        for key, value in (("localforward", "localhost:1 h:1"), ("remoteforward", "1 h:1")):
-            self.assertNotIn("GatewayPorts", m.forward_says(m.read_forward(key, value), scene(gateway=None)))
+        self.assertIn("maybe open to your network", m.forward_says(f, scene(gateway=True)))
+        self.assertIn("settles it", " ".join(m.forward_trouble(f, scene(gateway=True))))
+        for key, value in (("localforward", "localhost:1 h:1"), ("remoteforward", "1 h:1"), ("localforward", "/a h:1")):
+            f = m.read_forward(key, value)
+            self.assertNotIn("network", m.forward_says(f, scene(gateway=True)))
 
 
 class FormTests(EditCase):
@@ -215,7 +204,7 @@ class FormTests(EditCase):
         t.wait_for("localhost:8080 here opens 10.0.0.9:80 as web1 sees it")
         t.send("\r", "Esc done")
         self.save(t)
-        self.assertEqual(self.text(), "Host web1\n    LocalForward 8080 10.0.0.9:80\n")
+        self.assertEqual(self.text(), "Host web1\n    LocalForward localhost:8080 10.0.0.9:80\n")
 
     def test_common_one_gets_a_free_port(self):
         t = self.list(text="Host web1\n\nHost b\n  LocalForward 5432 h:5432\n")
@@ -223,7 +212,7 @@ class FormTests(EditCase):
         t.send("\r", "> Add this forward")
         t.send("\r", "Esc done")
         self.save(t)
-        self.assertIn("LocalForward 5433 localhost:5432\n", self.text())
+        self.assertIn("LocalForward localhost:5433 localhost:5432\n", self.text())
 
     def test_address_with_a_port(self):
         t = self.list(text="Host web1\n")
@@ -239,7 +228,7 @@ class FormTests(EditCase):
         self.pick(t, "Use this forward")
         t.wait_for("Esc done")
         self.save(t)
-        self.assertEqual(self.text(), "Host web1\n  localforward=9090 [h]:http # x\n  LocalForward 2 b:2\n")
+        self.assertEqual(self.text(), "Host web1\n  localforward=localhost:9090 [h]:http # x\n  LocalForward 2 b:2\n")
 
     def test_looking_changes_nothing(self):
         t = self.list(text="Host web1\n  LocalForward 08080   [h]:http\n")
@@ -268,7 +257,7 @@ class FormTests(EditCase):
                     t.send(ESC, "Esc done")
                     self.assertNotIn("unsaved", t.redraw())
 
-    def unsure(self, text, says="Depends on GatewayPorts"):
+    def unsure(self, text, says="Maybe your network too"):
         """Never claims it's private, and picking that makes it so."""
         t = self.list(text=text)
         self.assertNotIn("localhost:8080 here", t.redraw())
@@ -284,7 +273,7 @@ class FormTests(EditCase):
         self.assertEqual(self.text(), text.replace(" 8080", " localhost:8080"))
 
     def test_gateway_ports_true(self):
-        self.unsure(WEB + "\nHost *\n  GatewayPorts True\n", "Anyone on your network, GatewayPorts is on")
+        self.unsure(WEB + "\nHost *\n  GatewayPorts True\n")
 
     def test_gateway_ports_in_a_match_block(self):
         self.unsure("Match user git\n  GatewayPorts yes\n\n" + WEB)
@@ -293,10 +282,30 @@ class FormTests(EditCase):
         inc = write(os.path.join(self.home, "work"), "GatewayPorts true\n")
         self.unsure(f"Include {inc}\n\n" + WEB)
 
-    def test_new_one_gets_it_spelled_out(self):
-        t = self.list(text="Match user git\n  GatewayPorts yes\n\nHost web1\n  Port 1\n")
-        t.send("\rredis", "opens port 6379")
-        t.send("\r", "As text localhost:6379 localhost:6379")
+    def test_gateway_ports_for_the_other_alias(self):
+        self.unsure("Host web1 b\n  LocalForward 8080 10.0.0.9:80\n\nHost b\n  GatewayPorts yes\n")
+
+    def test_gateway_ports_for_the_full_name(self):
+        self.unsure("CanonicalizeHostname yes\n\n" + WEB + "\nHost web1.example.com\n  GatewayPorts yes\n")
+
+    def test_socket_to_port_is_private(self):
+        t = self.list(text="Host web1\n  LocalForward /tmp/s h:80\n")
+        t.send("\r", "> Socket here")
+        self.fill(t, "Socket here", "9000")
+        t.wait_for("As text localhost:9000 h:80")
+
+    def test_to_a_proxy_and_back_is_private(self):
+        t = self.list(text="Host web1\n  LocalForward /tmp/s h:80\n")
+        t.send("\r", "> Socket here")
+        self.pick(t, "Direction")
+        self.pick(t, "( ) Use web1 as a proxy")
+        t.wait_for("Still needs port here")
+        self.fill(t, "Port here", "1080")
+        t.wait_for("As text localhost:1080")
+        self.pick(t, "Direction")
+        self.pick(t, "( ) Open something")
+        self.fill(t, "Address there", "h:80")
+        t.wait_for("As text localhost:1080 h:80")
 
     def test_open_it_up(self):
         t = self.list()
@@ -308,13 +317,6 @@ class FormTests(EditCase):
         t.send("y", "Esc done")
         self.save(t)
         self.assertIn("LocalForward *:8080 10.0.0.9:80\n", self.text())
-
-    def test_closing_with_gateway_ports(self):
-        t = self.list(text=WEB + "Host *\n  GatewayPorts yes\n")
-        t.send("\r", "Anyone on your network, GatewayPorts is on")
-        self.pick(t, "Who may use it")
-        self.pick(t, "( ) Only this machine")
-        t.wait_for("As text localhost:8080 10.0.0.9:80")
 
     def test_other_direction_moves_the_line(self):
         t = self.list(text="Host web1\n  LocalForward 1080 h:80\n  Port 1\n")
@@ -418,7 +420,7 @@ class FormTests(EditCase):
         self.pick(t, "Use this forward")
         t.wait_for("Moved it to Remote forwards on 2 hosts")
         self.save(t)
-        self.assertEqual(self.text(), "Host a\n  RemoteForward 9000 h:80\n\nHost b\n  RemoteForward 9000 h:80\n")
+        self.assertEqual(self.text(), "Host a\n  RemoteForward localhost:9000 h:80\n\nHost b\n  RemoteForward localhost:9000 h:80\n")
 
     def test_marked_hosts_with_different_ones_there(self):
         text = "Host a\n  LocalForward 1080 h:80\n  RemoteForward 1 h:1\n\nHost b\n  LocalForward 1080 h:80\n"
@@ -439,7 +441,7 @@ class FormTests(EditCase):
         self.assertIn("web2 uses port 8080 here too", screen)
 
     def test_new_direction_stays_private(self):
-        t = self.list("Remote forwards", "Match user git\n  GatewayPorts yes\n\nHost web1\n  RemoteForward 9000 h:80\n")
+        t = self.list("Remote forwards", "Host web1\n  RemoteForward 9000 h:80\n")
         t.send("\r", "Only the server itself")
         self.pick(t, "Direction")
         self.pick(t, "( ) Open something")
