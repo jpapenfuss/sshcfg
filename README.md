@@ -352,4 +352,6 @@ They drive the real program in a pseudo-terminal, with a fake `ssh` for connecti
 
 `run.py` runs several at a time and takes well under a minute. `python3 -m unittest discover -s tests` does the same one by one, in a minute or two. For a single class: `cd tests && python3 -m unittest test_edit.KeyTests`.
 
+Every function has a docstring and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy --scripts-are-modules --check-untyped-defs sshcfg`.
+
 The reasoning behind most decisions is in [the design doc](docs/superpowers/specs/2026-12-24-sshcfg-design.md).
