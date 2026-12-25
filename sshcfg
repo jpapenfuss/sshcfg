@@ -4715,7 +4715,7 @@ KEYS = [
     Bind("form", "Where a value comes from", "V", "What ssh will really do for this host"),
     Bind("edit", "Save and go back", "S", "Show what changed, then save", "save"),
     Bind("form", "Save and go back", "Esc", "Back to the list", "back"),
-    Bind("keys", "The highlighted key", "Enter", "Go to a host that uses it, or mark them all", "hosts", "used"),
+    Bind("keys", "The highlighted key", "Enter, Space", "Go to a host that uses it, or mark them all", "hosts", "used"),
     Bind("keys", "The highlighted key", "H", "Use it for a host, or for all the marked ones", "use for a host",
          "unmarked"),
     Bind("keys", "The highlighted key", "H", "Use it for a host, or for all the marked ones", "use for marked hosts",
@@ -8396,8 +8396,8 @@ class App:
                               clean(k.value.replace("%%", "%")),
                               tail=[(f"  {k.state}", self.bad if k.serious else self.warn)] if k.state else "")
                          for k, line in zip(keys, lines)]
-                listed = {k.public.text for k in keys if k.public}
-                others = len({h.text for h in held if not h.certificate} - listed)
+                loaded = {h.text for h in held if not h.certificate}
+                others = len(loaded - {k.public.text for k in keys if k.public})
                 wide = max(20, self.scr.getmaxyx()[1] - 3)
                 room = min(8, max((len(self.key_help(k, inside, silent, vague)) for k in keys[:50]), default=0))
                 marked = self.marked()
@@ -8411,7 +8411,7 @@ class App:
                         when += ["in"] if k.public and k.public.text in inside else \
                             ["out"] * (self.key_loads(k) and not silent and not k.fixable)
                     when += ["changed"] * (len(self.undos) > floor or self.store.modified(self.doc))
-                    agent = silent or f"Your ssh-agent holds {len(held) or 'no'} key{'s' * (len(held) != 1)}" + (
+                    agent = silent or f"Your ssh-agent holds {len(loaded) or 'no'} key{'s' * (len(loaded) != 1)}" + (
                         f", {others} not from this list." if others else ".")
                     y, height = self.frame(f"{tilde(self.store.target)} > Keys", self.footer("keys", when=tuple(when)),
                                            agent, item.caption if item else "",

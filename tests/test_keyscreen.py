@@ -322,6 +322,17 @@ class ScreenTests(EditCase):
         t.send("a", "Took spare out")
         self.assertNotIn("ssh-", self.held(sock))
 
+    def test_counts_keys_from_elsewhere(self):
+        sock = self.agent()
+        env = {**os.environ, "SSH_AUTH_SOCK": sock}
+        other = keygen(self.home + "/other")
+        subprocess.run(["ssh-keygen", "-q", "-s", self.ssh_dir + "/spare", "-I", "x", "-n", "me", other + ".pub"],
+                       check=True, stderr=subprocess.DEVNULL)
+        subprocess.run(["ssh-add", "-q", other], env=env, check=True, capture_output=True)
+        self.assertEqual(len(self.held(sock).splitlines()), 2)  # its certificate too, which isn't another key
+        t = self.keys(SSH_AUTH_SOCK=sock)
+        t.wait_for("holds 1 key, 1 not from this list.")
+
     def test_agent_from_the_defaults(self):
         sock = self.agent()
         t = self.keys(TEXT + f"\nHost *\n  IdentityAgent {sock}\n")
