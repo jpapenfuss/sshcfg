@@ -60,7 +60,6 @@ class SharedTests(unittest.TestCase):
         m.follow_names(d, [], lambda: m.set_patterns(d, d.blocks()[3], ["bb"]), {"b": ["bb"]})
         self.assertIn("Host a bb\n  User x\n", d.to_bytes().decode())
 
-
     def follow(self, text: str, name: str, *new: str) -> str:
         """The file after deleting, renaming or copying a host, new is what the name becomes."""
         d = doc(text)
