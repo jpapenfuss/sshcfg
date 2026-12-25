@@ -1,6 +1,6 @@
 # Editing included files
 
-Draft, not approved yet. Builds on [the main design](2026-12-24-sshcfg-design.md), whose rules all still hold.
+The user picked approach B, everything else here is our call. Builds on [the main design](2026-12-24-sshcfg-design.md), whose rules all still hold.
 
 ## Intent
 
@@ -9,43 +9,42 @@ Hosts from `Include`d files are in the list, but `E` only says "edit it there". 
 ## Goals
 
 - `E`, `D`, `C`, `M`, `R`, sharing, groups and marks work on a host from an included file like on any other
-- A save writes exactly one file
+- Edit hosts in any number of files, and save all of it at once
+- Move a host from one file to another
+- However a save ends, every file is whole, and sshcfg can always finish it or take it back
 - What the form says about inherited and overridden values is right for a host in an included file, main config included
 
 ## Non-goals, for now
 
-- Moving a host from one file to another
-- Sharing settings between hosts from different files, or marking hosts across files
+- Sharing settings between hosts from different files. Which file the shared block goes in has no good answer
 - Making new included files, or editing `Include` lines
 
 ## Approaches
 
-- **A. One file at a time (picked, pending approval).** The list always shows everything, but only one file is being edited. `E` on a host from another file switches to it. Saving, undo, backups and crash recovery stay per file and work as they do today.
-- **B. All files at once.** Edit anything, save everything together. Allows moving hosts between files. But there's no atomic swap for several files: a crash halfway leaves a mix nobody ever checked. Undo, recovery and "changed on disk" would all have to span files.
+- **A. One file at a time.** The list shows everything, one file is being edited, and switching means saving first. Every save swaps one file, so nothing about saving has to change. Can't move hosts between files.
+- **B. All files at once (picked by the user).** Edit anything, save everything together. There's no atomic swap for several files, so the save needs a journal, see below. Undo, recovery and "changed on disk" span files.
 - **C. Leave it to `sshcfg -F ~/.ssh/work`.** Works today, but checks that file alone. It can't see that the main config sets something first, so shadow warnings and inherited values are wrong.
-
-A doesn't rule out B. Moving hosts between files is the one thing that needs it.
 
 ## How it looks
 
 ```
- sshcfg  ~/.ssh/work (from ~/.ssh/config)          unsaved changes  ? help
+ sshcfg  ~/.ssh/config and 1 more                  unsaved changes  ? help
    Alias    Address     User    Key
    web1     10.0.0.1    deploy  id_ed25519
 
- From ~/.ssh/work, editing this one
+ From ~/.ssh/work, unsaved changes
  > db1      10.1.0.4    admin   id_work
 
  From ~/.orbstack/ssh/config, read-only
    orb      127.0.0.1   default id_ed25519
 ```
 
-- The order of the list doesn't change when the file does.
-- The title bar says which file `S` writes. The heading says it too.
-- `E` or any other edit on a host from another file switches to it, without asking if nothing is unsaved.
-- With unsaved edits it asks first: `S` save them and go on, `D` drop them, `Esc` stay.
-- `A` and `G` always mean the main config, since that's where new hosts and Defaults go. They switch back the same way.
-- `Enter`, `W`, `T` and the filter don't care which file is being edited.
+- An edit goes to the file the host is in. There's nothing to switch
+- `S` shows one diff per file and saves them all. No saving just some: only the whole set was checked
+- `U` takes back the last edit, in whichever files it was
+- `A` and `G` mean the main config. `C` puts the copy next to the original, in the same file
+- `M` moves a host past the end of its file into the next one. The preview says so, and what that changes for ssh
+- Marks work across files, for everything but sharing
 
 ## What stays read-only
 
@@ -61,42 +60,61 @@ If the comments at the top say the file is generated or not to be edited, ask be
 
 ssh has to read an edited file by way of the main config, or it judges it without its context. So:
 
-1. The edit goes to a working copy next to the included file, as for the main config
-2. A stand-in for the main config goes next to that, the same except for its `Include` lines. Each has its files spelled out in ssh's order, with the copy in place of the original. One line stays one line, so line numbers fit
+1. Each edited file has a working copy next to it, as the main config does. It gets one with its first edit
+2. A stand-in for the main config goes next to that, the same except for its `Include` lines. Each has its files spelled out in ssh's order, with the copies in place of the originals. One line stays one line, so line numbers fit
 3. If the file is included by another included file, that one gets a stand-in too, all the way up
 4. `ssh -G -F` runs on the stand-in. Paths in its errors get mapped back to the real ones
 
 Tried with OpenSSH 10.2: same result for every host as with the glob, edits count, errors have the right file and line.
 
-A stand-in never becomes live config. Only the file being edited gets swapped in by a save.
+A stand-in never becomes live config, and lives in a private temp folder.
+
+## Saving several files
+
+With one file changed, it's the save we have. With more:
+
+1. Compare every file with what we started from. If any changed on disk, stop and ask, as today
+2. Write every new version and every backup, and sync them. Nothing is live yet
+3. Write the journal next to the main config: which files, their new versions, their backups, and a hash of each. Sync it. From here on the save counts as decided
+4. Swap the files in one by one, each atomic
+5. Remove the journal
+
+If it fails before 3, nothing happened and the temp files go. If a swap fails in 4, put the ones already done back from their backups, and say so. If even that fails, keep the journal.
+
+If we get killed in 4, the live files are a mix until sshcfg runs again. Two things make that bearable:
+
+- **Order.** Files that only gain hosts go first, ones that lose some go last. A host on its way between files is in both for a moment, never in neither
+- **Every mix gets checked too.** Before the first swap, ssh looks at each step along the way. If it would refuse one, try another order. If there's none, say so in the save dialog and let the user decide
+
+At startup, a journal nobody holds a lock on means a save got cut off. Show which files are done and offer to finish it or take it back. A file that matches neither its old nor its new version was changed by somebody else since: leave that one alone and say so.
 
 ## Under the hood
 
-- `App.root` is the main config, `App.doc` and `App.store` the file being edited. Usually they're the same
-- `load_includes()` and `host_rows()` start from the root and put `App.doc` in where its path comes up. `Row.source` stays `None` for the file being edited, so the checks for "ours" keep working
-- `Ledger`, inherited values and shadow warnings go through the root. An edit in one file can change what a host in another gets, and those comparisons have to see it
+- `App.files` has a document, and once edited a store, for every file by its real path. `App.doc` stays the one the current form or row is about, so most code doesn't have to know
+- A step in undo holds the lines of every file it touched
+- `load_includes()` takes our edited documents in place of what's on disk. A file that's read twice is one document
+- `Ledger`, inherited values and shadow warnings start from the main config. An edit in one file can change what a host in another gets, and those comparisons have to see it
 - An included file that's read more than once shows its hosts once. Edits count everywhere it's read
-- Switching starts undo over. Going back past a save is what backups are for
 - At startup, look for leftover edits next to every listed file, not just the main config
 
 ## Order of work
 
-Each step keeps every test passing and gets merged on its own.
+Each step keeps every test passing.
 
-1. Stand-ins: check an included file through the main config. Nothing changes on screen
-2. Root and current file apart: rows, inherited values, `Ledger`
-3. Switching, title bar, headings, `E` with its form
-4. The other edits, one by one: delete, copy, move, groups, sharing, marks, notes, undo
-5. Problems, backups, restore and leftovers for included files
-6. Random sessions over several files, compared with real ssh as before
+1. Stand-ins: check edited files through the main config. Nothing changes on screen
+2. Several documents: rows, inherited values, `Ledger` and undo know which file they're about
+3. Saving several files: journal, order, recovery. Tested on its own, killed at every step, before anything uses it
+4. `E` and its form, title bar, headings, save dialog
+5. Delete, copy, groups, sharing within a file, marks, notes
+6. Moving a host to another file
+7. Problems, backups, restore and leftovers for included files
+8. Random sessions over several files, compared with real ssh as before
+
+Steps 1 to 3 can go into `main` early. 4 to 7 go in together, half an editor is worse than none.
 
 ## Testing
 
 - For random configs with includes, `ssh -G` says the same with the stand-in as with the real thing, for every host
 - After any session, only the files that were saved differ, byte for byte
-- Killed at any point, every file is whole, either old or new
+- Killed at any point of a save, every file is whole, no host is missing, and the next start can finish or take back all of it
 - On Mac and Linux, tests never read the real `~/.ssh`
-
-## To decide
-
-- **Switching with unsaved edits.** Asking keeps a save to one file, at the cost of a question now and then. The alternative is keeping unsaved edits in several files and saving one after another, which is most of B's trouble.
