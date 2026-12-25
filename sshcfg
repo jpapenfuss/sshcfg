@@ -15424,7 +15424,7 @@ examples:
   sshcfg                        pick a host and connect, or edit the config
   sshcfg web                    the same, starting with the hosts that match web
   sshcfg -F work.conf           use another config
-  ssh "$(sshcfg --list | fzf)"  pick a host with fzf
+  ssh "$(sshcfg --list | fzf)"  for scripts and other tools, if you use fzf say
   sshcfg --check                look for mistakes, for a git hook say
 
 --check exits with 0 if ssh accepts the config, 1 if it doesn't, and 2 if it

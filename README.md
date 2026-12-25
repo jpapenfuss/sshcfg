@@ -596,7 +596,7 @@ exec sshcfg --check -F ssh/config
 
 It checks the file on disk, not what's staged.
 
-To pick a host with [fzf](https://github.com/junegunn/fzf):
+The output works with other tools too. If you happen to use [fzf](https://github.com/junegunn/fzf), which sshcfg doesn't need:
 
 ```sh
 ssh "$(sshcfg --list | fzf)"
