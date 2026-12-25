@@ -15086,15 +15086,17 @@ class App:
         curses.endwin()
         self.bracketed_paste(False)
         # see connect()
-        old = signal.signal(signal.SIGINT, lambda *_: None)
+        hit: list[int] = []
+        old = signal.signal(signal.SIGINT, lambda signum, _: hit.append(signum))
         try:
             if way.do == "forward":
                 print(f"Forwards for {clean(alias)}. They stay open until you press Ctrl-C.", flush=True)
             status = subprocess.call(plan.args)
-            stopped = status in (-signal.SIGINT, 128 + signal.SIGINT)
+            # ssh says 255 for a Ctrl-C too, and that's the way to end this one
+            stopped = status in (-signal.SIGINT, 128 + signal.SIGINT) or way.do == "forward" and bool(hit)
             # going back wipes what's on the screen, so wait if there's something to read
             read = way.do in ("run", "forward") or way.debug or way.do == "browse" and status
-            if status == 255 or read and not stopped:
+            if (status == 255 or read) and not stopped:
                 ended = f"Ended with status {status}. " if status and way.do == "run" else ""
                 self.any_key(f"\n{ended}Press any key to go back.")
         except OSError as e:
