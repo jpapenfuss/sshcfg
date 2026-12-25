@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import curses
 import difflib
 import errno
@@ -4227,6 +4229,139 @@ class History:
         return self._update(change)
 
 
+# --- installing a key ---
+#
+# ssh-copy-id does it where it can. It decides that a key is there already by logging in, and the config's other keys
+# count for that too. It also evals the path, and older ones don't know -F. In all those cases plain ssh does it.
+
+class PublicKey(NamedTuple):
+    """What a .pub file has in it."""
+    line: str  # type, key and comment. The only part that ever goes to a server
+    kind: str  # like ED25519
+    fingerprint: str  # as ssh -v and ssh-keygen -l write it
+    alone: bool  # nothing else in the file, not even a comment line
+
+
+def parse_public_key(data: bytes) -> PublicKey:
+    """Make sure it really is one public key. A ValueError says what it is instead, for after the file's name."""
+    if b"PRIVATE KEY" in data:
+        raise ValueError("holds a private key, so sshcfg won't send it anywhere")
+    lines = [l.strip() for l in data.decode("utf-8", "surrogateescape").split("\n") if l.strip()]
+    keys = [l for l in lines if not l.startswith("#")]
+    if len(keys) > 1 and all(re.match(r"(ssh|ecdsa|sk)-\S+ AAAA", l) for l in keys):
+        raise ValueError(f"has {len(keys)} keys in it, and it should be one")
+    match = re.fullmatch(r"((?:ssh|ecdsa|sk)-[\w@.-]+)[ \t]+([A-Za-z0-9+/]+=*)(?:[ \t].*)?", keys[0]) \
+        if len(keys) == 1 else None
+    try:
+        blob = base64.b64decode(match[2], validate=True) if match else b""
+    except binascii.Error:
+        blob = b""
+    # the key repeats its type, with the length in front
+    if not match or "-cert-" in match[1] or len(blob) < 32 + len(match[1]) or \
+            blob[:4 + len(match[1])] != len(match[1]).to_bytes(4, "big") + match[1].encode():
+        raise ValueError("isn't a public key, so sshcfg won't send it anywhere")
+    kind = next((k for k in ("ed25519", "ecdsa", "rsa") if k in match[1]), match[1]).upper()
+    digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return PublicKey(keys[0], kind + "-SK" * match[1].startswith("sk-"), f"SHA256:{digest}", len(lines) == 1)
+
+
+def read_public_key(path: str) -> PublicKey:
+    """Read a .pub file. ValueError if it's something else, OSError if it can't be read."""
+    if not os.path.isfile(path):  # opening a fifo would hang
+        raise ValueError("isn't a file")
+    with open(path, "rb", buffering=0) as f:
+        head = f.read(100)
+        # never more than this of a private key, whatever it's called
+        return parse_public_key(head if b"-----BEGIN" in head else head + f.read(1 << 16))
+
+
+KEY_ADDED, KEY_THERE = "sshcfg: key added", "sshcfg: key already there"
+# Reads the key from stdin. One line without single quotes or backslashes, so any login shell passes it on as it is.
+# Same places as ssh-copy-id
+ADD_KEY = "exec sh -c '" + " ".join(f"""
+cd && umask 077 || exit 1;
+f=.ssh/authorized_keys;
+if [ -f /etc/openwrt_release ] && [ "$(id -u)" = 0 ]; then f=/etc/dropbear/authorized_keys; fi;
+if [ "$(uname -s)" = Haiku ]; then f=config/settings/ssh/authorized_keys; fi;
+read -r type key comment && [ -n "$key" ] || exit 1;
+if grep -v "^[[:space:]]*#" "$f" 2>/dev/null | grep -qF -e "$key"; then
+echo "{KEY_THERE}"; exit 0; fi;
+mkdir -p "$(dirname "$f")" || exit 1;
+if [ -n "$(tail -c 1 "$f" 2>/dev/null)" ]; then echo >> "$f" || exit 1; fi;
+{{ printf %s "$type $key${{comment:+ $comment}}" && echo; }} >> "$f" || exit 1;
+if type restorecon >/dev/null 2>&1; then restorecon -F "$(dirname "$f")" "$f"; fi;
+echo "{KEY_ADDED}"
+""".split("\n")).strip() + "'"
+
+
+def undisturbed(values: dict[str, list[str]]) -> list[str]:
+    """Options that switch off what would keep ssh from running one command and leaving. values is from ssh -G.
+
+    Only the ones that are in the way, an older ssh doesn't know them all.
+    """
+    def value(key: str) -> str:
+        return values.get(key, [""])[0].lower()
+    return [a for wrong, option in (
+        (value("remotecommand") not in ("", "none"), "RemoteCommand=none"),
+        (value("requesttty") not in ("", "no", "false", "auto"), "RequestTTY=no"),
+        (value("sessiontype") not in ("", "default"), "SessionType=default"),
+        (value("stdinnull") in ("yes", "true"), "StdinNull=no"),
+        (value("forkafterauthentication") in ("yes", "true"), "ForkAfterAuthentication=no"),
+        (value("batchmode") in ("yes", "true"), "BatchMode=no"),  # or it can't ask for anything
+        (value("loglevel") in ("quiet", "fatal"), "LogLevel=ERROR"),  # or it fails without a word
+        (any(k in values for k in ("localforward", "remoteforward", "dynamicforward")), "ClearAllForwardings=yes"),
+    ) if wrong for a in ("-o", option)]
+
+
+def allow_password(values: dict[str, list[str]]) -> list[str]:
+    """Options that let ssh ask for a password, if the config keeps it from that. Mostly nothing."""
+    def off(key: str) -> bool:
+        return values.get(key, ["yes"])[0].lower() in ("no", "false")
+    out = []
+    if off("passwordauthentication") and off("kbdinteractiveauthentication"):
+        out += ["-o", "PasswordAuthentication=yes", "-o", "KbdInteractiveAuthentication=yes"]
+    methods = values.get("preferredauthentications", [""])[0]
+    if methods and not {"password", "keyboard-interactive"} & set(methods.split(",")):
+        out += ["-o", "PreferredAuthentications=publickey,keyboard-interactive,password"]
+    return out
+
+
+def keys_off(values: dict[str, list[str]]) -> bool:
+    """Whether the config keeps ssh from logging in with any key at all."""
+    methods = values.get("preferredauthentications", [""])[0]
+    return values.get("pubkeyauthentication", [""])[0].lower() in ("no", "false") or \
+        bool(methods) and "publickey" not in methods.split(",")
+
+
+def accepted_key(log: str) -> str:
+    """Fingerprint of the key that got ssh in, from what ssh -v wrote. Empty if it doesn't say.
+
+    A jump host logs in first and writes to the same place, so the last one counts.
+    """
+    found = re.findall(r"^debug1: (?:Offering public key|Server accepts key): .*?(SHA256:[\w+/]+)", log, re.M)
+    return found[-1] if found else ""
+
+
+def copy_id_usage() -> str | None:
+    """What this ssh-copy-id says it takes. None if there is none or it won't run."""
+    # it asks the agent for its keys before it even looks at -h
+    env = {k: v for k, v in os.environ.items() if k != "SSH_AUTH_SOCK"}
+    try:
+        run = subprocess.run(["ssh-copy-id", "-h"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             errors="replace", timeout=5, env=env)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return run.stdout + run.stderr
+
+
+class Installing(NamedTuple):
+    """A key on its way to a server."""
+    name: str  # the private key's file name, that's what people know it by
+    path: str  # the private key, which may not be there if an agent holds it
+    public: PublicKey
+    saved: bool  # there's a .pub file, and that's where public came from
+
+
 # --- interface ---
 #
 # Screens and popups are a stack of Layers. Every key repaints all of them from the bottom up,
@@ -4381,6 +4516,7 @@ KEYS = [
     Bind("list", "Hosts", "C", "Copy it under a new alias", "copy", spare=True),
     Bind("list", "Hosts", "D", "Delete it", "delete"),
     Bind("list", "Hosts", "V", "What ssh will really do for it"),
+    Bind("list", "Hosts", "Y", "Install your public key on it, to log in without a password"),
     Bind("list", "Hosts", "I", "Find hosts to add in your shell history"),
     Bind("list", "Hosts", "G", "Edit the defaults, for hosts that don't set their own", "defaults", "unfiltered", True),
     Bind("list", "Find a host", "/", "Filter by alias, address, user, key or note", "filter"),
@@ -7865,16 +8001,21 @@ class App:
             self.tried = name
             return name
 
-    def effective(self, name: str) -> Effective:
+    def effective(self, name: str, saved: bool = False) -> Effective:
         """What ssh would do with name, unsaved edits and the system-wide config included.
 
+        saved leaves the edits out and goes by the file on disk, like ssh itself.
         Raises NotChecked, Rejected, or ValueError for a NUL in name.
         """
+        try:
+            doc = Document.from_bytes(self.store.live()) if saved else self.doc
+        except OSError as e:
+            raise NotChecked(f"can't read the config: {e.strerror}") from None
         # with -F ssh skips the system-wide file, so ours have to go in one
         system = None if self.config_arg else system_config()
-        both = with_system(self.doc, system, os.path.join(ssh_home(), ".ssh")) if system else None
+        both = with_system(doc, system, os.path.join(ssh_home(), ".ssh")) if system else None
         if not both:
-            return effective(self.store.copy, self.doc, name, self.agreed, system or "")
+            return effective(self.store.path if saved else self.store.copy, doc, name, self.agreed, system or "")
         try:
             path = self.store._temp(both.to_bytes(), os.path.dirname(self.store.copy))
         except OSError as e:
@@ -8420,6 +8561,8 @@ class App:
             self.add()
         elif key == "v":
             self.view(row and row.alias, row and row.block)
+        elif key == "y" and row:
+            self.install_key(row)
         elif key == "i":
             self.add_from_history()
         elif key == "g":
@@ -8485,6 +8628,330 @@ class App:
                 pass
         finally:
             termios.tcsetattr(0, termios.TCSADRAIN, saved)
+
+    # installing a key
+
+    def install_key(self, row: Row, key: str | None = None) -> bool:
+        """Put a public key on row's server, so logging in needs no password. True if it's there now.
+
+        key is the path of a private key, or its .pub. Without one it's the host's own, or they pick.
+        Says what will happen before anything does, and offers to check it and to set the key for the host after.
+        """
+        if not row.alias:
+            self.message(f"{row.label}: can't install a key, it isn't a single host.")
+            return False
+        if not ssh_takes(row.alias):  # ssh-copy-id has no -- in front of it
+            self.message(f"ssh doesn't take {row.alias} as a name. Rename it first, E and then Alias.")
+            return False
+        ready = self.saved_for_ssh(row)
+        if not ready:
+            return False
+        alias = row.alias
+        try:
+            found = self.effective(alias, saved=True)
+        except NotChecked:
+            found = None  # ssh reads the config itself, so it still works. We just know less
+        except (Rejected, ValueError) as e:
+            why = e.args[0].text if isinstance(e, Rejected) else str(e)
+            self.message(f"ssh can't use {alias} like this, so there's no way in: {why}", bad=True)
+            return False
+        values = found.values if found else {}
+        own = self.keys_for(ready, found)
+        path = key or (own[0] if len(own) == 1 else None)
+        while True:
+            path = path or self.pick_install(alias, own)
+            pick = path and self.public_half(path)
+            if not pick:
+                return False
+            others = [k for k in own if k != pick.path]
+            command, send, how = self.installer(alias, pick, values, others if found else None)
+            answer = self.confirm(f"Install a key on {alias}", self.install_lines(alias, pick, found, how),
+                                  {"i": "install it", "o": "other key", "n": "cancel"})
+            if answer == "n":
+                return False
+            if answer == "i":
+                break
+            path = None
+        there = self.run_install(alias, pick, command, send)
+        if there is None:
+            return False
+        if there and not send:  # ssh-copy-id found out by logging in with it
+            said = f"{alias} already had {pick.name}, and logging in with it works."
+        else:
+            said = self.offer_check(alias, pick, values, there)
+        self.offer_to_set(ready, pick, own if found else None, said)
+        return True
+
+    def saved_for_ssh(self, row: Row) -> Row | None:
+        """Offer to save first, ssh only sees the file. The row as it is after that, None if they'd rather not."""
+        if not self.store.modified(self.doc):
+            return row
+        try:
+            disk = Document.from_bytes(self.store.live())
+        except OSError:
+            disk = Document([])
+        lines: list[Text] = ["ssh reads the saved file, not your unsaved changes."]
+        actions = {"y": "save, then go on", "n": "go on without saving", "c": "cancel"}
+        if not row.source and not any(r.alias == row.alias for r in host_rows(disk, [])):
+            lines.append(f"{row.alias} isn't in there yet.")
+            del actions["n"]
+        answer = self.confirm("Save first?", lines, actions)
+        shown = self.rows
+        if answer == "c" or (answer == "y" and not self.save()):
+            return None
+        # saving can bring in somebody else's changes
+        now = row if self.rows is shown else self.follow(row, shown)
+        if not now:
+            self.message(f"{row.alias} isn't in the config anymore.")
+        return now
+
+    def keys_for(self, row: Row, found: Effective | None) -> list[str]:
+        """Paths of the keys the config sets for a host, if they exist. ssh's standard names don't count."""
+        if not found:
+            paths: list[str | None] = [os.path.expanduser(v) for v in get_values(row.block, "identityfile")]
+        else:
+            settings = [s for s in found.settings if s.key == "identityfile"]
+            if settings and settings[0].default is None and not settings[0].origin:
+                return []
+            paths = [fill_tokens(s.value, found.name, found.values) for s in settings]
+        full = [os.path.expanduser(p) for p in paths if p and p.lower() != "none"]
+        full = [p[:-4] if p.endswith(".pub") else p for p in full]
+        return [p for p in dict.fromkeys(full) if os.path.isfile(p) or os.path.isfile(p + ".pub")]
+
+    def pick_install(self, alias: str, own: list[str]) -> str | None:
+        """Ask which key, the host's own first. None if they back out or there's nothing to pick from."""
+        found = [k for k in find_keys(os.path.expanduser("~/.ssh")) if k.path not in own]
+        if not own and len(found) == 1:
+            return found[0].path
+        rows = [(tilde(p), _key_info(p + ".pub"), f"used for {alias}") for p in own]
+        rows += [(k.name, k.info, "") for k in found]
+        if not rows:
+            self.message("You have no key in ~/.ssh yet, and it takes one to log in without a password. "
+                         "ssh-keygen in a terminal makes one.")
+            return None
+        # the fingerprint is long, and what it's used for matters more
+        widths = column_widths([(name, info.split(" ")[0], used) for name, info, used in rows],
+                               self.scr.getmaxyx()[1] - 16)
+        options = [(" " * GAP).join(pad(c, w) for c, w in zip((name, info.split(" ")[0], used), widths)).rstrip()
+                   for name, info, used in rows]
+        n = self.choose("Which key?", options + ["Enter a path..."], None, "Install a key",
+                        "Only the public half goes to the server, the .pub file. The private key stays here.")
+        if n is None:
+            return None
+        if n < len(rows):
+            return own[n] if n < len(own) else found[n - len(own)].path
+        path = self.prompt("Path to a key", "~/.ssh/", "Install a key", "The private key or its .pub, either will do.")
+        return re.sub(r"^~/\.ssh/(?=[~/])", "", path) if path else None  # typed after the prefill
+
+    def public_half(self, path: str) -> Installing | None:
+        """The public half of a key, checked. Asks before working it out if there's no .pub. None if there's no way."""
+        path = os.path.abspath(os.path.expanduser(path))
+        path = path[:-4] if path.endswith(".pub") else path
+        name, pub = os.path.basename(path), path + ".pub"
+        try:
+            if os.path.lexists(pub):
+                return Installing(name, path, read_public_key(pub), True)
+        except ValueError as e:
+            self.message(f"{tilde(pub)} {e}. Move it away and press Y again to make a new one from the key.", bad=True)
+            return None
+        except OSError as e:
+            self.message(f"Can't read {tilde(pub)}: {e.strerror}", bad=True)
+            return None
+        if not os.path.isfile(path):
+            self.message(f"There's no key at {tilde(path)}.")
+            return None
+        answer = self.confirm(f"{name} has no .pub file", [
+            "That's the public half, the part a server needs. ssh-keygen can get it from the key, "
+            "and asks for the passphrase if there is one.", "", f"The new file would be {tilde(pub)}."],
+            {"w": "write the file", "o": "only use it now", "c": "cancel"})
+        if answer == "c":
+            return None
+        status, out = self.in_terminal(["ssh-keygen", "-y", "-f", path])
+        try:
+            if status:
+                raise ValueError
+            public = parse_public_key(out)
+        except ValueError:
+            if status is not None:  # or there's a message already
+                self.message(f"ssh-keygen couldn't get the public half of {name}, so there's nothing to install.")
+            return None
+        if answer == "w":
+            try:
+                # x, so it never replaces one that turned up meanwhile
+                with open(pub, "x", encoding="utf-8", errors="surrogateescape") as f:
+                    f.write(public.line + "\n")
+            except OSError as e:
+                self.message(f"Can't write {tilde(pub)}: {e.strerror}. You can still use the key this time.")
+                answer = "o"
+        return Installing(name, path, public, answer == "w")
+
+    def installer(self, alias: str, pick: Installing, values: dict[str, list[str]],
+                  others: list[str] | None) -> tuple[list[str], str, str]:
+        """What to run, what to feed it and how to explain that. Nothing to feed means it's ssh-copy-id.
+
+        others are the host's other keys, None if we don't know them.
+        """
+        config = ["-F", self.config_arg] if self.config_arg else []
+        extra = undisturbed(values) + allow_password(values)
+        usage, pub = copy_id_usage(), pick.path + ".pub"
+        if usage is None:
+            why = "ssh-copy-id isn't on this computer."
+        elif not re.search(r"-o\b", usage) or (config and not re.search(r"-F\b", usage)):
+            why = "Your ssh-copy-id is too old for this."
+        elif others is None:
+            why = "ssh-copy-id could mistake another key for this one."
+        elif others:
+            why = f"ssh-copy-id could mistake {os.path.basename(others[0])} for this one, {alias} uses that too."
+        elif not pick.saved or not pick.public.alone or not os.access(pick.path, os.R_OK) or \
+                not re.fullmatch(r"[\w@%+=:,./ -]+", pub):  # it puts the path in an eval
+            why = "ssh-copy-id can't use this key file."
+        else:
+            return ["ssh-copy-id", "-i", pub, *config, *extra, "--", alias], "", ""
+        # -a -x like ssh-copy-id: no agent or X11 for a server that only gets a line of text
+        return ["ssh", "-a", "-x", "-T", *config, *extra, "--", alias, ADD_KEY], pick.public.line + "\n", why
+
+    def install_lines(self, alias: str, pick: Installing, found: Effective | None, how: str) -> list[Text]:
+        """What's about to happen and where, for them to agree to. how is why it isn't ssh-copy-id, if it isn't."""
+        values = found.values if found else {}
+
+        def value(key: str, default: str = "") -> str:
+            return values.get(key, [default])[0]
+        where = f"{value('user')}@{value('hostname')}" if found else f"{alias}, as your config has it"
+        port = value("port", "22")
+        lines: list[Text] = [[(f"Key     {pick.name}.pub  {pick.public.kind}", curses.A_BOLD)],
+                             [(f"Server  {where}" + (f", port {port}" if port != "22" else ""), curses.A_BOLD)]]
+        if found and found.hops:
+            names = ", then ".join(h.name for h in found.hops)
+            lines.append(f"Through {names}, which may ask for a password too, more than once")
+        elif value("proxycommand", "none") != "none":
+            lines.append("Through its proxy command")
+        # up here, a small screen has to scroll for the rest
+        if allow_password(values):
+            lines.append([("Your config has passwords turned off here. This allows them just this once.", self.warn)])
+        if keys_off(values):
+            lines.append([("Your config has keys turned off here, so ssh won't use it until you change that.",
+                           self.warn)])
+        return lines + [
+            "", f"Adds the public key to ~/.ssh/authorized_keys on the server, the keys that may log in as "
+            f"{value('user', 'that user')}. The private key stays here.", "",
+            f"{how} Plain ssh does it instead and asks for your password there." if how else
+            "ssh-copy-id does it. It tries the key first, which can ask for the key's passphrase, "
+            "and then asks for your password there.", "sshcfg never sees either."]
+
+    def in_terminal(self, args: list[str], send: str = "", say: str = "", quiet: bool = False,
+                    ) -> tuple[int | None, bytes]:
+        """Run a program that asks its own questions in the plain terminal. Returns its status and what it printed.
+
+        send is its input, the terminal if empty. say goes above it. Errors stay on screen until a key if it fails,
+        with quiet they're in what it printed instead. The status is None, with a message, if it didn't start.
+        """
+        # files and not pipes: a shared connection left in the background would keep a pipe open forever
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as feed:
+            feed.write(send.encode("utf-8", "surrogateescape"))
+            feed.seek(0)
+            self.scr.erase()
+            self.scr.refresh()
+            curses.endwin()
+            self.bracketed_paste(False)
+            old = signal.signal(signal.SIGINT, lambda *_: None)  # see connect()
+            try:
+                if say:
+                    print(clean(say) + "\n", flush=True)
+                status = subprocess.call(args, stdin=feed if send else None, stdout=out,
+                                         stderr=subprocess.STDOUT if quiet else None)
+                out.seek(0)
+                printed = out.read(1 << 20)
+                if status and not quiet:
+                    for line in printed.decode("utf-8", "replace").splitlines():  # some servers explain it here
+                        print(clean(line))
+                    self.any_key("\nThat didn't work. Press any key to go back.")
+                return status, printed
+            except OSError as e:
+                self.message(f"Can't run {args[0]}: {e.strerror}", bad=True)
+                return None, b""
+            finally:
+                signal.signal(signal.SIGINT, old)
+                self.scr.refresh()
+                self.bracketed_paste(True)
+                curses.flushinp()
+                self.full = True
+
+    def run_install(self, alias: str, pick: Installing, command: list[str], send: str) -> bool | None:
+        """Do it. True if the key was there already, False if it's new, None if it failed, with the reason on screen."""
+        status, out = self.in_terminal(command, send, f"Installing {pick.name}.pub on {alias}")
+        if status is None:
+            return None
+        lines = out.decode("utf-8", "replace").splitlines()
+        if not send and status == 0:
+            # it exits with 0 either way, and only says this if it did something
+            return not any(l.startswith(("Number of key(s) added", "Now try logging into")) for l in lines)
+        if send and KEY_ADDED in lines:
+            return False
+        if send and KEY_THERE in lines:
+            return True
+        if status in (-signal.SIGINT, 128 + signal.SIGINT):
+            why = "you stopped it."
+        elif not send:
+            why = "ssh-copy-id couldn't log in or the server didn't take it. Enter connects, to see if that works."
+        elif status == 255:
+            why = "ssh couldn't connect or log in. Enter connects, to see if that works."
+        else:
+            why = "ssh got in, but the server didn't take it. It may not let you run commands or write to ~/.ssh."
+        self.message(f"{pick.name} isn't installed on {alias}: {why}", bad=True)
+        return None
+
+    def offer_check(self, alias: str, pick: Installing, values: dict[str, list[str]], there: bool) -> str:
+        """Log in with the key if they want that. Returns what to tell them about it all."""
+        done = f"{alias} already had {pick.name}" if there else f"Installed {pick.name} on {alias}"
+        if self.confirm("Check that it works?", [
+                f"{alias} already had {pick.name}." if there else f"{pick.name} is on {alias} now.", "",
+                "This logs in with the key and right out again. If the key has a passphrase, ssh asks for that."],
+                {"c": "check it", "n": "no need"}) == "n":
+            return f"{done}."
+        # its own connection, or it would ride along on a shared one. -v says which key did it
+        status, out = self.in_terminal(
+            ["ssh", "-v", "-a", "-x", "-T", *(["-F", self.config_arg] if self.config_arg else []), "-i", pick.path,
+             "-o", "IdentitiesOnly=yes", "-o", "PreferredAuthentications=publickey", "-o", "ControlPath=none",
+             "-o", "FingerprintHash=sha256", *undisturbed(values), "--", alias, "exit"],
+            say=f"Logging in to {alias} with {pick.name}", quiet=True)
+        if status is None:
+            return f"{done}, but ssh didn't start to check it."
+        log = out.decode("utf-8", "replace")
+        if status == 255 or status < 0:
+            said = [l for l in log.splitlines() if l.strip() and not re.match(r"debug\d: |OpenSSH_", l)]
+            return f"{done}, but logging in with it didn't work: {said[-1].strip() if said else 'ssh gave no reason'}"
+        if accepted_key(log) == pick.public.fingerprint:
+            return f"{done}. Logging in with it works."
+        return f"{done}. ssh got in with another key this time, so there's no telling if this one works."
+
+    def offer_to_set(self, row: Row, pick: Installing, own: list[str] | None, said: str) -> None:
+        """Offer to put the key in the host's settings if ssh wouldn't use it there. Then say how it all went.
+
+        own are the keys it uses now, None if we don't know. said is about the install.
+        """
+        good = "didn't work" not in said and "didn't start" not in said
+        standard = [os.path.join(ssh_home(), ".ssh", n) for n in STANDARD_KEYS]
+        # with no key set ssh goes through its standard names
+        used = own is None or pick.path in own or (not own and os.path.realpath(pick.path) in
+                                                   map(os.path.realpath, standard))
+        path = tilde(pick.path)
+        if used or not good:
+            self.message(said, good=good)
+            return
+        if row.source:
+            self.message(f"{said} ssh doesn't know to use it for {row.alias} yet. Add IdentityFile {path} to it "
+                         f"in {tilde(row.source)}, sshcfg doesn't edit that one.")
+            return
+        lines: list[Text] = [said, "", f"{row.alias} isn't set to use this key yet, so ssh may never try it."]
+        names = [p for p in row.block.patterns if p != row.alias]
+        if names:
+            lines.append(f"This also sets it for {few(names)}, they share their settings.")
+        if self.confirm(f"Use {pick.name} for {row.alias}?", lines, {"y": "use it", "n": "leave it"}) == "n":
+            self.message(said, good=True)
+            return
+        old = get_values(self.block(self.doc, row.block.index), "identityfile")
+        if self.set(row.block.index, "identityfile", old + [path], row.alias) and not self.note:
+            self.message(f"{said} {row.alias} uses it now. S saves that, U undoes it.", good=True)
 
 
 # --- startup ---
