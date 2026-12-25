@@ -1,0 +1,367 @@
+"""The keys screen: what it knows about key files, and what it does with them."""
+import os
+import shutil
+import signal
+import subprocess
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from helpers import doc, load, write
+from test_edit import EditCase
+
+m = load()
+
+
+def keygen(path, kind="ed25519", secret="", *more):
+    subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", secret, "-C", "me@home", "-f", path, *more], check=True,
+                   stdin=subprocess.DEVNULL)
+    return path
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.home = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.home)
+        self.ssh = self.home + "/.ssh"
+        os.mkdir(self.ssh)
+        patch = mock.patch.dict(os.environ, HOME=self.home, SSH_AUTH_SOCK="")
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def fake(self, name):
+        return write(f"{self.ssh}/{name}", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n")
+
+    def scan(self, text="", *included, listed=True):
+        d = doc(text)
+        sources = [m.Source(f"{self.home}/inc{n}", doc(t), listed) for n, t in enumerate(included)]
+        return {k.value: k for k in m.scan_keys(self.ssh, d, sources, m.host_rows(d, sources))}
+
+    def uses(self, key):
+        return [(u.name, u.via) for u in key.uses.values()]
+
+
+class ReadingTests(Case):
+    def test_same_as_ssh_keygen(self):
+        for kind, *more in (("ed25519",), ("rsa", "-b", "2048"), ("ecdsa", "-b", "384")):
+            path = keygen(f"{self.ssh}/{kind}", kind, "", *more)
+            bits, print_, comment, name = subprocess.run(
+                ["ssh-keygen", "-lf", path + ".pub"], capture_output=True, text=True).stdout.split()
+            key = m.load_public(path + ".pub")
+            self.assertEqual((key.kind, key.print, key.comment), (f"{name.strip('()')} {bits}", print_, comment))
+
+    def test_garbage_is_no_public_key(self):
+        for text in ("", "x", "ssh-rsa", "ssh-rsa !!!", "ssh-rsa AAAA", "ssh-ed25519 AAAAB3NzaC1yc2E=", b"\xff\xfe \0"):
+            self.assertIsNone(m.load_public(write(self.ssh + "/x.pub", text)), text)
+        os.mkfifo(self.ssh + "/pipe")
+        self.assertIsNone(m.load_public(self.ssh + "/pipe"))
+        self.assertEqual(m.key_head(self.ssh + "/pipe"), b"")
+
+    def test_passphrase(self):
+        for kind, more in (("ed25519", ()), ("rsa", ()), ("rsa", ("-m", "PEM")), ("rsa", ("-m", "PKCS8"))):
+            for secret in ("", "hunter22"):
+                path = keygen(f"{self.ssh}/{kind}{len(more) and more[1]}{len(secret)}", kind, secret, *more)
+                self.assertIs(m.has_passphrase(m.key_head(path)), bool(secret), path)
+
+    def test_unknown_passphrase(self):
+        for head in (b"", b"hello", b"-----BEGIN OPENSSH PRIVATE KEY-----\nxx", b"-----BEGIN RSA PRIVATE KEY-----\n",
+                     b"-----BEGIN OPENSSH PRIVATE KEY-----\n!!!!"):
+            self.assertIsNone(m.has_passphrase(head), head)
+
+    def test_never_reads_more_than_the_start(self):
+        path = keygen(self.ssh + "/work")
+        self.assertEqual(len(m.key_head(path)), 100)
+        real, opened = open, []
+
+        def spy(name, *args, **kw):
+            opened.append((name, kw.get("buffering")))
+            return real(name, *args, **kw)
+        with mock.patch("builtins.open", spy):
+            self.scan("Host a\n  IdentityFile ~/.ssh/work\n")
+        self.assertEqual({b for n, b in opened if n == path}, {0})
+
+
+class UseTests(Case):
+    def test_own_defaults_and_shared(self):
+        self.fake("work"), self.fake("all"), self.fake("spare")
+        found = self.scan("Host a b\n  IdentityFile ~/.ssh/work\nHost *.x\n  IdentityFile ~/.ssh/work\n"
+                          "Match user git\n  IdentityFile ~/.ssh/work\nHost *\n  IdentityFile ~/.ssh/all\n")
+        self.assertEqual(self.uses(found["~/.ssh/work"]), [("*.x", ""), ("Match user git", ""), ("a", ""), ("b", "")])
+        self.assertEqual(self.uses(found["~/.ssh/all"]), [("Defaults", ""), ("a", "Defaults"), ("b", "Defaults")])
+        self.assertEqual(self.uses(found["~/.ssh/spare"]), [])
+        self.assertEqual(list(found)[-1], "~/.ssh/spare")
+
+    def test_included_files_count(self):
+        self.fake("work")
+        key = self.scan("Host a\n", "Host z\n  IdentityFile ~/.ssh/work\n")["~/.ssh/work"]
+        self.assertEqual(self.uses(key), [("z", "")])
+        # only read for some hosts, so no telling who, but not unused either
+        key = self.scan("Host a\n", "Host z\n  IdentityFile ~/.ssh/work\n", listed=False)["~/.ssh/work"]
+        self.assertEqual(self.uses(key), [("z in ~/inc0", "")])
+
+    def test_other_spellings_are_the_same_key(self):
+        path = self.fake("work")
+        os.symlink(path, self.home + "/link")
+        found = self.scan(f"Host a\n  IdentityFile {path}\nHost b\n  IdentityFile ~/link\n"
+                          "Host c\n  IdentityFile %d/.ssh/./work\nHost d\n  IdentityFile \"~/.ssh/work\"\n")
+        self.assertEqual([self.uses(k) for k in found.values()], [[(n, "") for n in "abcd"]])
+
+    def test_name_from_the_host(self):
+        self.fake("a.example.com"), self.fake("b"), self.fake("root@c"), self.fake("other")
+        found = self.scan("Host a\n  HostName %h.example.com\nHost c\n  User root\nHost a b\n"
+                          "  IdentityFile ~/.ssh/%h\nHost c\n  IdentityFile ~/.ssh/%r@%n\n")
+        self.assertEqual({v: [n for n, _ in self.uses(k)] for v, k in found.items()},
+                         {"~/.ssh/a.example.com": ["a"], "~/.ssh/b": ["b"], "~/.ssh/root@c": ["c"], "~/.ssh/other": []})
+        self.assertEqual(self.scan("Host a\n  IdentityFile ~/%C\n")["~/%C"].state, "can't tell")
+
+    def test_standard_names(self):
+        self.fake("id_ed25519"), self.fake("work")
+        text = "Host a\nHost b\n  IdentityFile ~/.ssh/work\n"
+        key = self.scan(text)["~/.ssh/id_ed25519"]
+        self.assertEqual((key.standard, self.uses(key)), (True, [("a", "no key set")]))
+        key = self.scan(text + "Host *\n  IdentityFile ~/.ssh/work\n")["~/.ssh/id_ed25519"]
+        self.assertEqual((key.standard, self.uses(key)), (False, []))
+
+    def test_none_is_not_a_key(self):
+        self.assertEqual(self.scan("Host a\n  IdentityFile none\n"), {})
+
+    def test_config_names_the_public_half(self):
+        keygen(self.ssh + "/work")
+        found = self.scan("Host a\n  IdentityFile ~/.ssh/work.pub\n")
+        self.assertEqual([(k.value, k.half, self.uses(k)) for k in found.values()], [("~/.ssh/work", True, [("a", "")])])
+
+    def test_quick_with_a_thousand_hosts(self):
+        text = "".join(f"Host h{n}\n  HostName 10.0.0.{n}\n  IdentityFile ~/.ssh/k{n % 50}\n\n" for n in range(1000))
+        for n in range(50):
+            self.fake(f"k{n}")
+        d = doc(text + "Host *\n  IdentityFile ~/.ssh/k0\n")
+        rows, start = m.host_rows(d, []), time.process_time()
+        m.scan_keys(self.ssh, d, [], rows)
+        self.assertLess(time.process_time() - start, 0.4)
+
+
+class StateTests(Case):
+    def state(self, value):
+        key = next(iter(self.scan(f"Host a\n  IdentityFile {value}\n").values()))
+        return key.state, key.fixable
+
+    def test_what_is_wrong(self):
+        self.assertEqual(self.state("~/.ssh/gone"), ("not found", False))
+        self.assertEqual(self.state("work"), ("no folder", False))
+        self.assertEqual(self.state("~/.ssh"), ("a folder", False))
+        self.assertEqual(self.state(write(self.home + "/text", "hello")), ("not a key", False))
+        self.assertEqual(self.state(write(self.home + "/x.ppk", "PuTTY-User-Key-File-3: x")), ("not a key", False))
+        path = keygen(self.home + "/work")
+        self.assertEqual(self.state(path), ("", False))
+        os.chmod(path, 0o644)
+        self.assertEqual(self.state(path), ("open to others", True))
+        os.remove(path)
+        self.assertEqual(self.state(path), ("only the .pub", False))
+        self.assertEqual(self.state(path + ".pub"), ("only the .pub", False))
+
+    @unittest.skipIf(os.getuid() == 0, "root can read everything")
+    def test_unreadable(self):
+        path = keygen(self.home + "/work")
+        os.chmod(path, 0)
+        self.assertEqual(self.state(path), ("can't be read", True))
+
+
+TEXT = """\
+Host web1
+  IdentityFile ~/.ssh/id_work
+
+Host web2
+  IdentityFile ~/.ssh/id_work
+
+Host db1
+  IdentityFile ~/.ssh/gone
+
+Host bare
+"""
+
+
+class ScreenTests(EditCase):
+    def setUp(self):
+        super().setUp()
+        self.key = keygen(self.ssh_dir + "/id_work", "ed25519", "hunter22")
+        keygen(self.ssh_dir + "/spare")
+
+    def keys(self, text=TEXT, before="", **env):
+        t = self.start(text, **env)
+        t.send(before + "K", "> Keys")
+        return t
+
+    def agent(self):
+        sock = self.home + "/agent"
+        proc = subprocess.Popen(["ssh-agent", "-D", "-a", sock], stdout=subprocess.DEVNULL)
+
+        def stop():
+            proc.send_signal(signal.SIGTERM)
+            proc.wait()
+        self.addCleanup(stop)
+        end = time.time() + 5
+        while not os.path.exists(sock) and time.time() < end:
+            time.sleep(0.02)
+        return sock
+
+    def held(self, sock):
+        return subprocess.run(["ssh-add", "-L"], env={**os.environ, "SSH_AUTH_SOCK": sock}, capture_output=True,
+                              text=True).stdout
+
+    def test_list(self):
+        t = self.keys()
+        screen = t.redraw()
+        for text in ("> id_work ED25519 256 web1, web2", "Not used by any host", "Missing", "not found",
+                     "SHA256:", "me@home", "Has a passphrase.", "No ssh-agent is running"):
+            self.assertIn(text, screen)
+        self.pick(t, "spare", "")
+        t.wait_for("No passphrase")
+        t.wait_for("No host in your config uses it")
+        t.send("\x1b", "Enter connect")
+
+    def test_small_k_still_moves(self):
+        t = self.start(TEXT)
+        t.send("jk")
+        self.assertNotIn("> Keys", t.redraw())
+
+    def test_no_keys(self):
+        t = self.start("Host a\n")
+        for name in os.listdir(self.ssh_dir):
+            if name.startswith(("id_work", "spare")):
+                os.remove(os.path.join(self.ssh_dir, name))
+        t.send("K", "No private keys in ~/.ssh")
+        t.send("ahf\r", "Esc back")
+        t.send("\x1b", "Enter connect")
+
+    def test_go_to_a_host(self):
+        t = self.keys()
+        t.send("\r", "Hosts with id_work")
+        t.send("jj\r", "Enter connect")
+        self.assertIn("> web2", t.redraw())
+
+    def test_mark_them_all(self):
+        t = self.keys(before="jjj ")
+        t.send("\r", "Mark all 2")
+        t.send("\r", "2 marked")
+        t.wait_for("1 other got unmarked")
+
+    def test_use_for_a_host(self):
+        t = self.keys()
+        t.send("h", "Use id_work for")
+        t.send("/bare\r")
+        t.send("\r", "Only offer this key?")
+        t.send("y", "U undoes both")
+        self.assertIn("web1, web2, bare", t.redraw())
+        t.send("u", "Undid")
+        t.send("\x12", "Redid")
+        self.save(t)
+        self.assertEqual(self.text(), TEXT + "    IdentityFile ~/.ssh/id_work\n    IdentitiesOnly yes\n")
+
+    def test_add_or_replace(self):
+        for answer, want in (("a", "gone\n  IdentityFile ~/.ssh/id_work\n"), ("r", "id_work\n")):
+            t = self.keys(before="jj ")
+            t.send("h", "Use id_work for 1 host?")
+            t.send("y", "Add or replace?")
+            t.send(answer, "U undoes it")
+            self.save(t)
+            self.assertIn("Host db1\n  IdentityFile ~/.ssh/" + want, self.text())
+            t.close()
+
+    def test_who_has_it_already(self):
+        t = self.keys(before="  ")
+        t.send("h", "all use id_work already")
+        t.send("\x1b", "2 marked")
+        self.assertEqual(self.text(), TEXT)
+
+    def test_missing_key_cant_be_used(self):
+        t = self.keys()
+        self.pick(t, "gone", "h")
+        t.wait_for("gone can't be used")
+
+    def test_fix_permissions(self):
+        os.chmod(self.key, 0o644)
+        t = self.keys()
+        t.wait_for("open to others")
+        t.send("f", "Fix permissions?")
+        t.send("n")
+        t.redraw()
+        self.assertEqual(os.stat(self.key).st_mode & 0o777, 0o644)
+        t.send("f", "Fix permissions?")
+        t.send("y", "It was 644")
+        self.assertEqual(os.stat(self.key).st_mode & 0o777, 0o600)
+        self.assertNotIn("open to others", t.redraw())
+        t.send("f", "Nothing to fix")
+
+    def test_agent(self):
+        sock = self.agent()
+        t = self.keys(SSH_AUTH_SOCK=sock)
+        t.wait_for("holds no keys")
+        t.send("a", "Enter passphrase")
+        t.send("hunter22\r", "Added id_work")
+        t.wait_for("ED25519 256 yes")
+        self.assertIn("me@home", self.held(sock))
+        t.send("a", "Took id_work out")
+        self.assertNotIn("me@home", self.held(sock))
+        self.assertTrue(os.path.exists(self.key))
+
+    def test_wrong_passphrase(self):
+        t = self.keys(SSH_AUTH_SOCK=self.agent())
+        t.send("a", "Enter passphrase")
+        t.send("nope\r", "Bad passphrase")
+        t.send("\r", "Press any key")
+        t.send("x", "didn't take it")
+
+    def test_key_without_a_pub(self):
+        os.remove(self.ssh_dir + "/spare.pub")
+        sock = self.agent()
+        t = self.keys(SSH_AUTH_SOCK=sock)
+        self.pick(t, "spare", "a")
+        t.wait_for("Added spare")
+        t.wait_for("spare ED25519 256 yes")
+        t.send("a", "Took spare out")
+        self.assertNotIn("ssh-", self.held(sock))
+
+    def test_agent_from_the_defaults(self):
+        sock = self.agent()
+        t = self.keys(TEXT + f"\nHost *\n  IdentityAgent {sock}\n")
+        t.wait_for("holds no keys")
+
+    def test_no_agent(self):
+        t = self.keys(SSH_AUTH_SOCK=self.home + "/nothing")
+        t.wait_for("Can't reach your ssh-agent")
+        t.send("a", "To start one")
+        t = self.keys(TEXT + "\nHost *\n  IdentityAgent none\n")
+        t.wait_for("doesn't use an agent")
+
+    def test_ssh_add_missing_or_stuck(self):
+        with mock.patch.object(m.subprocess, "run", side_effect=FileNotFoundError(2, "no")):
+            self.assertIn("Can't run ssh-add", m.agent_keys("/x")[1])
+        with mock.patch.object(m.subprocess, "run", side_effect=subprocess.TimeoutExpired("x", 5)):
+            self.assertIn("doesn't answer", m.agent_keys("/x")[1])
+
+    def test_odd_names(self):
+        for name in ("my key", "-rf", "100%", "tab\there", 'q"uote'):
+            os.rename(keygen(self.ssh_dir + "/tmp"), os.path.join(self.ssh_dir, name))
+        t = self.keys("Host a\n", SSH_AUTH_SOCK=self.agent())
+        for name in ("my key", "-rf", "100%", "tab here", 'q"uote'):
+            self.pick(t, name, "a")
+            t.wait_for(f"Added {name}")
+            t.send("h", "Use " + name)
+            t.send("\r")
+            t.until(lambda: "Only offer" in t.screen() or "Add or replace" in t.screen(), name)
+            t.send("n" if "Only offer" in t.screen() else "r")
+            t.wait_for("U undoes it")
+            self.assertIn(f"{name} ED25519 256 yes a", t.redraw())
+
+    def test_small_screen_and_help(self):
+        t = self.keys()
+        t.resize(10, 60)
+        self.assertIn("> id_work", t.redraw())
+        self.assertIn("Esc back", t.screen())
+        t.resize(50, 100)
+        t.send("?", "The highlighted key")
+
+
+if __name__ == "__main__":
+    unittest.main()

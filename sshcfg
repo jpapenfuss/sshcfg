@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import curses
 import difflib
 import errno
@@ -1478,6 +1480,295 @@ def known_users(doc: Document, sources: list[Source]) -> list[str]:
     except (KeyError, OSError):
         pass
     return list(dict.fromkeys(users))
+
+
+# --- key files ---
+#
+# What the keys screen knows. Fingerprints come from the .pub files, a private key only gives up its first 100 bytes.
+# Those say what cipher it's locked with, so we know about a passphrase without going any further in.
+
+KEY_TYPES = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA", "sk-ssh-ed25519@openssh.com": "ED25519-SK",
+             "sk-ecdsa-sha2-nistp256@openssh.com": "ECDSA-SK"}
+KEY_HEADER = re.compile(rb"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY-----\s*")
+
+
+class PublicKey(NamedTuple):
+    """The public half of a key, from a .pub file or the agent."""
+    kind: str  # ED25519 256
+    print: str  # SHA256:... like ssh-keygen shows it
+    comment: str
+    text: str  # type and base64, what two copies of a key have in common
+
+    @property
+    def certificate(self) -> bool:
+        """Whether it's one signed by a CA. The agent lists those next to their key."""
+        return "-cert-v0" in self.text.partition(" ")[0]
+
+
+def read_public(line: str) -> PublicKey | None:
+    """A line like the one in a .pub file. None if it isn't one."""
+    name, _, rest = line.strip().partition(" ")
+    data, _, comment = rest.strip().partition(" ")
+    try:
+        blob = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    parts, at = [], 0  # each has its length in front
+    while at + 4 <= len(blob):
+        size = int.from_bytes(blob[at:at + 4], "big")
+        parts.append(blob[at + 4:at + 4 + size])
+        at += 4 + size
+    if len(parts) < 2 or parts[0] != name.encode("utf-8", "replace"):
+        return None
+    # the number that makes an RSA key is the third part, DSA has it second
+    number = parts[2] if name == "ssh-rsa" and len(parts) > 2 else parts[1] if name == "ssh-dss" else b""
+    curve = re.search(r"nistp(\d+)", name)
+    bits = int.from_bytes(number, "big").bit_length() or int(curve[1] if curve else 256)
+    kind = KEY_TYPES.get(name) or ("ECDSA" if curve else name)
+    digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return PublicKey(f"{kind} {bits}", f"SHA256:{digest}", comment.strip(), f"{name} {data}")
+
+
+def load_public(path: str) -> PublicKey | None:
+    """What's in a .pub file. None if it's missing, unreadable or something else."""
+    if not os.path.isfile(path):  # opening a fifo would hang
+        return None
+    try:
+        with open(path, "rb") as f:
+            return read_public(f.read(1 << 16).decode("utf-8", "replace").partition("\n")[0])
+    except OSError:
+        return None
+
+
+def key_head(path: str) -> bytes:
+    """The first bytes of a file, as many as find_keys() takes. Empty if there's no reading it."""
+    if not os.path.isfile(path):
+        return b""
+    try:
+        with open(path, "rb", buffering=0) as f:
+            return f.read(100)
+    except OSError:
+        return b""
+
+
+def has_passphrase(head: bytes) -> bool | None:
+    """Whether a private key is locked, going by key_head(). None if that doesn't say."""
+    found = KEY_HEADER.match(head)
+    if not found:
+        return None
+    kind, rest = found[1].strip(), head[found.end():]
+    if kind == b"ENCRYPTED":
+        return True
+    if not kind:
+        return False  # the locked kind has another header
+    if kind != b"OPENSSH":
+        return rest.startswith(b"Proc-Type: 4,ENCRYPTED") if len(rest) >= 22 else None
+    text = re.sub(rb"\s", b"", rest)
+    try:
+        data = base64.b64decode(text[:len(text) // 4 * 4])
+    except (binascii.Error, ValueError):
+        return None
+    # a magic word, then the cipher with its length in front
+    size = int.from_bytes(data[15:19], "big")
+    if not data.startswith(b"openssh-key-v1\0") or len(data) < 19 + size:
+        return None
+    return data[19:19 + size] != b"none"
+
+
+def agent_keys(socket: str) -> tuple[list[PublicKey], str]:
+    """The public keys an ssh-agent holds, and in words why there are none to show. Asks nothing else of it."""
+    if not socket:
+        return [], "No ssh-agent is running here."
+    try:
+        out = subprocess.run(["ssh-add", "-L"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             errors="replace", timeout=5, env={**os.environ, "SSH_AUTH_SOCK": socket})
+    except subprocess.TimeoutExpired:
+        return [], "Your ssh-agent doesn't answer."
+    except (OSError, ValueError):
+        return [], "Can't run ssh-add, so there's no telling what your ssh-agent holds."
+    if out.returncode == 1 and "no identities" in (out.stdout + out.stderr).lower():
+        return [], ""
+    if out.returncode:
+        return [], "Can't reach your ssh-agent."
+    return [k for k in map(read_public, out.stdout.splitlines()) if k], ""
+
+
+class KeyUse(NamedTuple):
+    """Somebody who uses a key."""
+    name: str  # the alias, or Defaults, a wildcard, a Match, a file
+    row: Row | None  # where it is in the host list, None if it isn't there
+    via: str  # where it gets the key if it doesn't set it itself
+
+
+@dataclass(eq=False)
+class KeyFile:
+    """One row of the keys screen."""
+    value: str  # how the config spells it, or would
+    path: str | None  # the real one. None if it isn't a whole path or only ssh knows
+    uses: dict[tuple[bool, str], KeyUse]  # by whether it's a single host, and name
+    head: bytes = b""  # see key_head()
+    public: PublicKey | None = None
+    standard: bool = False  # ssh tries it for hosts without a key
+    half: bool = False  # the config names its .pub
+    state: str = ""  # what's wrong, empty if nothing is
+    why: str = ""  # and what that means
+    fixable: bool = False  # chmod is all it takes
+
+    @property
+    def name(self) -> str:
+        """The file name."""
+        return os.path.basename(self.path or self.value) or self.value
+
+    @property
+    def usable(self) -> bool:
+        """Whether there's any point in giving it to a host."""
+        return self.path is not None and self.state not in ("not found", "a folder", "not a key")
+
+    @property
+    def serious(self) -> bool:
+        """Whether its state means ssh can't use it, and not only that it's odd."""
+        return self.state not in ("", "can't tell", "only the .pub")
+
+    def judge(self) -> None:
+        """Fill in state, why and fixable from what the file is like. Never opens it."""
+        self.state, self.why, self.fixable = "", "", False
+        if self.path is None:
+            if "%" in self.value or "${" in self.value:
+                self.state, self.why = "can't tell", "Only ssh knows which file this is, the name depends on the host."
+            else:
+                self.state, self.why = "no folder", \
+                    "ssh looks for it in whatever folder you happen to be in. It needs the whole path."
+            return
+        try:
+            st = os.stat(self.path)
+        except (OSError, ValueError) as e:
+            if isinstance(e, PermissionError):
+                self.state, self.why = "can't be read", "You have no access to the folder it's in."
+            elif self.public:
+                self.state = "only the .pub"
+                self.why = "The private half isn't here. That only works while your agent holds it."
+            else:
+                self.state, self.why = "not found", "The file isn't there, so ssh skips it."
+            return
+        mine = st.st_uid == os.getuid()
+        if stat.S_ISDIR(st.st_mode):
+            self.state, self.why = "a folder", "ssh needs the key file itself."
+        elif self.path.endswith(".pub") and self.public:
+            self.state = "only the .pub"
+            self.why = "The private half isn't here. That only works while your agent holds it."
+        elif mine and st.st_mode & 0o077:
+            self.state, self.fixable = "open to others", True
+            self.why = "Other users on this machine have access to it, so ssh refuses to use it. F fixes that."
+        elif not os.access(self.path, os.R_OK):
+            self.state, self.fixable = "can't be read", mine
+            self.why = "You aren't allowed to read it yourself, so ssh can't either. F fixes that." if mine else \
+                "It belongs to another user, so ssh skips it."
+        elif self.head.startswith(b"PuTTY-User-Key-File"):
+            self.state = "not a key"
+            self.why = "It's in PuTTY's own format, which ssh can't read. PuTTYgen can export it as an OpenSSH key."
+        elif not KEY_HEADER.match(self.head):
+            self.state, self.why = "not a key", "It doesn't look like a private key, so ssh can't use it."
+
+
+def private_files(ssh_dir: str) -> dict[str, KeyFile]:
+    """The private keys in a folder by path, the same ones find_keys() has."""
+    found = {}
+    with suppress(OSError):
+        for name in sorted(os.listdir(ssh_dir)):
+            path = os.path.join(ssh_dir, name)
+            head = key_head(path)
+            if KEY_HEADER.match(head):
+                # % means something to ssh
+                found[path] = KeyFile(tilde(path).replace("%", "%%"), path, {}, head, load_public(path + ".pub"))
+    return found
+
+
+def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row]) -> list[KeyFile]:
+    """Every private key in ssh_dir and every other one the config names, with who uses it. rows are host_rows()'s."""
+    keys = private_files(ssh_dir)
+    same: dict[tuple[int, int], KeyFile] = {}  # links, and other spellings where case doesn't matter
+    for key in keys.values():
+        with suppress(OSError, TypeError):
+            st = os.stat(key.path)  # type: ignore[arg-type]
+            same.setdefault((st.st_dev, st.st_ino), key)
+    known: dict[str, KeyFile] = {}  # by value, the ones that are the same for every host
+
+    def entry(value: str, name: str, first: Callable[[str], str]) -> KeyFile:
+        """The key a value stands for when connecting to name. first looks up its other settings."""
+        if value in known:
+            return known[value]
+        path, each = os.path.expanduser(value), re.search("%[^%dui]", value.replace("%%", "")) is not None
+        if "%" in value or "${" in value:
+            host = first("hostname").replace("%h", name).replace("%%", "%") or name
+            filled = None if each and not name else fill_tokens(
+                value, name, {"hostname": [host], "user": [first("user") or local_user()],
+                              "port": [first("port") or "22"]})
+            path = os.path.expanduser(filled) if filled else ""
+        whole = os.path.normpath(path) if os.path.isabs(path) else None
+        key = keys.get(whole or value)
+        if not key and whole:
+            with suppress(OSError, ValueError):
+                st = os.stat(whole)
+                key = same.get((st.st_dev, st.st_ino))
+            if not key and whole.endswith(".pub") and whole[:-4] in keys:
+                key = keys[whole[:-4]]
+                key.half = True
+        if not key:
+            spelled = value if not each or not whole else tilde(whole).replace("%", "%%")
+            key = keys[whole or value] = KeyFile(spelled, whole, {})
+            if whole:
+                key.head = key_head(whole)
+                key.public = load_public(whole if whole.endswith(".pub") else whole + ".pub")
+        if not each:
+            known[value] = key
+        return key
+
+    def use(key: KeyFile, use: KeyUse) -> None:
+        """Note who uses it. Setting it themselves goes before getting it from elsewhere."""
+        slot = bool(use.row and use.row.alias), use.name
+        if slot not in key.uses or key.uses[slot].via and not use.via:
+            key.uses[slot] = use
+
+    def values(block: Block) -> list[str]:
+        return [v for v in get_values(block, "identityfile") if v]
+
+    files = [(None, doc, True)] + [(s.path, s.doc, s.listed) for s in sources]
+    blocks = [(path, b, listed) for path, d, listed in files for b in d.blocks()]
+    reach = Reach([b for _, b, listed in blocks if listed and b.kind != "match"])
+    sets = {id(b): values(b) for _, b, _ in blocks}
+    everyone = any(sets[id(b)] for _, b, listed in blocks if listed and applies(b, None))
+    standard = [keys[p] for p in (os.path.join(ssh_dir, n) for n in STANDARD_KEYS) if p in keys]
+    for key in standard:
+        key.standard = not everyone
+    shared = {id(r.block.header): r for r in rows if not r.alias}
+    for path, b, listed in blocks:
+        if path or not any(map(is_concrete, b.patterns)):
+            if sets[id(b)] and not (listed and any(map(is_concrete, b.patterns))):
+                row = shared.get(id(b.header)) if b.header else None
+                spot = _spot(b) if not path else f"{_spot(b)} in {tilde(path)}"
+                for v in sets[id(b)]:
+                    if v.lower() != "none":
+                        use(entry(v, "", lambda _: ""), KeyUse(spot, row, ""))
+    done = set()
+    for row in rows:
+        if not row.alias or row.alias in done:
+            continue
+        done.add(row.alias)
+        near = reach.blocks(row.alias)
+
+        def first(option: str, near: list[Block] = near) -> str:
+            """What the host ends up with for an option, going by the files alone."""
+            return next((v for b in near for v in get_values(b, option)), "")
+        own = [(b, v) for b in near for v in sets[id(b)]]
+        for b, v in own:
+            if v.lower() != "none":
+                use(entry(v, row.alias, first), KeyUse(row.alias, row, "" if row.alias in b.patterns else _spot(b)))
+        for key in standard if not own else []:
+            use(key, KeyUse(row.alias, row, "no key set"))
+    for key in keys.values():
+        key.judge()
+    return sorted(keys.values(), key=lambda k: (
+        k.state == "not found", not k.uses and not k.standard, k.state == "can't tell", by_name(k.name)))
 
 
 # --- ssh commands ---
@@ -4382,6 +4673,7 @@ KEYS = [
     Bind("list", "Hosts", "D", "Delete it", "delete"),
     Bind("list", "Hosts", "V", "What ssh will really do for it"),
     Bind("list", "Hosts", "I", "Find hosts to add in your shell history"),
+    Bind("list", "Hosts", "K", "Your keys and who uses them. With Shift, k moves up"),
     Bind("list", "Hosts", "G", "Edit the defaults, for hosts that don't set their own", "defaults", "unfiltered", True),
     Bind("list", "Find a host", "/", "Filter by alias, address, user, key or note", "filter"),
     Bind("list", "Find a host", "O", "Pick the order, and what's kept about recent hosts"),
@@ -4423,6 +4715,21 @@ KEYS = [
     Bind("form", "Where a value comes from", "V", "What ssh will really do for this host"),
     Bind("edit", "Save and go back", "S", "Show what changed, then save", "save"),
     Bind("form", "Save and go back", "Esc", "Back to the list", "back"),
+    Bind("keys", "The highlighted key", "Enter", "Go to a host that uses it, or mark them all", "hosts", "used"),
+    Bind("keys", "The highlighted key", "H", "Use it for a host, or for all the marked ones", "use for a host",
+         "unmarked"),
+    Bind("keys", "The highlighted key", "H", "Use it for a host, or for all the marked ones", "use for marked hosts",
+         "marked"),
+    Bind("keys", "The highlighted key", "A", "Add it to your ssh-agent, or take it out again", "add to agent", "out"),
+    Bind("keys", "The highlighted key", "A", "Add it to your ssh-agent, or take it out again", "take out of agent",
+         "in"),
+    Bind("keys", "The highlighted key", "F", "Let only you read the file, or ssh refuses it", "fix permissions",
+         "open"),
+    Bind("keys", "Undo and save", "U, Ctrl-Z", "Undo, back to when you opened this screen", "undo", "changed"),
+    Bind("keys", "Undo and save", "Ctrl-R", "Redo what you undid here"),
+    Bind("keys", "Undo and save", "S", "Show what changed, then save", "save", "changed"),
+    Bind("keys", "Move around", "Tab, Shift-Tab", "Next section, previous one"),
+    Bind("keys", "Move around", "Esc", "Back to the list", "back"),
     Bind("any", "Move around", "Up, Down, k, j", "One row"),
     Bind("any", "Move around", "Ctrl-P, Ctrl-N", "One row, also while typing"),
     Bind("any", "Move around", "PgUp, Ctrl-B", "A page up"),
@@ -8060,6 +8367,373 @@ class App:
         if not keys:
             add(head, "Key files", "none, no standard key exists" if standard else "none", "IdentityFile", help)
 
+    # keys
+
+    def show_keys(self) -> None:
+        """What K opens: every private key, who uses it and whether the agent has it."""
+        at, on = 0, ""  # row and the key it's about, which can move to another section
+        floor, ceiling = len(self.undos), (self.redos, len(self.redos))
+        learned: dict[str, PublicKey] = {}  # keys without a .pub, once the agent told us
+        socket, off = self.key_agent()
+        held, silent = agent_keys(socket) if not off else ([], off)
+        scanned, keys = None, []
+        with self.layer():
+            while True:
+                self.floor = floor  # forms move it
+                if scanned is not self.rows:
+                    scanned = self.rows
+                    keys = scan_keys(os.path.expanduser("~/.ssh"), self.doc, self.sources, self.rows)
+                    at = next((i for i, k in enumerate(keys) if (k.path or k.value) == on), at)
+                for k in keys:  # one without a .pub goes by its path, that's what ssh-add calls old ones
+                    k.public = k.public or learned.get(k.path or "") or next(
+                        (h for h in held if k.path and h.comment == k.path and not h.certificate), None)
+                inside = {h.text for h in held}
+                titles, lines = self.key_columns(keys, inside)
+                vague = any(k.state == "can't tell" for k in keys)
+                items = [Item([(line, 0), (self.key_users(k), 0)],
+                              "Missing" if k.state == "not found" else
+                              "" if k.uses or k.standard else "Not used by any host",
+                              clean(k.value.replace("%%", "%")),
+                              tail=[(f"  {k.state}", self.bad if k.serious else self.warn)] if k.state else "")
+                         for k, line in zip(keys, lines)]
+                listed = {k.public.text for k in keys if k.public}
+                others = len({h.text for h in held if not h.certificate} - listed)
+                wide = max(20, self.scr.getmaxyx()[1] - 3)
+                room = min(8, max((len(self.key_help(k, inside, silent, vague)) for k in keys[:50]), default=0))
+                marked = self.marked()
+
+                def paint(item: Item | None) -> tuple[int, int, int, int]:
+                    """The screen around the list, with all about the selected key at the bottom."""
+                    k = next((k for k, x in zip(keys, items) if x is item), None)
+                    when = ["marked" if marked else "unmarked"] if k and k.usable else []
+                    if k:
+                        when += ["used"] * bool(self.key_rows(k)) + ["open"] * k.fixable
+                        when += ["in"] if k.public and k.public.text in inside else \
+                            ["out"] * (self.key_loads(k) and not silent and not k.fixable)
+                    when += ["changed"] * (len(self.undos) > floor or self.store.modified(self.doc))
+                    agent = silent or f"Your ssh-agent holds {len(held) or 'no'} key{'s' * (len(held) != 1)}" + (
+                        f", {others} not from this list." if others else ".")
+                    y, height = self.frame(f"{tilde(self.store.target)} > Keys", self.footer("keys", when=tuple(when)),
+                                           agent, item.caption if item else "",
+                                           self.key_help(k, inside, silent, vague) if k else "", room)
+                    if not item:
+                        self.put(y + 1, "No private keys in ~/.ssh, and the config names none.", 0, 3)
+                        return y + 1, 1, height - 1, wide + 1
+                    self.put(y, titles, self.dim, 3)
+                    return y + 1, 1, height - 1, wide + 1
+
+                at, key = self.menu(items, paint, at)
+                now = keys[at] if keys else None
+                on = (now.path or now.value) if now else ""
+                if key == ESC:
+                    return
+                if key == "?":
+                    self.show_help("keys")
+                elif key in ("s", "S"):
+                    self.save()
+                elif key in UNDO:
+                    self.undo(floor)
+                elif key == REDO:
+                    self.redo(ceiling)
+                # Hook: new_key() goes here, it works without a key in the list. Then scanned = None to see it
+                elif not now:
+                    continue
+                elif key in ENTER or key == " ":
+                    if self.go_to_users(now):
+                        return
+                elif key in ("h", "H"):
+                    self.use_key(now)
+                elif key in ("f", "F"):
+                    self.close_key(now)
+                    scanned = None
+                elif key in ("a", "A"):
+                    if silent:
+                        self.message(f"{silent} {self.agent_hint(off)}".strip())
+                        continue
+                    before = inside
+                    if now.public and now.public.text in inside:
+                        said = self.agent_drop(now, now.public, socket)
+                    else:
+                        said = self.agent_add(now, socket)
+                    if said is None:
+                        continue
+                    held, silent = agent_keys(socket)
+                    came = [h for h in held if h.text not in before and not h.certificate]
+                    if now.path and not now.public and len(came) == 1:
+                        learned[now.path] = came[0]
+                    self.message(said[0], good=said[1])
+                # Hook: install_key(now.path) goes here, now is the highlighted KeyFile
+
+    def key_agent(self) -> tuple[str, str]:
+        """The socket of the agent ssh asks for a host without its own Agent socket, and why there's none to ask."""
+        value = ""
+        for d in [self.doc] + [s.doc for s in self.sources if s.listed]:
+            value = value or next((v for b in d.blocks() if applies(b, None)
+                                   for v in get_values(b, "identityagent") if v), "")
+        if value.lower() == "none":
+            return "", "Agent socket is none in your defaults, so ssh doesn't use an agent."
+        if value and value != "SSH_AUTH_SOCK":
+            name = re.fullmatch(r"\$(\w+)", value)
+            path = os.environ.get(name[1], "") if name else fill_tokens(value, "", {})
+            return os.path.expanduser(path or ""), "" if path else "Can't tell which ssh-agent your defaults mean."
+        return os.environ.get("SSH_AUTH_SOCK", ""), ""
+
+    @staticmethod
+    def agent_hint(off: str) -> str:
+        """How to get an agent going. off is from key_agent(), when the config is why there's none."""
+        return "" if off else "To start one, quit, run: eval \"$(ssh-agent)\" and open sshcfg again from that window."
+
+    @staticmethod
+    def key_loads(key: KeyFile) -> bool:
+        """Whether ssh-add could do something with it."""
+        return key.path is not None and KEY_HEADER.match(key.head) is not None
+
+    @staticmethod
+    def key_rows(key: KeyFile) -> list[KeyUse]:
+        """The ones using a key that the host list has a row for."""
+        return [u for u in key.uses.values() if u.row]
+
+    @staticmethod
+    def key_users(key: KeyFile) -> str:
+        """Who uses it, short enough for a column."""
+        names = [u.name for u in key.uses.values() if not u.via]
+        through: dict[str, int] = {}
+        for u in key.uses.values():
+            if u.via:
+                through[u.via] = through.get(u.via, 0) + 1
+        bare = through.pop("no key set", 0)
+        # Defaults alone would leave them wondering how many that is
+        parts = [few(names)] * bool(names) + [f"{n} through {spot}" for spot, n in through.items()]
+        if key.standard:
+            parts.append(f"{count_hosts(bare)} without a key" if bare else "hosts without a key")
+        return ", ".join(parts)
+
+    def key_columns(self, keys: list[KeyFile], inside: Names) -> tuple[str, list[str]]:
+        """The title line and every row, lined up. inside is what the agent holds, see PublicKey.text."""
+        old = re.compile(rb"-----BEGIN (RSA|DSA|EC) ")
+
+        def kind(k: KeyFile) -> str:
+            """Type and size, or what the header gives away without a .pub."""
+            found = old.match(k.head)
+            return k.public.kind if k.public else found[1].decode().replace("EC", "ECDSA") if found else ""
+        rows: list[tuple[str, ...]] = [("Key", "Type", "Agent")]
+        rows += [
+            (k.name, kind(k), "yes" if k.public and k.public.text in inside else "") for k in keys]
+        # the names give way first, who uses it matters more
+        widths = [min(w, most) for w, most in zip(column_widths(rows, 1 << 16), (
+            max(16, self.scr.getmaxyx()[1] // 3), 14, 5))]
+        lines = [(" " * GAP).join(pad(c, w) for c, w in zip(r, widths)) + " " * GAP for r in rows]
+        return lines[0] + "Used by", lines[1:]
+
+    def key_help(self, key: KeyFile, inside: Names, silent: str, vague: bool) -> list[Text]:
+        """Everything we know about a key, for the bottom of the screen. inside is what the agent holds.
+
+        silent is why the agent said nothing. vague: the config has a name only ssh can fill in, it could be this key.
+        """
+        wide = max(20, self.scr.getmaxyx()[1] - 3)
+
+        def fold(text: str, attr: int = 0) -> list[Text]:
+            """Wrapped, without the spaces wrap() leaves at the end. Those would count as too long."""
+            return [[(part.rstrip(), attr)] for part in wrap(text, wide)] if text else []
+        help = fold(key.why, self.bad if key.serious else self.warn)
+        if key.public:
+            help += fold(key.public.print)
+            help += fold(key.public.comment and f"Comment: {key.public.comment}")[:2]
+        elif self.key_loads(key):
+            help += fold("There's no .pub file next to it, so its fingerprint isn't known.")
+        locked = has_passphrase(key.head)
+        facts = [] if locked is None else ["Has a passphrase."] if locked else [
+            "No passphrase, so anybody who gets the file can use it."]
+        if key.public and not silent:
+            facts.append("In your ssh-agent." if key.public.text in inside else "Not in your ssh-agent.")
+        help += fold(" ".join(facts))
+        if key.half:
+            help += fold("The config names its .pub, so ssh only uses it while your agent holds it.")
+        story = self.key_story(key)
+        if vague and not key.uses and not key.standard:
+            story += " It may also be one that a % in the config stands for."
+        return help + fold(story)
+
+    @staticmethod
+    def key_story(key: KeyFile) -> str:
+        """Who uses a key, in sentences."""
+        names = [u.name for u in key.uses.values() if not u.via]
+        said = [f"Used by {few(names, 8)}."] if names else []
+        through: dict[str, list[str]] = {}
+        for u in key.uses.values():
+            if u.via:
+                through.setdefault(u.via, []).append(u.name)
+        bare = through.pop("no key set", [])
+        said += [f"Through {spot} by {few(who, 5)}." for spot, who in through.items()]
+        if key.standard:
+            said.append("ssh tries it for every host without a key of its own, because of its name" + (
+                f": {few(bare, 5)}." if bare else "."))
+        return " ".join(said) or "No host in your config uses it. Something else still might, like git."
+
+    def go_to_users(self, key: KeyFile) -> bool:
+        """Pick a host that uses a key, or mark them all. True if the host list is where to go now."""
+        uses = self.key_rows(key)
+        if not uses:
+            self.message(f"Nothing in the host list uses {key.name}.{' H gives it to a host.' * key.usable}")
+            return False
+        ours = [u.row for u in uses if u.row and u.row.alias and not u.row.source]
+        every = [f"Mark all {len(ours)} in the host list..."] if len(ours) > 1 else []
+        picked: int | None = 0
+        if len(uses) > 1:
+            picked = self.choose(f"Hosts with {key.name}", every + [
+                u.name + (f"  through {u.via}" if u.via and u.via != "no key set" else f"  {u.via}" if u.via else "")
+                for u in uses])
+        if picked is None:
+            return False
+        if every and not picked:
+            others = len({self.mark_of(r) for r in self.marked()} - {self.mark_of(r) for r in ours})
+            self.marks = {self.mark_of(r) for r in ours}
+            self.focus = ours[0]
+            before = f" {others} other{'s' * (others > 1)} got unmarked." if others else ""
+            self.message(f"Marked the {len(ours)} hosts with {key.name}. E changes them all.{before}", good=True)
+            return True
+        self.focus = uses[picked - len(every)].row
+        if len(uses) == 1:
+            self.message(f"{uses[0].name} is the only one with {key.name}.")
+        return True
+
+    def use_key(self, key: KeyFile) -> None:
+        """Give a key to the marked hosts, or to one they pick. One undo step."""
+        if not key.usable:
+            self.message(f"{key.name} can't be used. {key.why}")
+            return
+        has = {u.name for u in key.uses.values() if u.row and u.row.alias and u.via != "no key set"}
+        rows = self.marked()
+        lines: list[Text] = []
+        if rows:
+            todo = [r for r in rows if r.label not in has]
+            if not todo:
+                self.message(f"The marked hosts all use {key.name} already.")
+                return
+            lines = [few([r.label for r in todo], 20)] + self.hidden_text(rows)
+            more = len(rows) - len(todo)
+            if more:
+                lines.append(f"{count_hosts(more)} already use{'s' * (more == 1)} it.")
+        else:
+            ours = [r for r in self.rows if r.alias and not r.source]
+            if not ours:
+                self.message("No hosts in this file yet. Go back and press A to add one.")
+                return
+            wide = min(30, max(cells(clean(r.label)) for r in ours))
+            picked = self.choose(f"Use {key.name} for", [
+                f"{pad(r.label, wide)}  {'has it' if r.label in has else r.key}".rstrip() for r in ours])
+            if picked is None:
+                return
+            todo = [ours[picked]]
+            if todo[0].label in has:
+                via = next(u.via for u in key.uses.values() if u.row and u.name == todo[0].label)
+                self.message(f"{todo[0].label} already uses {key.name}{f', through {via}' if via else ''}.")
+                return
+        targets = tuple((r.block.index, r.label) for r in todo)
+        extra = [p for p, _ in self.sharers(targets, self.doc.blocks())]
+        if extra:
+            lines.append([(f"Shares settings, so it changes too: {few(extra, 10)}", self.warn)])
+        if lines and self.confirm(f"Use {key.name} for {count_hosts(len(todo))}?", lines,
+                                  {"y": "use it", "n": "cancel"}) == "n":
+            return
+        block, field, only = self.marked_block(targets), FIELD["identityfile"], FIELD["identitiesonly"]
+        same, values = get_values(block, field.key), [key.value]
+        if same:  # set_marked() only asks when they differ
+            who = todo[0].label if len(todo) == 1 else f"All {len(todo)}"
+            answer = self.confirm("Add or replace?", [f"{who} already {'has' if len(todo) == 1 else 'have'} "
+                                                      f"{', '.join(same)}."],
+                                  {"a": "add it", "r": "replace", "c": "cancel"})
+            if answer == "c":
+                return
+            values = same + values if answer == "a" else values
+        fresh = not any(get_values(b, field.key) for _, b in block.each)
+        settled = any(get_values(b, only.key) or inherited(self.doc, b, only.key, a, block.others(a, b))[0]
+                      for a, b in block.each)
+        done = len(self.undos)
+        if self.set_marked(targets, {field.key: values}) and len(self.undos) > done and fresh and not settled:
+            said = self.note, self.note_good, self.note_bad
+            if self.confirm("Only offer this key?", [
+                    "Otherwise ssh also tries any others in your ssh-agent.",
+                    "Too many wrong ones and the server hangs up, so if unsure pick only this."],
+                    {"y": "only this", "n": "leave it"}) == "y" and self.set_marked(targets, {only.key: ["yes"]}):
+                self.one_undo(done)
+            else:
+                self.message(*said)
+
+    def close_key(self, key: KeyFile) -> None:
+        """Take everybody else's access to a key away, after asking."""
+        if not key.fixable or key.path is None:
+            self.message(f"Nothing to fix, only you can read {key.name}." if not key.state else key.why)
+            return
+        try:
+            old = stat.S_IMODE(os.stat(key.path).st_mode)
+            if self.confirm("Fix permissions?", [f"Makes {tilde(key.path)} readable for you and nobody else.",
+                                                 f"Same as: chmod 600 {_shell(tilde(key.path))}"],
+                            {"y": "fix", "n": "cancel"}) == "n":
+                return
+            os.chmod(key.path, 0o600)
+        except OSError as e:
+            self.message(f"Can't change {key.name}: {e.strerror}", bad=True)
+            return
+        self.message(f"Only you can read {key.name} now. It was {old:03o}, and U doesn't change that back.", good=True)
+
+    def agent_add(self, key: KeyFile, socket: str) -> tuple[str, bool] | None:
+        """Let ssh-add load a key in the plain terminal, where it asks for the passphrase itself.
+
+        Returns what to say and whether it worked. None if it didn't run, with the reason on screen.
+        """
+        if not self.key_loads(key) or key.path is None or key.fixable:
+            self.message(key.why or f"{key.name} can't go in the agent.")
+            return None
+        self.scr.erase()
+        self.scr.refresh()
+        curses.endwin()
+        self.bracketed_paste(False)
+        old = signal.signal(signal.SIGINT, lambda *_: None)  # as in connect()
+        try:
+            status = subprocess.call(["ssh-add", key.path], env={**os.environ, "SSH_AUTH_SOCK": socket})
+            if status > 0:
+                self.any_key("\nPress any key to go back.")
+        except OSError as e:
+            self.message(f"can't run ssh-add: {e.strerror}")
+            return None
+        finally:
+            signal.signal(signal.SIGINT, old)
+            self.scr.refresh()
+            self.bracketed_paste(True)
+            curses.flushinp()
+            self.full = True
+        if status:
+            return f"{key.name} isn't in the agent, ssh-add didn't take it.", False
+        return f"Added {key.name} to your ssh-agent. A takes it out again.", True
+
+    def agent_drop(self, key: KeyFile, public: PublicKey, socket: str) -> tuple[str, bool] | None:
+        """Take a key out of the agent. The file stays. Returns the same as agent_add()."""
+        temp = path = ""
+        try:
+            if key.path and load_public(key.path + ".pub") == public:
+                path = key.path
+            else:  # ssh-add wants a public half to go by, so lend it the agent's own
+                fd, temp = tempfile.mkstemp(suffix=".pub")
+                path = temp
+                with os.fdopen(fd, "w") as f:
+                    f.write(public.text + "\n")
+            out = subprocess.run(["ssh-add", "-d", path], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                 errors="replace", timeout=5, env={**os.environ, "SSH_AUTH_SOCK": socket})
+        except subprocess.TimeoutExpired:
+            self.message("Your ssh-agent doesn't answer.")
+            return None
+        except OSError as e:
+            self.message(f"can't run ssh-add: {e.strerror}")
+            return None
+        finally:
+            if temp:
+                os.unlink(temp)
+        if out.returncode:
+            why = next(iter(out.stderr.strip().splitlines()), "")
+            return f"The agent kept {key.name}. ssh-add says: {why}", False
+        return f"Took {key.name} out of your ssh-agent. The file is still there.", True
+
     # problems
 
     def mistakes(self) -> list[Finding]:
@@ -8396,6 +9070,8 @@ class App:
                     self.focus = rows[min(selected + 1, len(rows) - 1)]
             elif key == "*":
                 self.mark_all(rows)
+            elif key == "K":  # not in command(), a small one moves up
+                self.show_keys()
             elif isinstance(key, str) and self.command(key.lower(), row):
                 return
 
