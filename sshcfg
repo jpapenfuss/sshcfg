@@ -3380,7 +3380,7 @@ def write_into(doc: Document, block: Block, sources: list[Source], names: list[s
                 todo.setdefault(homes[name].index, {})[id(l)] = l
     new = Document(list(doc.lines))
     for index in sorted(todo, reverse=True):  # bottom up, so the rest stay where they are
-        b, indent = blocks[index], _indent(blocks[index])
+        b, indent = blocks[index], _indent(blocks[index] if blocks[index].options else block)
         lines = [l for l in block.options if id(l) in todo[index]]
         for n, l in enumerate(lines):
             _insert(new, b.end + n, indent + l.raw.strip(_WS + "\n"))
