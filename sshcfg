@@ -8918,7 +8918,8 @@ class App:
             rows.append((f"do:{do}", Item(text, "What to do", label, help)))
         if way.do == "run":
             rows.append(("terminal", Item(f"    [{'*' if way.terminal else ' '}] Needs a terminal", "What to do",
-                                          "Needs a terminal", "For commands that fill the screen or ask you something, "
+                                          "Needs a terminal", "For commands that fill the screen or "
+                                                              "ask you something, "
                                                               "like top, vim or sudo.")))
 
         def setting(name: str, label: str, chosen: str, config: str, help: str) -> None:
@@ -8933,7 +8934,8 @@ class App:
                     "the rest."
                     if NO_CONFIG in ways.plan(way).args else ""))
         setting("jump", "Jump through", "nothing, directly" if way.jump == "none" else way.jump, via or "nothing",
-                "Go through another host, or straight there if there's one in between now. The jump host itself logs in "
+                "Go through another host, or straight there if there's one in between now. The jump "
+                "host itself logs in "
                 "with its own settings.")
         if way.do != "browse":
             ends = re.fullmatch(r"((?:[\w.*-]+:)?\d+):([\w.-]+:\d+)", way.port)
@@ -8942,7 +8944,8 @@ class App:
                 "Reach a port on the server, or on a machine behind it, from here for as long as you're connected.")
                 + " Forwards in the config open too.")
         rows.append(("debug", Item(f"{pad('Debugging output', LABEL - 1)} [{'*' if way.debug else ' '}]", here,
-                                   "Debugging output", "ssh tells what it does: the address, the keys it tries, what the "
+                                   "Debugging output", "ssh tells what it does: the address, the "
+                                                       "keys it tries, what the "
                                    "server answers. To find out why a login fails.")))
         return rows
 
@@ -9048,7 +9051,8 @@ class App:
             return way
         jump = values[picked] if picked < len(values) else ""
         while not jump:
-            jump = self.prompt("Jump through", "", "Jump through", "An address or user@address:port. Several with commas, "
+            jump = self.prompt("Jump through", "", "Jump through", "An address or user@address:port. "
+                                                                   "Several with commas, "
                                "the nearest first.") or ""
             if not jump:
                 return way
@@ -9062,7 +9066,8 @@ class App:
         text = way.port
         while True:
             said = self.prompt("Forward a port", text, "Forward a port",
-                               "5432 makes the server's port 5432 reachable as localhost:5432 here. 8080:80 makes its port 80 "
+                               "5432 makes the server's port 5432 reachable as localhost:5432 here. "
+                               "8080:80 makes its port 80 "
                                "reachable as 8080. 8080:db1:80 goes on to db1, as the server knows it.")
             if not said:
                 return way
@@ -9122,7 +9127,8 @@ class App:
         if sent:
             os.write(1, osc52(text))
         if sent and cells(text) <= self.scr.getmaxyx()[1] - 3:
-            self.message("Sent to your terminal's clipboard. Some terminals ignore that and sshcfg can't tell. If pasting "
+            self.message("Sent to your terminal's clipboard. Some terminals ignore that and sshcfg "
+                         "can't tell. If pasting "
                          "gives you something else, select the command above.")
             return
         # selecting it in here would give them our line breaks
