@@ -7846,8 +7846,9 @@ class Bind(NamedTuple):
     spare: bool = False  # leaves the footer first when undo and save need the room
 
 
-# Every key the list and the form know, in footer order. Prompts and pickers name theirs at the bottom.
-# Screens: list, filter (typing one), form, edit (a form that isn't read-only), find (typing in one), failure, any
+# Every key of the screens that have ?, in footer order. Prompts, pickers and the rest name theirs at the bottom.
+# Screens: list, filter (typing one), marked (the list with hosts marked), move, form, edit (a form that isn't
+# read-only), find (typing in one), keys, failure, any
 KEYS = [
     Bind("list", "Hosts", "Enter", "Connect. Logging out brings you back here", "connect"),
     Bind("list", "Hosts", "W", "Connect another way: other user or key, one command, sftp, a forward"),

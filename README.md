@@ -245,17 +245,19 @@ When five hosts have the same user and key, that can be in the file once. Mark t
        Port                    2222
 ```
 
+A setting can't be shared if a host without it would get it that way, like a third host with no `Port` here. The bottom of the screen says which host.
+
 `Space` ticks what to share, `Enter` goes on. Then you pick who it's for:
 
 - **A wildcard** like `web-*`, if it matches exactly the hosts you marked. New hosts with a name like that get the settings too. If it would also match others, sshcfg names them and doesn't offer it.
-- **Only these hosts**, by name. Renaming, copying or deleting one of them in sshcfg updates that line.
+- **Only the marked hosts**, by name. Renaming, copying or deleting one of them in sshcfg updates that line.
 - **Shared settings you already have**, if they fit.
 
 What's shared moves to one block behind the hosts and before `Defaults`. ssh takes the first value it finds, so a host's own setting still wins.
 
 **No host changes.** Before anything moves, sshcfg compares what every host in the file gets before and after, and has `ssh -G` print both versions for the hosts involved, up to 64. If anything would differ, it says for which host and doesn't do it. Otherwise you see the diff, and `U` undoes it in one step. Keys and forwards add up in order, so only the ones a host has last can be shared. If a `Match` block or an `Include` it can't follow could make a difference, that counts as a change.
 
-`R` on a row under `Shared settings` does the reverse. It shows which hosts get what from there, and `Enter` writes it into those hosts and removes the block, with the same check. For a wildcard, names that aren't in your list lose the settings.
+`R` on a row under `Shared settings` does the reverse. Pick `Who uses ...` to see which hosts get what from there, and `Enter` writes it into those hosts and removes the block, with the same check. For a wildcard, names that aren't in your list lose the settings.
 
 To start with empty shared settings, press `R` with nothing marked. While you type a name or wildcard you see which hosts match. `*` is any text, also none, and `?` is exactly one character.
 
