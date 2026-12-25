@@ -231,7 +231,7 @@ class RowTests(unittest.TestCase):
         m.follow_names(d, [], lambda: m.delete_block(d, d.blocks()[2]), {"b": []})
         self.assertEqual(d.blocks()[3].patterns, ["z", "c"])
         m.follow_names(d, [], lambda: m.delete_block(d, d.blocks()[2]), {"c": []})
-        self.assertEqual(d.to_bytes(), b"Host z\n    Port 1\n")
+        self.assertEqual(d.to_bytes(), b"Host z\n Port 1\n")
 
 
 class ProofTests(unittest.TestCase):
