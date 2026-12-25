@@ -1,4 +1,6 @@
 """Values ssh rejects and the user kept anyway."""
+from __future__ import annotations
+
 import os
 import tempfile
 import unittest
@@ -15,7 +17,8 @@ TWO = "Host a\n  User u\n\nHost b\n  Port 22\n"
 class AppCase(unittest.TestCase):
     """App without curses, but with the real ssh -G."""
 
-    def app(self, text):
+    def app(self, text: str) -> m.App:
+        """An App on a config with that text. It says yes to every question and keeps them in asked."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = os.path.realpath(tmp.name)
@@ -30,14 +33,15 @@ class AppCase(unittest.TestCase):
         app.confirm = lambda title, lines, actions: app.asked.append(lines) or "a"
         return app
 
-    def set(self, app, host, key, value):
+    def set(self, app: m.App, host: str, key: str, value: str) -> int:
         """Set it from host's own form. Returns how often it asked."""
         before = len(app.asked)
         index = next(b.index for b in app.doc.blocks() if host in b.patterns)
         self.assertTrue(app.set(index, key, [value], host if m.is_concrete(host) else None), app.note)
         return len(app.asked) - before
 
-    def marked(self, app):
+    def marked(self, app: m.App) -> list[str]:
+        """The lines it lists as problems."""
         return [app.doc.lines[p.line - 1].raw.strip() for p in app.problems if p.line]
 
 

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import errno
 import os
 import resource
@@ -20,31 +22,40 @@ OLD, NEW, THEIRS = "Host a\n", "Host b\n", "Host theirs\n"
 no_root = unittest.skipIf(os.geteuid() == 0, "root writes everywhere")
 
 
-def read(path):
+def read(path: str) -> str:
+    """The whole file."""
     with open(path) as f:
         return f.read()
 
 
 class SaveCase(unittest.TestCase):
-    def setUp(self):
+    """A config to save, without the UI."""
+
+    def setUp(self) -> None:
         self.fresh()
 
-    def fresh(self, text=OLD):
+    def fresh(self, text: str = OLD) -> None:
+        """Start over in a new folder."""
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = os.path.realpath(tmp.name)
         self.path = write(os.path.join(self.dir, "config"), text)
 
-    def store(self, path=None):
+    def store(self, path: str | None = None) -> m.Store:
+        """A Store for the config, or for another file."""
         s = m.Store(path or self.path)
         self.addCleanup(s.close)
         return s
 
-    def named(self, part, where=None):
+    def named(self, part: str, where: str | None = None) -> list[str]:
+        """Paths of the files next to the config with part in their name. where is another folder to look in."""
         return [os.path.join(where or self.dir, n) for n in os.listdir(where or self.dir) if part in n]
 
-    def intact(self, temps):
-        """Fully old, or fully new with the old one next to it."""
+    def intact(self, temps: int | None) -> tuple[str, list[str]]:
+        """Fully old, or fully new with the old one next to it. Returns the config and what's in the backups.
+
+        temps is how many working copies there should be, None if that doesn't matter.
+        """
         now, backups = read(self.path), [read(p) for p in self.named(".bak-")]
         self.assertIn(now, (OLD, NEW))
         if now == NEW:

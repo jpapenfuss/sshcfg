@@ -1,23 +1,29 @@
+from __future__ import annotations
+
 import os
 import unittest
 
-from helpers import write
+from helpers import Tui, write
 from test_edit import EditCase
 
 ABC = "Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost c\n  Port 3\n"
 
 
 class ListCase(EditCase):
-    def at(self, t, host, line):
+    """EditCase for tests about the host list."""
+
+    def at(self, t: Tui, host: str, line: int) -> None:
         """The marker and the caption agree on which host is selected."""
         screen = t.redraw()
         self.assertIn(f"> {host}", screen)
         self.assertIn(f" {host}, line {line} ", screen)
 
-    def back(self, t):
+    def back(self, t: Tui) -> None:
+        """Leave the form for the list."""
         t.send("\x1b", "Q quit")
 
-    def drop(self, t, host):
+    def drop(self, t: Tui, host: str) -> None:
+        """Delete a host, from the list."""
         self.pick(t, host, "d")
         t.wait_for(f"Delete {host}?")
         t.send("y", f"Deleted {host}")

@@ -1,4 +1,6 @@
 """All tests, one process per class. python3 tests/run.py [how many at once]"""
+from __future__ import annotations
+
 import os
 import re
 import subprocess
@@ -6,21 +8,25 @@ import sys
 import unittest
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Iterator
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def cases(suite):
+def cases(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
+    """Every single test in a suite, however deep."""
     for test in suite:
         yield from cases(test) if isinstance(test, unittest.TestSuite) else [test]
 
 
-def run(name):
+def run(name: str) -> subprocess.CompletedProcess[str]:
+    """Run one class in its own process. name is module.Class."""
     return subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=HERE, stdin=subprocess.DEVNULL,
                           capture_output=True, text=True, errors="replace")
 
 
-def main():
+def main() -> bool:
+    """Run everything and print what failed. Returns whether anything did, for the exit code."""
     sys.dont_write_bytecode = True
     size = int(sys.argv[1]) if sys.argv[1:] else max(2, (os.cpu_count() or 1) // 2)
     loader = unittest.TestLoader()

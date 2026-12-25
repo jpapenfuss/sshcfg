@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import os
 import subprocess
 import unittest
 
-from helpers import load, takes_trailing_comments, write
+from helpers import Tui, load, takes_trailing_comments, write
 from test_ui import CONFIG, UiCase
 
 m = load()
@@ -10,7 +12,9 @@ needs_trailing_comments = unittest.skipUnless(takes_trailing_comments(), "this s
 
 
 class EditCase(UiCase):
-    def pick(self, t, text, keys="\r"):
+    """UiCase with the moves nearly every test needs."""
+
+    def pick(self, t: Tui, text: str, keys: str = "\r") -> None:
         """Walk down to the row starting with text, then press keys."""
         t.send("k" * 60)
         for _ in range(60):
@@ -19,10 +23,11 @@ class EditCase(UiCase):
             t.send("j")
         raise AssertionError(f"no row {text!r}\n" + "\n".join(t.lines()))
 
-    def type(self, t, text):
+    def type(self, t: Tui, text: str) -> None:
+        """Replace what's in the prompt and accept it."""
         t.send("\x15" + text + "\r")
 
-    def save(self, t):
+    def save(self, t: Tui) -> None:
         """Back out to the list and save."""
         for _ in range(5):
             if "Q quit" in t.redraw():
@@ -31,13 +36,15 @@ class EditCase(UiCase):
         t.send("s", "Save these changes?")
         t.send("y", "Saved")
 
-    def edit(self, host, text=CONFIG, **env):
+    def edit(self, host: str, text: str | None = CONFIG, **env: str) -> Tui:
+        """Start with that config and open a host's form."""
         t = self.start(text, **env)
         self.pick(t, host, "e")
         t.wait_for("Esc back")
         return t
 
-    def backups(self):
+    def backups(self) -> list[str]:
+        """File names of the backups, in no order."""
         return [n for n in os.listdir(self.ssh_dir) if ".bak-" in n]
 
 

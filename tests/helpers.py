@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import codecs
 import fcntl
 import importlib.util
@@ -15,11 +17,13 @@ import termios
 import time
 import unicodedata
 from importlib.machinery import SourceFileLoader
+from typing import Any, Callable, Iterable
 
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sshcfg")
 
 
-def load():
+def load() -> Any:
+    """The script as a module. Always the same one, so its classes compare equal between tests."""
     if "sshcfg" in sys.modules:
         return sys.modules["sshcfg"]
     # no .pyc litter next to the script
@@ -32,12 +36,13 @@ def load():
     return module
 
 
-def doc(text):
+def doc(text: str) -> Any:
+    """A Document of that text."""
     return load().Document.from_bytes(text.encode())
 
 
-def utf8_locale():
-    """Slim linux images only have C.UTF-8, older macOS doesn't have that one."""
+def utf8_locale() -> str:
+    """A UTF-8 locale this machine has. Slim linux images only have C.UTF-8, older macOS doesn't have that one."""
     old = locale.setlocale(locale.LC_ALL)
     try:
         for name in ("en_US.UTF-8", "C.UTF-8"):
@@ -54,14 +59,14 @@ def utf8_locale():
 UTF8 = utf8_locale()
 
 
-def takes_trailing_comments():
-    """8.5 and older call a # after an option garbage."""
+def takes_trailing_comments() -> bool:
+    """Whether this ssh does. 8.5 and older call a # after an option garbage."""
     return subprocess.run(["ssh", "-T", "-G", "-F", "/dev/null", "-o", "Port=1 # x", "h"],
                           stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
 
 
-def write(path, text, mode=0o600):
-    """ssh rejects group-writable includes, so don't trust the umask."""
+def write(path: str, text: str | bytes, mode: int = 0o600) -> str:
+    """Make a file, its folder too, and return path. ssh rejects group-writable includes, so don't trust the umask."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
     if os.path.realpath(path) == STUB:
         os.unlink(path)  # a test with its own ssh, don't write through fake_ssh's link
@@ -80,8 +85,11 @@ exit ${{FAKE_RC:-0}}
 STUB = os.path.join(os.path.dirname(os.path.realpath(__file__)), "bin", "ssh")
 
 
-def fake_ssh(path_dir, script=None):
-    """Real ssh -G, but connecting only logs. Or run script instead."""
+def fake_ssh(path_dir: str, script: str | None = None) -> None:
+    """Put an ssh in path_dir. It does a real ssh -G, but connecting only logs. Or run script, in sh, instead.
+
+    $FAKE_LOG is where it logs, $FAKE_DO runs after that and $FAKE_RC is what it exits with.
+    """
     # macOS scans every new executable before it runs, and now and then that hangs for 60s.
     # So never write one: link to a stub that sources the script, which is just data
     if not os.access(STUB, os.X_OK):
@@ -92,7 +100,8 @@ def fake_ssh(path_dir, script=None):
         os.symlink(STUB, link)
 
 
-def wide(char):
+def wide(char: str) -> bool:
+    """Whether it takes two columns."""
     return unicodedata.east_asian_width(char[0]) in "WF" if char else False
 
 
@@ -103,26 +112,28 @@ class Term:
     """
     CODES = re.compile(r"\x1b\[([?>\d;]*)([A-Za-z@])|\x1b[()].|\x1b[=>78DEHM]")
 
-    def __init__(self, rows, cols):
-        self.text = ""
-        self.wiped = None  # what was on screen just before the last clear
+    def __init__(self, rows: int, cols: int) -> None:
+        self.text = ""  # an escape sequence that's still incomplete
+        self.wiped: list[list[str]] = []  # what was on screen just before the last clear
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.resize(rows, cols)
 
-    def resize(self, rows, cols):
+    def resize(self, rows: int, cols: int) -> None:
+        """Start over with an empty screen of that size."""
         self.rows, self.cols = rows, cols
         self.grid = [[" "] * cols for _ in range(rows)]
         self.y = self.x = 0
         self.top, self.bottom = 0, rows - 1  # scroll region
         self.saved = 0, 0
 
-    def shift(self, a, b, n):
+    def shift(self, a: int, b: int, n: int) -> None:
         """Move rows a to b up by n, or down if negative."""
         blank = [[" "] * self.cols for _ in range(min(abs(n), b - a + 1))]
         rows = self.grid[a:b + 1]
         self.grid[a:b + 1] = rows[n:] + blank if n > 0 else blank + rows[:n]
 
-    def feed(self, data):
+    def feed(self, data: bytes) -> None:
+        """Take in what the program wrote, cut off anywhere."""
         self.text += self.decoder.decode(data)
         i = 0
         while i < len(self.text):
@@ -160,7 +171,8 @@ class Term:
                 self.draw(c)
         self.text = self.text[i:]
 
-    def draw(self, c):
+    def draw(self, c: str) -> None:
+        """Put one character at the cursor and move on."""
         inside = self.y < self.rows and self.x < self.cols
         if unicodedata.category(c)[0] == "M" or "\u1160" <= c <= "\u11ff":  # goes on top of the one before
             if inside and self.x:
@@ -174,7 +186,7 @@ class Term:
         self.x += size
 
     @staticmethod
-    def mend(row):
+    def mend(row: list[str]) -> None:
         """Overwriting half of a wide character takes the other half with it."""
         text = "".join(row)
         if text.isascii() and len(text) == len(row):  # hardly any row has one, and this runs for every character
@@ -183,7 +195,8 @@ class Term:
             if c == "" and not (x and wide(row[x - 1])) or wide(c) and row[x + 1:x + 2] != [""]:
                 row[x] = " "
 
-    def escape(self, args, code):
+    def escape(self, args: str | None, code: str | None) -> None:
+        """Do one escape sequence: its numbers, and the letter at the end. Ignores the ones it doesn't know."""
         nums = [int(n) if n.isdigit() else 0 for n in (args or "").split(";")]
         n = max(1, nums[0])
         row = self.grid[min(self.y, self.rows - 1)]
@@ -232,14 +245,15 @@ class Term:
 
 
 class Tui:
-    """sshcfg in a pty."""
+    """sshcfg in a pty, 80x24 to start with. Close it when done, or it keeps running."""
     CLEAR = b"\x1b[H\x1b[J"
 
-    def __init__(self, config, home, path_dir, args=(), **env):
-        self.out = b""
+    def __init__(self, config: str, home: str, path_dir: str, args: Iterable[str] = (), **env: str) -> None:
+        """Start it with -F config and args. path_dir goes first in PATH, for fake_ssh(). env wins over ours."""
+        self.out = b""  # everything it ever wrote
         self.repaints = 0  # clears there have to have been, see resize()
         self.term = Term(24, 80)
-        self.status = None
+        self.status: int | None = None  # exit code once it's done, or minus the signal
         self.log = os.path.join(home, "ssh.log")
         env = {**os.environ, "HOME": home, "TERM": "vt100", "FAKE_LOG": self.log, "LC_ALL": UTF8,
                "XDG_STATE_HOME": os.path.join(home, "state"),
@@ -256,7 +270,8 @@ class Tui:
             finally:
                 os._exit(127)
 
-    def pump(self, wait=0.05):
+    def pump(self, wait: float = 0.05) -> bool:
+        """Read what's there, waiting that many seconds for the first of it. False once it hung up."""
         while select.select([self.fd], [], [], wait)[0]:
             try:
                 data = os.read(self.fd, 65536)
@@ -269,14 +284,16 @@ class Tui:
             wait = 0
         return True
 
-    def lines(self):
+    def lines(self) -> list[str]:
+        """The screen by row, without the spaces at the end."""
         return ["".join(row).rstrip() for row in self.term.grid]
 
-    def screen(self):
+    def screen(self) -> str:
         """All of it, with whitespace squeezed."""
         return " ".join(" ".join(self.lines()).split())
 
-    def until(self, check, what, timeout=5):
+    def until(self, check: Callable[[], bool], what: str, timeout: float = 5) -> None:
+        """Wait until check() is true. If that never happens it fails, with what and the screen as the message."""
         end = time.time() + timeout
         while time.time() < end:
             alive = self.pump()
@@ -286,19 +303,22 @@ class Tui:
                 break
         raise AssertionError(f"{what}\n--- screen ---\n{chr(10).join(self.lines())}")
 
-    def wait_for(self, text, timeout=5):
+    def wait_for(self, text: str, timeout: float = 5) -> None:
+        """Wait until that's somewhere in screen()."""
         self.until(lambda: text in self.screen(), f"never saw {text!r}", timeout)
 
-    def send(self, keys, expect=None):
+    def send(self, keys: str, expect: str | None = None) -> None:
+        """Type keys. With expect, wait until that's on screen. It may have been there before."""
         os.write(self.fd, keys.encode())
         if expect:
             self.wait_for(expect)
 
-    def clears(self):
+    def clears(self) -> int:
+        """How often it has cleared the screen."""
         return len(re.findall(rb"\x1b\[H\x1b\[2?J", self.out))
 
-    def redraw(self):
-        """Ctrl-L, so every key and resize before it has been dealt with. No need to wait first."""
+    def redraw(self) -> str:
+        """screen() after a Ctrl-L, so every key and resize before it has been dealt with. No need to wait first."""
         self.pump(0)
         want = max(self.clears(), self.repaints) + 2
         # nothing says when a repaint is complete, so ask for two: the second starts when the first is done
@@ -307,20 +327,23 @@ class Tui:
         self.term.grid = self.term.wiped  # the rest of the second only paints the same again
         return self.screen()
 
-    def resize(self, rows, cols):
+    def resize(self, rows: int, cols: int) -> None:
+        """Change the window's size. The program hears of it by signal, redraw() waits for that."""
         self.pump(0)
         if (rows, cols) != (self.term.rows, self.term.cols):  # no signal otherwise
             self.repaints = self.clears() + 1  # it can come late
         self.term.resize(rows, cols)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
 
-    def connects(self):
+    def connects(self) -> list[str]:
+        """The arguments of every connection so far, as fake_ssh() logged them."""
         if not os.path.exists(self.log):
             return []
         with open(self.log) as f:
             return f.read().splitlines()
 
-    def wait_exit(self, timeout=5):
+    def wait_exit(self, timeout: float = 5) -> int:
+        """Wait for it to quit by itself. Returns the exit code, or minus the signal."""
         end = time.time() + timeout
         while self.status is None and time.time() < end:
             self.pump()
@@ -331,7 +354,8 @@ class Tui:
             raise AssertionError(f"still running\n--- screen ---\n{chr(10).join(self.lines())}")
         return self.status
 
-    def close(self):
+    def close(self) -> int:
+        """Kill it if it's still there. Fine to call twice."""
         if self.fd is not None:
             if self.status is None:
                 os.kill(self.pid, signal.SIGKILL)

@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 import os
 import unittest
 
-from helpers import load, write
+from helpers import Tui, load, write
 from test_edit import EditCase
 
 m = load()
@@ -31,20 +33,25 @@ Host *
 
 
 class BulkCase(EditCase):
-    def saved(self, t):
+    """EditCase with several hosts marked."""
+
+    def saved(self, t: Tui) -> str:
+        """Save, and return what's in the config then."""
         self.save(t)
         return self.text()
 
-    def stars(self, t):
+    def stars(self, t: Tui) -> list[str]:
+        """The hosts with a mark, as far as they're on screen."""
         t.redraw()
         return [l[3:].split()[0] for l in t.lines() if l[:1] == "*"]
 
-    def back(self, t, expect):
+    def back(self, t: Tui, expect: str) -> None:
         """Esc on its own, or the next letter counts as Alt."""
         t.send("\x1b", expect)
         t.pump(0.1)
 
-    def marked(self, keys, text=HOSTS, **env):
+    def marked(self, keys: str, text: str = HOSTS, **env: str) -> Tui:
+        """Start with that config and press keys in the list, to mark some."""
         t = self.start(text, **env)
         t.wait_for("Shared settings")
         t.send(keys)

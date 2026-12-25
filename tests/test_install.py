@@ -1,10 +1,12 @@
 """Y: putting a public key on a server. Nothing here connects, ssh and ssh-copy-id are stand-ins."""
+from __future__ import annotations
+
 import os
 import shutil
 import subprocess
 import unittest
 
-from helpers import STUB, load, write
+from helpers import STUB, Tui, load, write
 from test_focus import ListCase
 
 m = load()
@@ -31,7 +33,8 @@ eval "$last"
 """
 
 
-def make_key(path, comment="me@here", *more):
+def make_key(path: str, comment: str = "me@here", *more: str) -> str:
+    """Make a key without a passphrase, more goes to ssh-keygen. Returns what's in the .pub file."""
     subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, *more, "-f", path], check=True,
                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
     with open(path + ".pub") as f:
@@ -146,7 +149,9 @@ class ScriptTests(unittest.TestCase):
 
 
 class InstallCase(ListCase):
-    def setUp(self):
+    """ListCase with a key, and an ssh that runs commands in a folder standing in for the server."""
+
+    def setUp(self) -> None:
         super().setUp()
         self.key = os.path.join(self.ssh_dir, "id_work")
         self.pub = make_key(self.key)
@@ -154,20 +159,24 @@ class InstallCase(ListCase):
         os.mkdir(self.server)
         write(os.path.join(self.bin, "ssh.sh"), SERVER % shutil.which("ssh"))
 
-    def copier(self, usage=USAGE):
+    def copier(self, usage: str = USAGE) -> None:
+        """Add an ssh-copy-id that logs what it's called with and says usage when asked for help."""
         write(os.path.join(self.bin, "ssh-copy-id.sh"), COPY % usage)  # not a new executable, see fake_ssh()
         os.symlink(STUB + "-copy-id", os.path.join(self.bin, "ssh-copy-id"))
 
-    def begin(self, text=HOSTS, do=ADDED, **env):
+    def begin(self, text: str = HOSTS, do: str = ADDED, **env: str) -> Tui:
+        """Start sshcfg. do is the shell code ssh-copy-id runs."""
         return self.start(text, SSH_AUTH_SOCK="", SERVER=self.server, COPY_DO=do, **env)
 
-    def copies(self):
+    def copies(self) -> list[str]:
+        """The arguments of every ssh-copy-id so far."""
         if not os.path.exists(self.home + "/ssh.log.copy"):
             return []
         with open(self.home + "/ssh.log.copy") as f:
             return f.read().splitlines()
 
-    def installed(self):
+    def installed(self) -> str:
+        """The server's authorized_keys."""
         path = os.path.join(self.server, ".ssh/authorized_keys")
         if not os.path.exists(path):
             return ""

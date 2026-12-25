@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import signal
 import tempfile
@@ -28,7 +30,9 @@ Host *
 
 
 class UiCase(unittest.TestCase):
-    def setUp(self):
+    """The real program in a terminal, with a home of its own and a fake ssh."""
+
+    def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.home = os.path.realpath(tmp.name)
@@ -38,7 +42,8 @@ class UiCase(unittest.TestCase):
         self.bin = os.path.join(self.home, "bin")
         fake_ssh(self.bin)
 
-    def start(self, text=CONFIG, expect="Enter", **env):
+    def start(self, text: str | None = CONFIG, expect: str = "Enter", **env: str) -> Tui:
+        """Open sshcfg on a config with that text, None leaves the file as it is. Waits until expect shows up."""
         if text is not None:
             write(self.config, text)
         tui = Tui(self.config, self.home, self.bin, **env)
@@ -47,10 +52,12 @@ class UiCase(unittest.TestCase):
             tui.wait_for(expect)
         return tui
 
-    def temps(self):
+    def temps(self) -> list[str]:
+        """Working copies that are still around."""
         return [n for n in os.listdir(self.ssh_dir) if ".sshcfg-" in n]
 
-    def text(self):
+    def text(self) -> str:
+        """What's in the config on disk."""
         with open(self.config) as f:
             return f.read()
 
