@@ -4,7 +4,7 @@ import shutil
 import subprocess
 import unittest
 
-from helpers import load, write
+from helpers import STUB, load, write
 from test_focus import ListCase
 
 m = load()
@@ -13,7 +13,7 @@ HOSTS = "Host web1\n  HostName 10.0.0.5\n  User deploy\n  Port 2222\n  IdentityF
 USAGE = "Usage: ssh-copy-id [-h|-?|-f|-n|-s] [-i [identity_file]] [-F ssh_config] [[-o ssh_option] ...] host"
 OLD = "Usage: ssh-copy-id [-i [identity_file]] [user@]machine"
 # logs its arguments, then does what COPY_DO says
-COPY = """#!/bin/sh
+COPY = """\
 [ "$1" = -h ] && { echo '%s' >&2; exit 1; }
 printf '%%s\\n' "$*" >> "$FAKE_LOG.copy"
 eval "$COPY_DO"
@@ -155,7 +155,8 @@ class InstallCase(ListCase):
         write(os.path.join(self.bin, "ssh.sh"), SERVER % shutil.which("ssh"))
 
     def copier(self, usage=USAGE):
-        write(os.path.join(self.bin, "ssh-copy-id"), COPY % usage, 0o755)
+        write(os.path.join(self.bin, "ssh-copy-id.sh"), COPY % usage)  # not a new executable, see fake_ssh()
+        os.symlink(STUB + "-copy-id", os.path.join(self.bin, "ssh-copy-id"))
 
     def begin(self, text=HOSTS, do=ADDED, **env):
         return self.start(text, SSH_AUTH_SOCK="", SERVER=self.server, COPY_DO=do, **env)

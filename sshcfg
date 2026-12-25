@@ -4343,14 +4343,16 @@ def accepted_key(log: str) -> str:
 
 
 def copy_id_usage() -> str | None:
-    """What this ssh-copy-id says it takes. None if there is none or it won't run."""
+    """What this ssh-copy-id says it takes. None if there is none, empty if it won't run."""
     # it asks the agent for its keys before it even looks at -h
     env = {k: v for k, v in os.environ.items() if k != "SSH_AUTH_SOCK"}
     try:
         run = subprocess.run(["ssh-copy-id", "-h"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                              errors="replace", timeout=5, env=env)
-    except (OSError, subprocess.TimeoutExpired):
+    except FileNotFoundError:
         return None
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
     return run.stdout + run.stderr
 
 
@@ -8802,6 +8804,8 @@ class App:
         usage, pub = copy_id_usage(), pick.path + ".pub"
         if usage is None:
             why = "ssh-copy-id isn't on this computer."
+        elif not usage:
+            why = "ssh-copy-id doesn't run here."
         elif not re.search(r"-o\b", usage) or (config and not re.search(r"-F\b", usage)):
             why = "Your ssh-copy-id is too old for this."
         elif others is None:

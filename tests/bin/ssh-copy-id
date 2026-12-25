@@ -1,0 +1,3 @@
+#!/bin/sh
+# like ssh, for test_install.py
+. "${0%/*}/ssh-copy-id.sh"
