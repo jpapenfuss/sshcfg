@@ -1,0 +1,3 @@
+#!/bin/sh
+# like ssh next to it, sources the script a test wrote
+. "${0%/*}/ssh-keygen.sh"

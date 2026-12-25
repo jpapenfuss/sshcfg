@@ -1903,6 +1903,89 @@ def key_missing(value: str) -> bool:
     return not os.path.exists(os.path.expanduser(value))
 
 
+class KeyType(NamedTuple):
+    """A kind of key ssh-keygen can make."""
+    label: str
+    args: list[str]
+    help: str
+    probe: list[str]  # a size or option it doesn't have, so it complains and stops before making anything
+    sign: str  # in that complaint only if it knows the type. Empty if there's nothing to ask
+
+
+KEY_TYPES = [
+    KeyType("Ed25519", ["-t", "ed25519"],
+            "The best choice nearly always: small, fast and safe. Any server from the last ten years takes it.",
+            [], ""),
+    KeyType("RSA 4096", ["-t", "rsa", "-b", "4096"],
+            "For old servers and devices that refuse Ed25519. Safe too, just bigger and slower. "
+            "Takes a few seconds to make.", [], ""),
+    KeyType("ECDSA", ["-t", "ecdsa"],
+            "Only if a server or your company's rules ask for it. Otherwise Ed25519 is the better one.",
+            ["-b", "1"], "ECDSA key length"),
+    KeyType("Ed25519 on a hardware key", ["-t", "ed25519-sk"],
+            "Needs a security key like a YubiKey, plugged in and touched for every login. The file is useless without "
+            "it. The server needs OpenSSH 8.2 or newer.", ["-O", "sshcfg"], "FIDO"),
+    KeyType("ECDSA on a hardware key", ["-t", "ecdsa-sk"],
+            "The same for older security keys that can't do Ed25519. Plugged in and touched for every login, and the "
+            "server needs OpenSSH 8.2 or newer.", ["-O", "sshcfg"], "FIDO"),
+]
+_NOT_KEYS = {"config", "known_hosts", "known_hosts2", "authorized_keys", "authorized_keys2", "environment", "rc"}
+_STANDARD_KEYS = ["id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"]  # ssh tries these on its own
+
+
+def key_types() -> list[KeyType]:
+    """The ones the ssh-keygen here can make, best first. Asking makes no key and touches no hardware."""
+    def known(kind: KeyType) -> bool:
+        """Whether ssh-keygen knows it. No if it won't say."""
+        try:
+            out = subprocess.run(["ssh-keygen", "-q", *kind.args[:2], *kind.probe, "-N", "", "-f", "/dev/null/x"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return kind.sign in out.stderr
+    found = [k for k in KEY_TYPES if not k.sign or known(k)]
+    if any(k.sign == "FIDO" for k in found) and not os.environ.get("SSH_SK_PROVIDER"):
+        # Apple's knows the types but can't talk to the hardware without an extra library
+        try:
+            if "$SSH_SK_PROVIDER" in _ssh_g(["-F", "/dev/null", "--", "sshcfg-check"]).stdout:
+                found = [k for k in found if k.sign != "FIDO"]
+        except (OSError, NotChecked):
+            pass
+    return found
+
+
+def key_taken(path: str) -> str:
+    """The file that's in the way of a new key, empty if none is. ssh-keygen overwrites a .pub without asking."""
+    return next((p for p in (path, path + ".pub") if os.path.lexists(p)), "")
+
+
+def suggest_key_name(name: str) -> str:
+    """A file name in ~/.ssh nobody uses yet, from an alias or whatever the key is for."""
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", name)[:40].strip("-") or "key"
+    name = name if name.startswith("id_") else "id_" + name
+    folder = os.path.expanduser("~/.ssh")
+    return next(n for n in chain([name], (f"{name}_{i}" for i in count(2))) if not key_taken(os.path.join(folder, n)))
+
+
+def new_key_path(text: str) -> str:
+    """The full path for the file name they gave, in ~/.ssh unless it has a folder. ValueError if it's no good."""
+    path = os.path.join(os.path.expanduser("~/.ssh"), os.path.expanduser(text) if "/" in text else text)
+    if not text or os.path.basename(text) in ("", ".", "..") or os.path.isdir(path):
+        raise ValueError("That's a folder, add a file name." if text else "The key needs a file name.")
+    path = os.path.normpath(path)
+    name = os.path.basename(path)
+    if name.endswith(".pub"):
+        raise ValueError("Leave off the .pub, ssh-keygen adds that to the public half.")
+    odd = re.search(r"[%$\"'\\]", tilde(path))
+    if odd:
+        raise ValueError(f"The name can't contain {odd[0]}, that means something else in ssh's config.")
+    if name.lower() in _NOT_KEYS:
+        raise ValueError(f"ssh uses the name {name} for something else, pick another one.")
+    if len(os.fsencode(name)) > 200:
+        raise ValueError("That name is too long.")
+    return path
+
+
 def known_users(doc: Document, sources: list[Source]) -> list[str]:
     """Every User in the config, then their own name here. To pick from."""
     users = [v for d in [doc] + [s.doc for s in sources]
@@ -4963,6 +5046,7 @@ class App:
     marks: set[tuple[Line, str]] = frozenset()  # type: ignore[assignment]  # so nobody can change the shared one
     # the block the form made up for the marked hosts, and the hosts and lines it was for
     last_marked: tuple[Targets, list[Line], MarkedBlock] | None = None
+    made: frozenset[str] = frozenset()  # full paths of the keys new_key() made, undo says they stay
     config_arg: str | None = None  # the path they gave us, to pass on to ssh. None is ssh's own default
     # the config on disk, see look()
     started = False  # did we look for leftovers yet
@@ -5812,7 +5896,13 @@ class App:
         self.settle(was, gone)
         if came_from and not self.focus:
             self.focus = self.follow(came_from, self.rows)  # took back an added host, so return to where they were
-        self.message(f"Undid: {what}{self.now(was)}. Ctrl-R redoes it.", good=True)
+        self.message(f"Undid: {what}{self.now(was)}. Ctrl-R redoes it.{self.still_there(was)}", good=True)
+
+    def still_there(self, was: list[Line]) -> str:
+        """For undo's message: it only took a key we made out of the config, not off the disk."""
+        values = [_decode(l, _rules(l.key)[0]) for l in line_diff(was, self.doc.lines)[0] if l.key == "identityfile"]
+        files = {v for v in values if os.path.expanduser(v) in self.made}
+        return f" The key file{'s stay' if files - {values[0]} else ' stays'}." if files else ""
 
     def step_forward(self, steps: int = 1) -> None:
         """step_back() the other way."""
@@ -7926,15 +8016,15 @@ class App:
         dropped = None  # old keys that went without being unticked one by one
         if not rows:
             self.message("No private keys in ~/.ssh. If yours is somewhere else, enter its path. "
-                         "If you don't have one, ssh-keygen makes it.")
+                         "If you don't have one, New key makes it with ssh-keygen.")
         with self.layer(field.name, field.help):
             while True:
                 wide, _ = column_widths([(name, info) for name, _, info, _ in rows] or [("", "")],
                                         self.scr.getmaxyx()[1] - 14)
                 items = [Item([(f"[{'*' if on else ' '}] {pad(name, wide)}  ", 0),
                                (info, self.bad if info == "not found" else 0)]) for name, _, info, on in rows]
-                size = wide + 10 + max((cells(clean(r[2])) for r in rows), default=0), len(rows) + 1
-                at, key = self.popup(field.label, items + [Item("    Enter a path...")],
+                size = wide + 10 + max((cells(clean(r[2])) for r in rows), default=0), len(rows) + 2
+                at, key = self.popup(field.label, items + [Item("    Enter a path..."), Item("    New key...")],
                                      "Enter use  Space pick several  Esc cancel", at, size=size)
                 if key == ESC:
                     return
@@ -7949,6 +8039,11 @@ class App:
                             self.message(f"That's the public half. Space unticks it, then enter {path[:-4]} instead.")
                         touched = at
                         rows.append([path, path, "not found" if key_missing(path) else "", "*"])
+                elif at == len(rows) + 1 and (key in ENTER or key == " "):
+                    path = self.new_key(self.key_purpose(index, alias))
+                    if path:
+                        self.pick_new_key(index, field, alias, [r[1] for r in rows if r[3]], path)
+                        return
                 elif key == " ":
                     rows[at][3], touched = "" if rows[at][3] else "*", at
                 elif key in ENTER:
@@ -7972,6 +8067,206 @@ class App:
                  "Too many wrong ones and the server hangs up, so if unsure pick only these."],
                 {"y": "only these", "n": "leave it"}) == "y":
             self.set(index, only.key, ["yes"], alias)
+
+    # making a key
+
+    def key_purpose(self, index: Index, alias: str | None) -> str:
+        """What a new key is for in a word, to name it after: the alias, or what the marked ones have in common."""
+        if isinstance(index, tuple):
+            names = [a for _, a in index]
+            if len(names) == 1:
+                return names[0]
+            same = os.path.commonprefix(names).rstrip("0123456789-_.")
+            return same if len(same) > 1 else "shared"
+        return alias or next((p for p in self.block(self.doc, index).patterns if not p.startswith("!")), "")
+
+    def pick_new_key(self, index: Index, field: Field, alias: str | None, ticked: list[str], path: str) -> None:
+        """Add a key we just made to the ticked ones, as one undo step, and say what's left to do.
+
+        Doesn't offer to turn on Only offer these keys: no server knows this one yet, so that could lock them out.
+        """
+        block = self.block(self.doc, index)
+        old = get_values(block, field.key)
+        first = not old and not inherited(self.doc, block, field.key, alias)[0]
+        self.message("")  # whatever is there after this came from the edit
+        if isinstance(index, tuple) and old and ticked == old:  # they all have these, so it's only adding one
+            done = self.set(index, field.key, [path], alias, len(old))
+        else:
+            done = self.set(index, field.key, ticked + [path], alias)
+        said, pub = self.note, os.path.basename(path) + ".pub"
+        if not done:
+            self.message(f"{said} The new key is in {path}, but not used here.".strip())
+            return
+        if isinstance(index, tuple):
+            self.message(f"{said} The file {path} stays then. Next: get {pub} onto these servers, "
+                         "the key doesn't work before that.", good=self.note_good)
+            return
+        folder = os.path.expanduser("~/.ssh")
+        tried = [n for n in _STANDARD_KEYS if first and os.path.exists(os.path.join(folder, n))
+                 and os.path.join(folder, n) != os.path.expanduser(path)]
+        # naming one key stops ssh from trying these, and that may be how they get in now
+        until = f" Until then, ssh only tries {few(tried)} here if your agent has {'them' if tried[1:] else 'it'}." \
+            if tried else ""
+        self.message(f"Made {path} and picked it. Next: get {pub} onto the server, the key doesn't work before that."
+                     f"{until} U unpicks it, the file stays. {said}".strip(), good=not said)
+
+    def new_key(self, name: str = "", comment: str = "") -> str | None:
+        """Ask what key to make and let ssh-keygen make it, which asks for the passphrase itself. Changes no settings.
+
+        name is what it's for, an alias say, to suggest a file name from. comment is what to suggest for that,
+        empty for user@machine. Returns the path as the config spells it, ~/.ssh/id_web1. None if there's no new key,
+        then the message says why unless they backed out.
+        """
+        if not shutil.which("ssh-keygen"):
+            self.message("Can't find ssh-keygen, which makes the keys. It comes with OpenSSH, so install that first.")
+            return None
+        text = suggest_key_name(name)
+        while True:
+            said = self.prompt("File name for the new key", text, "New key",
+                               "Goes in ~/.ssh, unless you give a folder too. You get two files: this one stays on "
+                               "this machine, the one ending in .pub goes on servers.")
+            if said is None:
+                return None
+            text = said
+            try:
+                path = new_key_path(text)
+            except ValueError as e:
+                self.message(str(e))
+                continue
+            if not self.key_folder(os.path.dirname(path)):
+                continue
+            taken = key_taken(path)
+            if not taken:
+                break
+            self.message(f"{tilde(taken)} exists already, pick another name.")
+        kind = self.pick_key_type()
+        if not kind:
+            return None
+        if not comment:
+            try:
+                comment = f"{getpass.getuser()}@{os.uname().nodename.partition('.')[0]}"
+            except (KeyError, OSError):
+                pass
+        said = self.prompt("Comment", clean(comment), "New key",
+                           "A label at the end of the public key, so you can tell later whose it is and from which "
+                           "machine. Anyone who sees the public key can read it. Enter makes the key.")
+        if said is None or not self.run_keygen(kind, path, said):
+            return None
+        self.made |= {path}
+        shown = tilde(path)
+        self.message(f"Made {shown}. Next: get {os.path.basename(path)}.pub onto the server, the key doesn't work "
+                     "before that.", good=True)
+        return shown
+
+    def pick_key_type(self) -> KeyType | None:
+        """Choose from what ssh-keygen can make here. The bottom of the screen explains each."""
+        kinds = key_types()
+        items = [Item(k.label + ("  (suggested)" if k is KEY_TYPES[0] else ""), "", k.label, k.help) for k in kinds]
+        at = 0
+        with self.layer():
+            while True:
+                at, key = self.popup("Type of key", items, "Enter select  Esc cancel", at, helps=True)
+                if key == ESC:
+                    return None
+                if key in ENTER or key == " ":
+                    return kinds[at]
+
+    def key_folder(self, folder: str) -> bool:
+        """Whether a new key can go in there. Offers to fix the permissions, says what's wrong if that's no use.
+
+        A missing ~/.ssh is fine, run_keygen() makes it. Other folders are theirs to make.
+        """
+        shown = tilde(folder)
+        try:
+            st = os.stat(folder)
+        except FileNotFoundError:
+            if folder == os.path.expanduser("~/.ssh") and not os.path.islink(folder):
+                return True
+            self.message(f"There's no folder {shown}. Make it first, or pick another one.")
+            return False
+        except OSError as e:
+            self.message(f"Can't get at {shown}: {e.strerror}.")
+            return False
+        if not stat.S_ISDIR(st.st_mode):
+            self.message(f"{shown} is a file, not a folder, so no key can go in it.")
+            return False
+        shut = not os.access(folder, os.W_OK | os.X_OK)
+        if st.st_uid != os.getuid():
+            if shut:
+                self.message(f"{shown} belongs to someone else and you can't write to it. Pick another folder, or "
+                             "have its permissions fixed.")
+            return not shut
+        if not shut and not st.st_mode & 0o022:
+            return True
+        if shut:
+            answer = self.confirm(f"Make {shown} writable?", ["It's your folder, but you can't write to it, so "
+                                                              "there's no way to put a key in."],
+                                  {"y": "make it writable", "n": "cancel"})
+        else:
+            answer = self.confirm(f"Close {shown} to others?", ["Other users can write to this folder, so they could "
+                                                                "swap your key for theirs."],
+                                  {"y": "only let you write", "l": "leave it", "c": "cancel"})
+        if answer != "y":
+            return answer == "l"
+        try:
+            os.chmod(folder, (stat.S_IMODE(st.st_mode) | 0o700) & ~0o022)
+        except OSError as e:
+            self.message(f"Can't change the permissions of {shown}: {e.strerror}.")
+            return False
+        if os.access(folder, os.W_OK | os.X_OK):
+            return True
+        self.message(f"Still can't write to {shown}. The disk may be read-only.")
+        return False
+
+    def run_keygen(self, kind: KeyType, path: str, comment: str) -> bool:
+        """Hand the terminal to ssh-keygen, like connect() does. False if there's no key, with the reason on screen."""
+        folder = os.path.dirname(path)
+        try:
+            os.mkdir(folder, 0o700)
+        except FileExistsError:
+            pass
+        except OSError as e:
+            self.message(f"Can't make {tilde(folder)}: {e.strerror}.")
+            return False
+        taken = key_taken(path)
+        if taken:  # somebody else made it while we were asking
+            self.message(f"{tilde(taken)} exists by now, so no key was made. Try another name.")
+            return False
+        self.scr.erase()
+        self.scr.refresh()
+        curses.endwin()
+        self.bracketed_paste(False)
+        # a handler, not SIG_IGN, see connect()
+        old = signal.signal(signal.SIGINT, lambda *_: None)
+        why, status = "", None
+        try:
+            if kind.sign == "FIDO":
+                print("Plug in your security key. When it blinks, touch it.")
+            print("ssh-keygen asks for a passphrase now. It protects the key if someone gets hold\n"
+                  "of the file. Nothing shows while you type. Ctrl-C cancels.\n", flush=True)
+            status = subprocess.call(["ssh-keygen", *kind.args, "-C", comment, "-f", path])
+            if status and status != -signal.SIGINT:
+                self.any_key("\nNo key was made. Press any key to go back.")
+        except OSError as e:
+            why = f"Can't run ssh-keygen: {e.strerror}."
+        finally:
+            signal.signal(signal.SIGINT, old)
+            self.scr.refresh()
+            self.bracketed_paste(True)
+            curses.flushinp()
+            self.full = True
+        if status == 0 and os.path.isfile(path):
+            return True
+        if not why:
+            why = "Cancelled, no key was made." if status == -signal.SIGINT else \
+                "ssh-keygen didn't make a key." + (" Try again with the security key plugged in, or pick another type."
+                                                  if kind.sign == "FIDO" else " Try again, or pick another type.")
+        left = [tilde(p) for p in (path, path + ".pub") if os.path.lexists(p)]
+        if left:  # a full disk, say. Not ours to delete
+            why += f" It left {' and '.join(left)} behind. Something may be missing, so don't use " + (
+                "them." if left[1:] else "it.")
+        self.message(why)
+        return False
 
     def say_switched(self, name: str, dropped: list[str], kept: bool, more: bool) -> None:
         """Say which keys went when Enter picked just one.
