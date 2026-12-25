@@ -4644,8 +4644,16 @@ def _all(changes: list[Callable[[Document], None]]) -> Callable[[Document], None
 def move_defaults(doc: Document, index: int) -> None:
     """Put a Host * block where defaults belong, after every host. Still ahead of a later Host *, that order counts."""
     block = doc.blocks()[index]
-    body = doc.lines[block.first:block.end]
-    delete_block(doc, block)
+    groups = block_groups(doc)
+    # a heading that's also about hosts stays with them, one for just the defaults goes along
+    alone = list(groups.values()).count(groups.get(index, "")) == 1
+    if alone:
+        body = doc.lines[block.first:block.end]
+        blank = [l.kind for l in doc.lines[block.end:block.end + 1]] == ["blank"]
+        del doc.lines[block.first:block.end + blank]
+    else:
+        body = doc.lines[_own_first(doc, block):block.end]
+        delete_block(doc, block)
     at = next((b.first for b in doc.blocks()[index:] if b.patterns == ["*"]), len(doc.lines))
     if at == len(doc.lines):
         while at and doc.lines[at - 1].kind == "blank":

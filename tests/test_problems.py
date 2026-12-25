@@ -456,5 +456,20 @@ class ScreenTests(EditCase):
         t.send("\x1b", "Q quit")
 
 
+class MoveDefaultsTests(unittest.TestCase):
+    def moved(self, text):
+        d = doc(text)
+        m.move_defaults(d, 1)
+        return d.to_bytes().decode()
+
+    def test_heading_stays_with_the_hosts(self):
+        self.assertEqual(self.moved("#### PROD ####\n# for all\nHost *\n  Port 9\n\nHost a\n"),
+                         "#### PROD ####\nHost a\n\n# for all\nHost *\n  Port 9\n")
+
+    def test_heading_of_its_own_goes_along(self):
+        self.assertEqual(self.moved("#### DEFAULTS ####\nHost *\n  Port 9\n\n#### PROD ####\nHost a\n"),
+                         "#### PROD ####\nHost a\n\n#### DEFAULTS ####\nHost *\n  Port 9\n")
+
+
 if __name__ == "__main__":
     unittest.main()
