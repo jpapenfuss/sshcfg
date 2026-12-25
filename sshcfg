@@ -32,7 +32,7 @@ from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from itertools import chain, count
-from typing import Callable, List, NamedTuple, Tuple, Union
+from typing import Callable, List, NamedTuple, Optional, Tuple, Union
 
 VERSION = "0.1.0"
 
@@ -3975,6 +3975,10 @@ def column_widths(rows: list[tuple[str, ...]], width: int) -> list[int]:
 
 
 Text = Union[str, List[Tuple[str, int]]]  # plain, or pieces with their own attributes
+Key = Union[str, int]  # what curses hands us: a character, or a KEY_ number
+Index = Union[int, Targets, None]  # which block a form is about. None is Defaults, Targets the marked hosts
+Change = Callable[[], None]  # an edit for apply() to run
+Paint = Callable[[Optional["Item"]], Tuple[int, int, int, int]]  # draws around a list, returns its y, x, height, width
 
 
 def cut(text: Text, width: int) -> Text:
