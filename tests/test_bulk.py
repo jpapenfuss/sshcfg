@@ -374,7 +374,10 @@ class DeleteTests(BulkCase):
     def test_cancel(self):
         t = self.marked("  d")
         t.wait_for("Delete 2 hosts?")
-        t.send("\x1b", "2 marked")
+        t.send("\x1b")
+        # 2 marked is behind the dialog too, and an s right after Esc is Alt-s
+        t.until(lambda: "Delete 2 hosts?" not in t.screen(), "the dialog stayed")
+        self.assertIn("2 marked", t.redraw())
         t.send("s", "Nothing to save")
 
     def test_shared_block_keeps_the_rest(self):
