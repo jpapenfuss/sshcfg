@@ -2533,7 +2533,7 @@ def known_users(doc: Document, sources: list[Source]) -> list[str]:
 # What the keys screen knows. Fingerprints come from the .pub files, a private key only gives up its first 100 bytes.
 # Those say what cipher it's locked with, so we know about a passphrase without going any further in.
 
-KEY_TYPES = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA", "sk-ssh-ed25519@openssh.com": "ED25519-SK",
+KEY_NAMES = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA", "sk-ssh-ed25519@openssh.com": "ED25519-SK",
              "sk-ecdsa-sha2-nistp256@openssh.com": "ECDSA-SK"}
 KEY_HEADER = re.compile(rb"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY-----\s*")
 
@@ -2570,7 +2570,7 @@ def read_public(line: str) -> PublicKey | None:
     number = parts[2] if name == "ssh-rsa" and len(parts) > 2 else parts[1] if name == "ssh-dss" else b""
     curve = re.search(r"nistp(\d+)", name)
     bits = int.from_bytes(number, "big").bit_length() or int(curve[1] if curve else 256)
-    kind = KEY_TYPES.get(name) or ("ECDSA" if curve else name)
+    kind = KEY_NAMES.get(name) or ("ECDSA" if curve else name)
     digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
     return PublicKey(f"{kind} {bits}", f"SHA256:{digest}", comment.strip(), f"{name} {data}")
 
@@ -6873,7 +6873,7 @@ class History:
 # ssh-copy-id does it where it can. It decides that a key is there already by logging in, and the config's other keys
 # count for that too. It also evals the path, and older ones don't know -F. In all those cases plain ssh does it.
 
-class PublicKey(NamedTuple):
+class KeyToSend(NamedTuple):
     """What a .pub file has in it."""
     line: str  # type, key and comment. The only part that ever goes to a server
     kind: str  # like ED25519
@@ -6881,7 +6881,7 @@ class PublicKey(NamedTuple):
     alone: bool  # nothing else in the file, not even a comment line
 
 
-def parse_public_key(data: bytes) -> PublicKey:
+def parse_public_key(data: bytes) -> KeyToSend:
     """Make sure it really is one public key. A ValueError says what it is instead, for after the file's name."""
     if b"PRIVATE KEY" in data:
         raise ValueError("holds a private key, so sshcfg won't send it anywhere")
@@ -6901,10 +6901,10 @@ def parse_public_key(data: bytes) -> PublicKey:
         raise ValueError("isn't a public key, so sshcfg won't send it anywhere")
     kind = next((k for k in ("ed25519", "ecdsa", "rsa") if k in match[1]), match[1]).upper()
     digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
-    return PublicKey(keys[0], kind + "-SK" * match[1].startswith("sk-"), f"SHA256:{digest}", len(lines) == 1)
+    return KeyToSend(keys[0], kind + "-SK" * match[1].startswith("sk-"), f"SHA256:{digest}", len(lines) == 1)
 
 
-def read_public_key(path: str) -> PublicKey:
+def read_public_key(path: str) -> KeyToSend:
     """Read a .pub file. ValueError if it's something else, OSError if it can't be read."""
     if not os.path.isfile(path):  # opening a fifo would hang
         raise ValueError("isn't a file")
@@ -6999,7 +6999,7 @@ class Installing(NamedTuple):
     """A key on its way to a server."""
     name: str  # the private key's file name, that's what people know it by
     path: str  # the private key, which may not be there if an agent holds it
-    public: PublicKey
+    public: KeyToSend
     saved: bool  # there's a .pub file, and that's where public came from
 
 
