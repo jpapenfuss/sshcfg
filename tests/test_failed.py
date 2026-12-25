@@ -1,0 +1,401 @@
+"""Why it didn't connect. The -v output is what OpenSSH 10.2 says, minus what nobody looks at."""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+from helpers import fake_ssh, load, write
+from test_ui import UiCase
+
+m = load()
+
+PRINT = "SHA256:iR2ee+ugFAJK4OL130AxuGe8wuqhLM1ZfCu/RN5fJms"
+OLD = "SHA256:eoJ5qsU6OM4aKsnAHjuy5SehTHf8toOIRlG/q6CM7GM"
+START = "OpenSSH_10.2p1, LibreSSL 3.3.6\n"
+HELLO = "debug1: Remote protocol version 2.0, remote software version OpenSSH_10.2\n" \
+    "debug1: Authenticating to {}:{} as '{}'\n" \
+    f"debug1: Server host key: ssh-ed25519 {PRINT}\n"
+AUTH = "debug1: Authentications that can continue: publickey,password\n"
+JUMP = "debug1: Setting implicit ProxyCommand from ProxyJump: ssh -F /tmp/c -v -W '[%h]:%p' {0}\n" \
+    "debug1: Executing proxy command: exec ssh -F /tmp/c -v -W '[web1]:22' {0}\n"
+IN = 'Authenticated to {} ([10.0.0.1]:22) using "publickey".\r\n'
+HUNG_UP = "kex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535\n"
+
+
+def hello(host="10.0.0.5", port=22, user="deploy"):
+    return START + HELLO.format(host, port, user)
+
+
+def offer(path, more=" explicit"):
+    return f"debug1: Offering public key: {path} ED25519 {OLD}{more}\n" + AUTH
+
+
+def changed(file, line=1, name="10.0.0.5"):
+    return ("@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n"
+            f"Offending ED25519 key in {file}:{line}\n"
+            f"Host key for {name} has changed and you have requested strict checking.\nHost key verification failed.\n")
+
+
+def denied(user="deploy", host="10.0.0.5", methods="publickey"):
+    return f"debug1: No more authentication methods to try.\n{user}@{host}: Permission denied ({methods}).\n"
+
+
+def read(text, **more):
+    return m.read_failure(text.replace("\r", ""), "web1", **more)
+
+
+def words(f, algorithm="", **config):
+    title, why, tries = m.advise(f, lambda key: config.get(key, ""), algorithm)
+    return " ".join([title, *why]), tries
+
+
+class ReadTests(unittest.TestCase):
+    def connect_error(self, reason):
+        return read(START + "debug1: Connecting to 10.0.0.5 [10.0.0.5] port 2222.\n"
+                    f"ssh: connect to host 10.0.0.5 port 2222: {reason}\n")
+
+    def test_connection_errors(self):
+        for reason, kind in (("Connection refused", "refused"), ("Operation timed out", "timeout"),
+                             ("Connection timed out", "timeout"), ("No route to host", "route"),
+                             ("Network is unreachable", "route"), ("Permission denied", "blocked")):
+            f = self.connect_error(reason)
+            self.assertEqual((f.kind, f.host, f.address, f.port), (kind, "web1", "10.0.0.5", "2222"), reason)
+            self.assertIn(reason, words(f)[0])
+
+    def test_name(self):
+        for reason in ("nodename nor servname provided, or not known", "Name or service not known",
+                       "Temporary failure in name resolution"):
+            f = read(START + f"ssh: Could not resolve hostname web1: {reason}\n")
+            self.assertEqual((f.kind, f.address), ("name", "web1"))
+        self.assertIn("web1 has no address", words(f)[0])
+        self.assertIn("Can't find web1", words(f, hostname="web1")[0])
+
+    def test_denied_names_the_keys(self):
+        f = read(hello() + AUTH + offer("/k/id work") + offer("me@laptop", " agent") +
+                 "debug1: Trying private key: /k/gone\nno such identity: /k/gone: No such file or directory\n" +
+                 denied(methods="publickey,password"))
+        self.assertEqual((f.kind, f.user), ("denied", "deploy"))
+        self.assertEqual(f.offered, ("/k/id work", "me@laptop (agent)"))
+        self.assertEqual((f.missing, f.locked), (("/k/gone",), ()))
+        said, tries = words(f)
+        for part in ("/k/id work", "me@laptop (agent)", "Not there: /k/gone", "also takes a password"):
+            self.assertIn(part, said)
+        self.assertEqual([t.key for t in tries[:2]], ["user", "identityfile"])
+
+    def test_denied_old_ssh_spelling(self):
+        f = read(hello() + f"debug1: Offering public key: RSA {OLD} /k/id_rsa\n" + denied())
+        self.assertEqual(f.offered, ("/k/id_rsa",))
+
+    def test_denied_without_a_key(self):
+        said, tries = words(read(hello() + AUTH + denied()))
+        self.assertIn("No key is set", said)
+        self.assertEqual(tries[0].key, "identityfile")
+
+    def test_denied_password_only(self):
+        said, tries = words(read(hello() + denied(methods="password,keyboard-interactive")))
+        self.assertIn("doesn't take keys", said)
+        self.assertEqual([t.key for t in tries], ["user"])
+
+    def test_user_nobody_set(self):
+        me = m.local_user()
+        f = read(hello(user=me) + denied(me))
+        self.assertIn("None is set", words(f)[1][1].help)
+        self.assertNotIn("None is set", words(f, user=me)[1][1].help)
+
+    def test_locked_key_isnt_called_wrong(self):
+        f = read(hello() + AUTH + offer("/k/enc") + f"debug1: Server accepts key: /k/enc ED25519 {OLD} explicit\n" +
+                 denied())
+        self.assertEqual(f.locked, ("/k/enc",))
+        self.assertIn("needs its passphrase", words(f)[0])
+
+    def test_too_many(self):
+        f = read(hello() + AUTH + offer("/k/a") + offer("/k/b") +
+                 "Received disconnect from 10.0.0.5 port 22:2: Too many authentication failures\n")
+        self.assertEqual((f.kind, len(f.offered)), ("many", 2))
+        self.assertIn("identitiesonly", [t.key for t in words(f)[1]])
+        self.assertNotIn("identitiesonly", [t.key for t in words(f, identitiesonly="yes")[1]])
+
+    def test_changed_key(self):
+        f = read(hello(port=2222) + changed("/h/my known", 12, "[10.0.0.5]:2222"))
+        self.assertEqual((f.kind, f.fingerprint), ("changed", PRINT))
+        self.assertEqual(f.known, ("/h/my known", 12, "[10.0.0.5]:2222"))
+        said, tries = words(f)
+        for part in ("Harmless", "Dangerous", "/h/my known, line 12"):
+            self.assertIn(part, said)
+        self.assertIn(PRINT, tries[0].help)
+        self.assertTrue(tries[1].forget)
+
+    def test_changed_key_with_an_alias(self):
+        f = read(hello(port=2222) + "debug1: using hostkeyalias: farm\n" + changed("/h/k", 3, "farm"))
+        self.assertEqual(f.known, ("/h/k", 3, "farm"))
+
+    def test_server_cant_pick_another_host_to_forget(self):
+        self.assertIsNone(read(hello() + changed("/h/k", 3, "bank.example.com")).known)
+
+    def test_unknown_key(self):
+        f = read(hello() + "Host key verification failed.\n")
+        self.assertEqual(f.kind, "unknown")
+        self.assertIn(PRINT, words(f)[1][0].help)
+        self.assertIn("refuses instead of asking", words(f, stricthostkeychecking="yes")[0])
+
+    def test_key_permissions(self):
+        f = read(hello() + AUTH + "Permissions 0644 for '/k/my id' are too open.\n"
+                 'Load key "/k/my id": bad permissions\n' + denied())
+        self.assertEqual(f.kind, "permissions")
+        self.assertIn(r"chmod 600 /k/my\ id", words(f)[1][0].help)
+
+    def test_algorithms(self):
+        for what, option in (("key exchange method", "KexAlgorithms"), ("host key type", "HostKeyAlgorithms"),
+                             ("cipher", "Ciphers"), ("MAC", "MACs")):
+            f = read(hello() + f"Unable to negotiate with 10.0.0.5 port 22: no matching {what} found. "
+                     "Their offer: old-one,older-one,ext-info-s\n")
+            self.assertEqual((f.kind, f.option, f.offer), ("algorithms", option, ("old-one", "older-one")))
+            self.assertEqual(words(f, "old-one")[1][0][2:4], (option.lower(), "old-one"))
+            self.assertIn("can't do any", words(f)[0])
+        self.assertEqual(m.old_algorithm("HostKeyAlgorithms", ("nope", "ssh-rsa")), "ssh-rsa")
+        self.assertEqual(m.old_algorithm("HostKeyAlgorithms", ("nope",)), "")
+
+    def test_algorithm_lists(self):
+        for now, then in (("", "+x"), ("+a", "+a,x"), ("a,b", "a,b,x"), ("+a,x", "+a,x"), ("-a", ""), ("^a", "")):
+            self.assertEqual(m.allow_too(now, "x"), then)
+
+    def test_old_rsa(self):
+        f = read(hello() + AUTH + "debug1: send_pubkey_test: no mutual signature algorithm\n" + denied())
+        self.assertEqual(words(f)[1][0][2:4], ("pubkeyacceptedalgorithms", "ssh-rsa"))
+
+    def test_proxy_command(self):
+        f = read(START + "debug1: Executing proxy command: exec nosuch 10.0.0.5\n"
+                 "zsh:1: command not found: nosuch\n" + HUNG_UP)
+        self.assertEqual((f.kind, f.command, f.said), ("proxy", "nosuch 10.0.0.5", "zsh:1: command not found: nosuch"))
+        self.assertIn("no program called nosuch", words(f)[0])
+
+    def test_proxy_command_that_is_ssh(self):
+        # its login failed, not ours
+        f = read(START + "debug1: Executing proxy command: exec ssh -W 10.0.0.5:22 gate\n" + denied("me", "gate") +
+                 HUNG_UP)
+        self.assertEqual((f.kind, f.said), ("proxy", "me@gate: Permission denied (publickey)."))
+
+    def test_something_else_on_the_port(self):
+        f = read(START + "debug1: kex_exchange_identification: banner line 0: HTTP/1.1 400 Bad\n" + HUNG_UP)
+        self.assertEqual((f.kind, f.said), ("not_ssh", "HTTP/1.1 400 Bad"))
+
+    def test_closed_silent_and_the_rest(self):
+        self.assertEqual(read(START + "Connection closed by 10.0.0.5 port 22\n").kind, "closed")
+        self.assertEqual(read(START, late=True).kind, "timeout")
+        self.assertEqual(read(hello(), late=True).kind, "silent")
+        f = read(START + "something new\n")
+        self.assertEqual((f.kind, f.said), ("other", "something new"))
+        self.assertEqual(read("").kind, "other")
+        self.assertEqual(read(START + IN.format("web1")).kind, "works")
+
+    def test_config(self):
+        f = read("/tmp/c: line 14: Bad configuration option: nope\n/tmp/c: terminating, 1 bad configuration options\n",
+                 path="/tmp/c")
+        self.assertEqual((f.kind, f.said), ("config", "Bad configuration option: nope"))
+
+    def test_jump_host_that_fails(self):
+        # ssh starts at the far end, so the nearest one comes last
+        two = START + JUMP.format("inner") + START + JUMP.format("outer") + START
+        f = read(two + "ssh: connect to host 10.0.0.1 port 22: Connection refused\n" + HUNG_UP * 2)
+        self.assertEqual((f.kind, f.host, f.via), ("refused", "outer", ""))
+        self.assertIn("jump host on the way to web1", words(f)[0])
+        f = read(two + HELLO.format("o", 22, "ops") + IN.format("o") + HELLO.format("i", 22, "me") + denied("me", "i"))
+        self.assertEqual((f.kind, f.host, f.via), ("denied", "inner", "outer"))
+        self.assertFalse(m.probe_arrived(two + IN.format("o") + IN.format("i")))
+        self.assertTrue(m.probe_arrived(two + IN.format("o") + IN.format("i") + IN.format("web1")))
+
+    def test_jump_host_that_gets_no_further(self):
+        for reason, kind in (("connect failed: Connection refused", "refused"),
+                             ("administratively prohibited: open failed", "forbidden"),
+                             ("connect failed: Name or service not known", "name")):
+            f = read(START + JUMP.format("gate") + HELLO.format("g", 22, "ops") + IN.format("g") +
+                     "debug1: channel_connect_stdio_fwd: 10.0.0.5:22\n"
+                     f"channel 0: open failed: {reason}\nstdio forwarding failed\n" + HUNG_UP)
+            self.assertEqual((f.kind, f.host, f.via, f.address), (kind, "web1", "gate", "10.0.0.5"))
+            self.assertIn("gate", words(f)[0])
+
+
+class ConfigTests(unittest.TestCase):
+    def ssh(self, text, *args):
+        path = write(os.path.join(self.dir, "c"), text)
+        run = subprocess.run(["ssh", "-T", "-G", "-F", path, *args], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        return run.stdout.lower().splitlines()
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+
+    def test_ours_beat_theirs_except_the_timeout(self):
+        theirs = b"Host web1\n  BatchMode no\n  ControlPath /tmp/x\n  LocalForward 1 a:1\n  ConnectTimeout 3"
+        out = self.ssh(m.probe_config(theirs, None, False), "web1")
+        for line in ("batchmode yes", "clearallforwardings yes", "connecttimeout 3"):
+            self.assertIn(line, out)
+        self.assertFalse([l for l in out if l.startswith(("controlpath", "localforward"))])
+        self.assertIn("connecttimeout 15", self.ssh(m.probe_config(b"", None, False), "web1"))
+
+    def test_system_config_comes_after(self):
+        system = write(os.path.join(self.dir, "sys tem"), "User them\nPort 7\n")
+        out = self.ssh(m.probe_config(b"Host web1\n  User me\n", system, False), "web1")
+        self.assertIn("user me", out)
+        self.assertIn("port 7", out)
+
+
+SCRIPT = """\
+case " $* " in *" -G "*|*" -Q "*) exec {real} "$@";; esac
+echo "$@" >> "$FAKE_LOG"
+case " $* " in *" -v -N -T "*)
+  cp "$5" "$HOME/probed"; echo "${{SSH_ASKPASS-none}} $SSH_ASKPASS_REQUIRE" > "$HOME/env"
+  (: < /dev/tty) 2>/dev/null && echo tty >> "$HOME/env"
+  cat "$HOME/says" >&2; eval "$PROBE_DO"; exit 255;;
+esac
+echo kaboom >&2
+exit 255
+"""
+WEB = "Host web1\n  HostName 10.0.0.5\n  User deploy\n\nHost gate\n  HostName 10.0.0.1\n\nHost *\n  Compression yes\n"
+
+
+class FailedCase(UiCase):
+    def setUp(self):
+        super().setUp()
+        fake_ssh(self.bin, SCRIPT.format(real=shutil.which("ssh")))
+
+    def explain(self, says, expect, text=WEB, **env):
+        write(os.path.join(self.home, "says"), says)
+        before = 0 if not os.path.exists(os.path.join(self.home, "ssh.log")) else self.read("ssh.log").count("\n")
+        t = self.start(text, SSH_ASKPASS="/x", **env)
+        t.send("\r", "W to find out why")
+        self.assertIn("kaboom", t.screen())
+        t.send("w", "Find out why?")
+        self.assertEqual(len(t.connects()), before + 1)  # nothing before they said yes
+        t.send("y", expect)
+        return t
+
+    def read(self, name):
+        with open(os.path.join(self.home, name)) as f:
+            return f.read()
+
+
+class ScreenTests(FailedCase):
+    def test_leads_to_the_setting(self):
+        t = self.explain(START + "ssh: connect to host 10.0.0.5 port 22: Connection refused\n", "refuses connections")
+        self.assertIn("What to try", t.redraw())
+        t.send("\r", "> Port")
+        self.assertIn("The port the remote ssh server listens on", t.redraw())
+        t.send("\x1b", "refuses connections")
+        t.send("\x1b", "Q quit")
+        self.assertEqual(len(t.connects()), 2)
+
+    def test_probe_cant_ask_and_leaves_nothing(self):
+        t = self.explain(START + "x\n", "Can't tell")
+        self.assertEqual(self.read("env").split("\n")[0], "none never")
+        self.assertNotIn("tty", self.read("env"))
+        self.assertTrue(self.read("probed").startswith("BatchMode yes\n"))
+        probe = t.connects()[1].split()
+        self.assertEqual(probe[-2:], ["--", "web1"])
+        self.assertFalse(os.path.exists(probe[4]))
+        self.assertEqual(self.text(), WEB)
+
+    def test_cancel_connects_nowhere(self):
+        t = self.start(WEB)
+        t.send("\r", "W to find out why")
+        t.send("w", "Find out why?")
+        t.send("c", "Q quit")
+        self.assertEqual(len(t.connects()), 1)
+
+    def test_esc_stops_it(self):
+        t = self.explain(START, "Asking ssh about web1", PROBE_DO="echo $$ > $HOME/pid; exec sleep 60")
+        t.until(lambda: os.path.exists(os.path.join(self.home, "pid")) and self.read("pid"), "never ran")
+        t.send("\x1b", "Q quit")
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(self.read("pid")), 0)
+
+    def test_stops_once_logged_in(self):
+        self.explain(START + IN.format("web1"), "web1 lets you in now", PROBE_DO="exec sleep 60")
+
+    def test_adds_an_old_algorithm(self):
+        t = self.explain(hello() + "Unable to negotiate with 10.0.0.5 port 22: no matching key exchange method found. "
+                         "Their offer: diffie-hellman-group14-sha1\n", "older ssh")
+        t.send("\r", "KexAlgorithms +diffie-hellman-group14-sha1")
+        t.send("y", "Added to web1")
+        t.send("s", "Save")
+        t.send("y")
+        t.until(lambda: "  User deploy\n  KexAlgorithms +diffie-hellman-group14-sha1\n" in self.text(), "not saved")
+
+    def test_jump_host(self):
+        t = self.explain(START + JUMP.format("gate") + "ssh: connect to host 10.0.0.1 port 22: Connection refused\n",
+                         "gate refuses connections")
+        t.send("j\r", "> Address 10.0.0.1")
+        self.assertIn("config > gate", t.redraw())
+
+    def test_smallest_terminal(self):
+        t = self.start(WEB)
+        t.resize(10, 60)
+        write(os.path.join(self.home, "says"), hello() + changed("/h/k"))
+        t.send("\r", "W to find out why")
+        t.send("w", "Find out why?")
+        t.send("y", "What it means")
+        t.send("\r", "Harmless")
+        t.send("c", "What to try")
+
+    def test_hostile_output_is_cleaned(self):
+        t = self.explain(START + "evil\x1b[2J\x07 \x1b]0;title\x07\n", "Can't tell")
+        self.assertNotIn(b"]0;title\x07", t.out)
+
+
+class HostKeyTests(FailedCase):
+    def setUp(self):
+        super().setUp()
+        self.known = os.path.join(self.home, "my known")
+        for name in ("old", "other"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", os.path.join(self.home, name)],
+                           check=True)
+        old, other = (" ".join(self.read(n + ".pub").split()[:2]) for n in ("old", "other"))
+        self.keep = f"web2 {other}\n"
+        self.before = self.keep + f"[10.0.0.5]:2222,friend {old}\n"
+        write(self.known, self.before)
+
+    def open(self, file=None):
+        t = self.explain(hello(port=2222) + changed(file or self.known, 2, "[10.0.0.5]:2222"), "different key")
+        t.send("j\r")
+        return t
+
+    def test_forget(self):
+        t = self.open()
+        t.wait_for("Forget the old key of web1?")
+        for part in ("line 2: ED25519 SHA256:", "also for friend", "my known.old", PRINT[:30]):
+            self.assertIn(part, t.redraw())
+        self.assertEqual(self.read("my known"), self.before)
+        t.send("f", "Forgotten")
+        self.assertEqual(self.read("my known"), self.keep)
+        self.assertEqual(self.read("my known.old"), self.before)
+
+    def test_cancel(self):
+        t = self.open()
+        t.wait_for("Forget the old key of web1?")
+        t.send("\x1b", "What to try")
+        self.assertEqual(self.read("my known"), self.before)
+        self.assertFalse(os.path.exists(self.known + ".old"))
+
+    def test_symlink_stays(self):
+        link = os.path.join(self.home, "link")
+        os.symlink(self.known, link)
+        t = self.open(file=link)
+        t.send("f", "Forgotten")
+        self.assertTrue(os.path.islink(link))
+        self.assertEqual(self.read("my known"), self.keep)
+
+    def test_gone_already(self):
+        write(self.known, self.keep)
+        self.open().wait_for("Nothing to remove")
+
+    def test_missing_file(self):
+        os.unlink(self.known)
+        self.open().wait_for("Can't look into")
+
+
+if __name__ == "__main__":
+    unittest.main()

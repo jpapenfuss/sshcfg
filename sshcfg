@@ -4458,6 +4458,436 @@ def outdated(doc: Document) -> set[str]:
     return {n.lower() for n in re.findall(r'(?:Unsupported|Deprecated) option "?(\w+)', run.stderr)}
 
 
+# --- why it didn't connect ---
+#
+# ssh's output goes straight to the terminal and we never see it, that's what keeps a session a plain ssh session.
+# So after a failure, and only if they ask, a second ssh finds out: with -v, unable to ask anything, and gone
+# again as soon as it's logged in. What it says stays in memory until the screen closes.
+
+# These go on top of a copy of the config, where they beat everything in it. On the command line they'd only count
+# for the last stop: ssh starts another ssh for each jump host, and all that one gets is -F and -v
+PROBE_FIRST = ("BatchMode yes", "ConnectionAttempts 1", "ControlMaster no", "ControlPath none",
+               "ClearAllForwardings yes", "PermitLocalCommand no", "UpdateHostKeys no", "AddKeysToAgent no",
+               "ForwardAgent no", "ForwardX11 no")
+PROBE_LAST = "ConnectTimeout 15"  # at the bottom, so theirs wins
+PROBE_WAIT = 25  # seconds for each stop on the way
+PROBE_MAX = 1 << 18  # characters, a server can send as much as it likes
+_JUMP = re.compile(r"debug1: Setting implicit ProxyCommand from ProxyJump: .* -W '?\[%h\]:%p'? (?:-- )?(\S+)$", re.M)
+_OFFER = re.compile(r"debug1: Offering (?:\S+ )?public key: (.*?) ?([A-Z][\w-]*) ((?:SHA256|MD5):\S+) ?(.*)$", re.M)
+_ALGORITHMS = {"key exchange": ("KexAlgorithms", "kex", "way to agree on a secret"),
+               "host key": ("HostKeyAlgorithms", "key", "type of host key"),
+               "cipher": ("Ciphers", "cipher", "encryption"), "mac": ("MACs", "mac", "check against tampering")}
+
+
+@dataclass
+class Failure:
+    """What a second try told us about a failed connection."""
+    kind: str  # what went wrong, see read_failure()
+    host: str  # the stop that failed: a jump host or the host itself
+    target: str  # the host they wanted
+    via: str = ""  # the stop before it, empty if that's this machine
+    said: str = ""  # ssh's own words
+    user: str = ""
+    address: str = ""
+    port: str = ""
+    command: str = ""  # the proxy command, unless ssh made it up for a jump host
+    offered: tuple[str, ...] = ()  # keys the server didn't want: files, or names from the agent
+    locked: tuple[str, ...] = ()  # keys we couldn't use without their passphrase
+    missing: tuple[str, ...] = ()  # key files that aren't there
+    unusable: tuple[str, ...] = ()  # key files ssh can't read
+    old_rsa: bool = False  # a key was left out because ssh and the server share no signature for it
+    methods: tuple[str, ...] = ()  # what the server lets people log in with
+    fingerprint: str = ""  # of the key the server showed
+    known: tuple[str, int, str] | None = None  # file, line and name of the host key ssh remembers
+    option: str = ""  # the one that lists the algorithms they don't share
+    offer: tuple[str, ...] = ()  # the server's
+
+
+class Try(NamedTuple):
+    """Something to do about a failure, one row on the screen."""
+    label: str
+    help: str
+    key: str = ""  # lowercase setting Enter goes to
+    add: str = ""  # or the value Enter adds to it
+    forget: bool = False  # Enter removes the old host key
+
+
+def probe_config(live: bytes, system: str | None, fork: bool) -> bytes:
+    """The config for the second try: theirs, unable to ask, forward, share or write anything.
+
+    system is the system-wide file, None with -F. fork: they use ForkAfterAuthentication, which older ssh don't know.
+    """
+    first = PROBE_FIRST + (("ForkAfterAuthentication no",) if fork else ())
+    text = live if not live or live.endswith(b"\n") else live + b"\n"
+    last = f"Host *\n{PROBE_LAST}\n"
+    if system:
+        last = f"Host *\nInclude {quote_arg(system)}\n{last}"
+    return "".join(f"{l}\n" for l in first).encode() + text + last.encode("utf-8", "surrogateescape")
+
+
+def probe_arrived(text: str) -> bool:
+    """True once ssh is logged in at the last stop. text is what it said so far."""
+    return len(re.findall("^Authenticated to ", text, re.M)) > len(_JUMP.findall(text))
+
+
+def _why_unreachable(text: str) -> str:
+    """Which kind of failure an error from connecting is. Empty if it's none we know."""
+    for kind, words in (("name", r"could not resolve|not known|name resolution|no address associated"),
+                        ("refused", "refused"), ("timeout", "timed out"),
+                        ("route", "no route|unreachable|host is down|can't assign"),
+                        ("blocked", "permission denied|not permitted"), ("forbidden", "prohibited")):
+        if re.search(words, text, re.I):
+            return kind
+    return ""
+
+
+def read_failure(text: str, target: str, path: str = "", late: bool = False) -> Failure:
+    """Make sense of ssh -v. path is the config it used, late means we stopped waiting for it.
+
+    Kinds: works, config, permissions, changed, revoked, unknown, algorithms, many, denied, proxy, not_ssh, closed,
+    silent, other, and those of _why_unreachable().
+    """
+    stops = _JUMP.findall(text)[::-1] + [target]
+    # each ssh logs in before the next one gets anywhere, so logins split the output by stop
+    parts = re.split(r"^Authenticated to .*$", text, flags=re.M)
+    at = min(len(parts), len(stops)) - 1
+    f, now = Failure("other", stops[at], target, stops[at - 1] if at else ""), parts[at]
+    lines = [l for l in now.split("\n") if l.strip() and not l.startswith(("debug", "OpenSSH_"))]
+
+    def said(pattern: str) -> re.Match[str] | None:
+        """Look for a line and remember it as what ssh said."""
+        m = re.search(pattern, now, re.M | re.I)
+        if m:
+            f.said = m[0].strip()
+        return m
+
+    if len(parts) > len(stops):
+        f.kind = "works"
+        return f
+    if path and any(l.startswith(path) for l in lines):
+        line = next(l for l in lines if l.startswith(path))
+        m = re.match(r":? line (\d+): (.*)", line[len(path):])
+        f.kind = "config"
+        f.said = m[2] if m else line[len(path):].strip(": ")
+        return f
+
+    commands = re.findall("^debug1: Executing proxy command: (?:exec )?(.*)$", text, re.M)
+    if at == 0 and len(commands) >= len(stops):  # the jump hosts take one each, so the last is theirs
+        f.command = commands[-1]
+    m = re.search(r"^debug1: Authenticating to (.*):(\d+) as '(.*)'$", now, re.M)
+    if m:
+        f.address, f.port, f.user = m[1], m[2], m[3]
+    greeted = "Remote protocol version" in now
+
+    m = re.search(r"^debug1: Server host key: \S+ (\S+)", now, re.M)
+    f.fingerprint = m[1] if m else ""
+    alias = re.search("^debug1: using hostkeyalias: (.*)$", now, re.M)
+    name = alias[1] if alias else f.address if f.port in ("", "22") else f"[{f.address}]:{f.port}"
+    f.offered = tuple(dict.fromkeys((f"{m[1] or m[4]} (agent)" if "agent" in m[4].split() else m[1] or m[4])
+                                    for m in _OFFER.finditer(now)))
+    accepted = re.findall(r"^debug1: Server accepts key: (.*?) [A-Z][\w-]* (?:SHA256|MD5):", now, re.M)
+    f.missing = tuple(re.findall("^no such identity: (.*): No such file", now, re.M))
+    f.unusable = tuple(re.findall('^Load key "(.*)": ', now, re.M))
+    tried = re.findall("^debug1: Trying private key: (.*)$", now, re.M)
+    tried = [k for k in tried if k not in f.missing + f.unusable and os.path.exists(k)]
+    f.locked = tuple(dict.fromkeys(accepted + tried))
+    f.old_rsa = bool(re.search("no mutual signature algorithm|ssh-rsa key .* corresponding algorithm not supp", now))
+    m = re.search(r"^(?:.+: )?Permission denied \((.*)\)\.?$|^debug1: Authentications that can continue: (.*)$",
+                  now, re.M)
+    f.methods = tuple((m[1] or m[2]).split(",")) if m else ()
+
+    if f.command and not greeted and "banner line" not in now:
+        # first, it can be another ssh with troubles of its own
+        f.kind = "proxy"
+        f.said = next((l for l in lines if not re.match("@|kex_exchange|ssh_exchange|Connection (closed|reset)|banner",
+                                                        l)), "")
+    elif "REVOKED HOST KEY DETECTED" in now:
+        f.kind = "revoked"
+    elif "REMOTE HOST IDENTIFICATION HAS CHANGED" in now:
+        f.kind = "changed"
+        where = re.search(r"^Offending \S+ key in (.+):(\d+)$", now, re.M)
+        named = re.search("^Host key for (.*) has changed", now, re.M)
+        # a server's welcome text ends up in here too, so don't let it name some other host
+        if where and name and (not named or named[1].lower() == name.lower()):
+            f.known = where[1], int(where[2]), name
+    elif said("^Host key verification failed.*$"):
+        f.kind = "unknown"
+    elif said(r"^.*no matching (.*?)(?: method| type)? found\. Their offer: (.*)$"):
+        m = re.search(r"no matching (.*?)(?: method| type)? found\. Their offer: (.*)$", f.said)
+        assert m  # said() just saw it
+        f.option = _ALGORITHMS.get(m[1].lower(), ("",))[0]
+        f.offer = tuple(a for a in m[2].split(",") if not a.startswith(("ext-info", "kex-strict")))
+        f.kind = "algorithms" if f.option else "other"
+    elif said("^.*Too many authentication failures.*$"):
+        f.kind = "many"
+    elif said(r"^(?:.+: )?Permission denied \(.*\)\.?$"):
+        # the unusable key may be the one that would have worked
+        f.kind = "permissions" if "are too open" in now else "denied"
+        m = re.search("^Permissions .* are too open.*$", now, re.M)
+        f.said = m[0] if m else f.said
+    elif said(r"^(?:ssh: connect to host (.*) port (\d+)|ssh: Could not resolve hostname (.*?)): (.*)$"):
+        m = re.search(r"connect to host (.*) port (\d+): |resolve hostname (.*?): ", f.said)
+        assert m  # same line
+        f.address, f.port = m[1] or m[3], m[2] or f.port
+        f.kind = _why_unreachable(f.said) or "other"
+    elif at and said("^channel \\d+: open failed: (.*)$"):
+        f.kind = _why_unreachable(f.said) or "other"
+        m = re.search(r"^debug1: channel_connect_stdio_fwd: (.*):(\d+)", now, re.M)
+        if m:
+            f.address, f.port = m[1], m[2]
+    elif not greeted and said("^debug1: .*banner line 0: .*$"):
+        f.kind, f.said = "not_ssh", f.said.partition("line 0: ")[2]
+    elif said("^.*timed out.*$"):
+        f.kind = "timeout"
+    elif late:
+        f.kind = "silent" if greeted else "timeout"
+        f.said = f"Nothing more for {PROBE_WAIT} seconds."
+    elif said("^.*(?:Connection (?:closed|reset)|closed by remote host).*$"):
+        f.kind = "closed"
+    else:
+        f.said = lines[-1] if lines else ""
+    if not f.address:
+        m = re.search(r"^debug1: Connecting to (\S+) .*port (\d+)", now, re.M)
+        f.address, f.port = (m[1], m[2]) if m else ("", "")
+    f.said = f.said.strip()
+    return f
+
+
+def old_algorithm(option: str, offer: tuple[str, ...]) -> str:
+    """The first of a server's algorithms this ssh can still do. Empty if there's none."""
+    query = next(q for name, q, _ in _ALGORITHMS.values() if name == option)
+    try:
+        run = subprocess.run(["ssh", "-Q", query], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             errors="replace", timeout=SSH_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return next(iter(offer), "")
+    ours = run.stdout.split()
+    return next((a for a in offer if a in ours or not ours), "")
+
+
+def allow_too(now: str, algorithm: str) -> str:
+    """An algorithm list with one more in it. Empty if it's a kind of list that can't take it."""
+    if not now:
+        return f"+{algorithm}"
+    return "" if now[0] in "-^" else now if algorithm in now.lstrip("+").split(",") else f"{now},{algorithm}"
+
+
+def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tuple[str, list[str], list[Try]]:
+    """A failure in plain words: a title, what it means, and what to try, best first.
+
+    value gives what the config sets for the host that failed, or "". algorithm is old_algorithm()'s answer.
+    """
+    host, port = f.host, f.port or value("port") or "22"
+    address = f.address or value("hostname") or host
+    spot = f"{address} port {port}"
+    asker = f"from {f.via}" if f.via else "from here"
+    network = Try("Your network", "Are you online, and on the VPN if this server needs one? Try another host.")
+    addr = Try("Address", "Check it for typos. It may also have changed since you set it.", "hostname")
+    ports = Try("Port", f"It tried port {port}. Servers that don't use 22 usually say so in their instructions.",
+                "port")
+    why: list[str]
+    tries: list[Try]
+
+    if f.kind == "works":
+        title = f"{host} lets you in now"
+        why = ["This time ssh got in, and left again. So it was temporary, or the connection broke after logging in."]
+        tries = [Try("Try again", "Go back with Esc and press Enter on the host."),
+                 Try("Keepalive interval", "If it breaks off after a while, something on the way drops quiet "
+                     "connections. 60 seconds or so here prevents that.", "serveraliveinterval"),
+                 Try("Remote command", "If it ends right away, the login works but this command may fail there.",
+                     "remotecommand") if value("remotecommand") else
+                 Try("If it ends right away", "Then the login works, but the shell on the server fails to start. Its "
+                     "admin can look at why.")]
+        if value("exitonforwardfailure").lower() == "yes":
+            tries.insert(0, Try("Require forwards", "ssh gives up if it can't set up a forward, for example because "
+                                "the port is in use by another session. This try left the forwards out.",
+                                "exitonforwardfailure"))
+    elif f.kind == "config":
+        title, why = "ssh rejects the saved config", ["It has to be fixed before ssh connects to anything."]
+        tries = [Try("Look at the problems", "Go back with Esc and press P in the list.")]
+    elif f.kind == "name" and not f.via and not value("hostname") and address == host:
+        title = f"{host} has no address"
+        why = [f"None is set, so ssh looked for a machine that's really called {host}, and found none."]
+        tries = [Try("Address", "Fill in the server's name or IP address.", "hostname"), network]
+    elif f.kind == "name":
+        title = f"Can't find {address}"
+        why = [f"Looking up that name {asker} gave nothing. It's misspelled, gone, or only known on another network."]
+        tries = [addr, network]
+    elif f.kind == "refused":
+        title = f"{host} refuses connections on port {port}"
+        why = [f"Something at {address} answered, but no ssh server is listening on that port."]
+        tries = [ports, addr, Try("The server", "If it just started, wait a minute. Otherwise the ssh service may be "
+                                  "off, someone with another way in has to start it.")]
+    elif f.kind == "timeout":
+        title = f"No answer from {host}"
+        why = [f"Nothing came back from {spot}. The machine is off, the address is wrong, or a firewall drops it."]
+        tries = [addr, network, ports, Try("Jump through", "Some servers can only be reached through another one. If "
+                                          "this is one, pick that here.", "proxyjump")]
+        if value("connecttimeout").isdigit():
+            tries.append(Try("Connect timeout", "ssh stops waiting after this many seconds. Too few for a slow "
+                             "connection?", "connecttimeout"))
+    elif f.kind == "route":
+        title = f"No way to get to {host}"
+        why = [f"There's no path to {address} {asker}. That's the network, ssh didn't get to talk to the server."]
+        tries = [network, addr, Try("Jump through", "If it's in a private network, a server that's in there too can "
+                                    "take you to it.", "proxyjump")]
+    elif f.kind == "blocked":
+        title = f"Not allowed to connect to {address}"
+        why = ["The connection was stopped on this machine, before it reached the server. Usually by a firewall."]
+        tries = [Try("Your firewall", "Look for a firewall or security program that blocks ssh or this port."), ports]
+    elif f.kind == "forbidden":
+        title = f"{f.via} doesn't pass connections on"
+        why = [f"You can log in to {f.via}, but it isn't set up as a way to get to {host}."]
+        tries = [Try("Jump through", "Pick another server to go through.", "proxyjump"),
+                 Try(f"The admin of {f.via}", "They can allow it with AllowTcpForwarding in the server's settings.")]
+    elif f.kind == "denied":
+        title, why, tries = _advise_denied(f, value)
+    elif f.kind == "permissions":
+        bad = re.search("'(.*)'", f.said)
+        path = bad[1] if bad else ""
+        title = "Your key file is open to others"
+        why = [f"Other users on this machine have access to {tilde(path)}, so ssh refuses to use it."]
+        tries = [Try("Close it", f"Leave sshcfg and run: chmod 600 {_shell(tilde(path))}"),
+                 Try("Private keys", "Or pick another key.", "identityfile")]
+    elif f.kind == "many":
+        title = f"Too many wrong keys for {host}"
+        why = [f"ssh offered {len(f.offered) or 'several'} keys and the server hung up before the right one's turn. "
+               "Your agent's keys go first, unless the host is limited to its own."]
+        tries = [Try("Private keys", "Pick the one key that's for this server.", "identityfile")]
+        if value("identitiesonly").lower() != "yes":
+            tries.append(Try("Only offer these keys", "Turn this on, so ssh skips the others your agent has.",
+                             "identitiesonly"))
+    elif f.kind == "changed":
+        title = f"{host} shows a different key than before"
+        why = ["Harmless: the server was reinstalled, or its address now belongs to another machine.",
+               "Dangerous: someone sits in between and would see everything, your password too."]
+        if f.known:
+            why.append(f"ssh remembers another key in {tilde(f.known[0])}, line {f.known[1]}.")
+        tries = [Try("Ask first", "Don't connect until you know why. Ask whoever runs the server if the key changed, "
+                     "and compare: " + (f.fingerprint or "ssh shows the new one.")),
+                 Try("Forget the old key", "Only once you know the new one is right. ssh then shows it and asks again.",
+                     forget=True)]
+    elif f.kind == "revoked":
+        title = f"{host} shows a key that was revoked"
+        why = ["Your known hosts files say this key must never be trusted again, usually because it was stolen."]
+        tries = [Try("Ask the admin", "Don't work around this one. They have to give the server a new key.")]
+    elif f.kind == "unknown":
+        strict = value("stricthostkeychecking").lower() == "yes"
+        title = f"{host} isn't a known host yet"
+        why = ["The first time, ssh shows the server's key so you can check that it's the right machine. " +
+               ("Unknown host keys is set to yes, so ssh refuses instead of asking." if strict else
+                "It only goes on if you type yes.")]
+        check = Try("Check the key", "Compare this with what the server's admin or hosting page says: " +
+                    (f.fingerprint or "ssh shows it when you connect.") +
+                    ("" if strict else " If it's the same, connect again and type yes."))
+        tries = [check, Try("Unknown host keys", "Set it to ask, and ssh lets you decide." if strict else
+                            "accept-new takes new keys without asking and still stops for changed ones.",
+                            "stricthostkeychecking")]
+    elif f.kind == "algorithms":
+        what = next(w for name, _, w in _ALGORITHMS.values() if name == f.option)
+        title = f"{host} only speaks older ssh"
+        why = [f"Your ssh and the server share no {what}. The server has: {', '.join(f.offer)}."]
+        if algorithm:
+            label = FIELD[f.option.lower()].label if f.option.lower() in FIELD else f.option
+            tries = [Try(label, f"Enter adds {algorithm}, on top of what ssh allows anyway. It's weaker than what "
+                         "ssh uses today, so only for this host.", f.option.lower(), algorithm)]
+        else:
+            why.append("Your ssh can't do any of these anymore.")
+            tries = []
+        tries.append(Try("The server", "The real fix is a newer ssh server there."))
+    elif f.kind == "proxy":
+        program = f.command.split(" ")[0]
+        gone = re.search("not found|no such file", f.said, re.I)
+        title = f"The proxy command for {host} doesn't work"
+        why = [f"ssh runs it to get to the server: {f.command}",
+               f"There's no program called {program} here." if gone and program in f.said else
+               "It ended before a server answered."]
+        tries = [Try("Proxy command", "Install what it needs, or fix the command. To test it, run it in a terminal: an "
+                     "ssh server greets you with SSH-2.0.", "proxycommand"),
+                 Try("Address", "The command gets this address, with the port.", "hostname")]
+    elif f.kind == "not_ssh":
+        title = f"That's no ssh server on port {port}"
+        why = [f"Something else answers at {spot}, a web server for example."]
+        tries = [ports, addr]
+    elif f.kind == "closed":
+        title = f"{host} hung up before the login"
+        why = ["It answered and closed the connection right away. Servers do that to addresses they've blocked, for "
+               "example after many failed logins, and when they're overloaded."]
+        tries = [Try("Wait a bit", "Blocks after failed logins usually end by themselves within the hour. Trying again "
+                     "makes them longer."), ports, network]
+    elif f.kind == "silent":
+        title = f"{host} stopped answering"
+        why = ["The connection was made, then nothing more came. Your agent or a security key may be waiting for you "
+               "to approve, or the server or network is stuck."]
+        tries = [Try("Look around", "Is a window asking to use a key, or a security key blinking?"), network]
+    else:
+        title, why = f"Can't tell what's wrong with {host}", ["ssh gave up, for a reason sshcfg doesn't know."]
+        tries = [Try("What ssh says", "Search for the message, or ask whoever runs the server.")]
+
+    if f.via and f.kind in ("name", "refused", "timeout", "route"):
+        why.insert(0, f"ssh got into {f.via}, but couldn't get from there to {host}. The address has to work on "
+                   f"{f.via}.")
+    if host != f.target:
+        why.insert(0, f"This is a jump host on the way to {f.target}, so ssh never got that far.")
+    if f.said:
+        why.append(f"ssh said: {f.said}")
+    return title, why, tries
+
+
+def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[str], list[Try]]:
+    """advise() for a login the server turned down."""
+    host, user = f.host, f.user
+    tried = f"None is set, so ssh tried {user}, your name on this machine. " \
+        if user == local_user() and not value("user") else f"ssh tried {user}. "
+    who = Try("User", tried * bool(user) + "Is that your name on the server? Cloud machines often want ubuntu, ec2-user, "
+              "admin or root.", "user")
+    pick = Try("Private keys", "Pick the key that's for this server.", "identityfile")
+    typed = [m for m in f.methods if m in ("password", "keyboard-interactive")]
+    why, tries = [], [who, pick]
+    title = f"{host} doesn't let {user or 'you'} in"
+    if f.locked:
+        title = f"The key for {host} needs its passphrase"
+        why.append(f"The server may well take {_some([tilde(k) for k in f.locked])}, but only you can unlock it. If "
+                   "you typed the passphrase, it was wrong.")
+        tries = [Try("Try again", "ssh asks for the passphrase when you connect. If you've forgotten it, you need a "
+                     "new key."), pick, who]
+    elif f.offered:
+        why.append(f"It didn't take {'any of ' * (len(f.offered) > 1)}the key{'s' * (len(f.offered) > 1)} ssh offered: "
+                   f"{_some([tilde(k) for k in f.offered], 4)}.")
+        tries.append(Try("On the server", "The public half of your key has to be in ~/.ssh/authorized_keys there. "
+                         "ssh-copy-id puts it there if a password still works, or ask the admin."))
+    elif "publickey" in f.methods:
+        why.append("ssh had no key to offer." if value("identityfile") else
+                   "No key is set, and ssh found none under its standard names or in your agent.")
+        tries = [pick, who]
+    if f.missing:
+        why.append(f"Not there: {_some([tilde(k) for k in f.missing])}.")
+    if f.unusable:
+        why.append(f"ssh can't read {_some([tilde(k) for k in f.unusable])}, it isn't a private key or it's damaged.")
+    if f.old_rsa:
+        why.append("ssh left out an RSA key, because it and this server agree on no signature for it.")
+        tries.insert(0, Try("Key signatures", "Enter adds ssh-rsa, which old servers need for RSA keys. It's weaker, "
+                            "so only for this host.", "pubkeyacceptedalgorithms", "ssh-rsa"))
+    if typed and "publickey" not in f.methods:
+        why.append("This server doesn't take keys, only a password. So that was wrong, or the user is.")
+        tries = [who]
+    elif typed and not f.locked:
+        why.append("It also takes a password. If you typed one, it was wrong or isn't for this user.")
+    return title, why, tries
+
+
+def host_key_lines(name: str, path: str) -> list[tuple[int, str]]:
+    """The lines of a known hosts file ssh-keygen -R would drop for name, with each key's type and fingerprint.
+
+    Raises OSError or subprocess.TimeoutExpired if ssh-keygen doesn't do its part.
+    """
+    run = subprocess.run(["ssh-keygen", "-l", "-F", name, "-f", path], stdin=subprocess.DEVNULL, capture_output=True,
+                         text=True, errors="replace", timeout=SSH_TIMEOUT)
+    # CA and revoked ones say so behind the number, and -R leaves those alone
+    return [(int(n), " ".join(key.split()[-2:])) for n, key in
+            re.findall(r"^# Host .* found: line (\d+) *\n(.*)$", run.stdout, re.M)]
+
+
 # --- saving ---
 
 class ChangedOnDisk(Exception):
@@ -5763,7 +6193,7 @@ class Bind(NamedTuple):
 
 
 # Every key the list and the form know, in footer order. Prompts and pickers name theirs at the bottom.
-# Screens: list, filter (typing one), form, edit (a form that isn't read-only), find (typing in one), any
+# Screens: list, filter (typing one), form, edit (a form that isn't read-only), find (typing in one), failure, any
 KEYS = [
     Bind("list", "Hosts", "Enter", "Connect. Logging out brings you back here", "connect"),
     Bind("list", "Hosts", "E", "Edit its settings", "edit"),
@@ -5837,6 +6267,10 @@ KEYS = [
     Bind("keys", "Undo and save", "S", "Show what changed, then save", "save", "changed"),
     Bind("keys", "Move around", "Tab, Shift-Tab", "Next section, previous one"),
     Bind("keys", "Move around", "Esc", "Back to the list", "back"),
+    Bind("failure", "Why it didn't connect", "Enter, Space", "Go to the setting, or do what the row says", "go to it"),
+    Bind("failure", "Why it didn't connect", "U, Ctrl-Z", "Undo what you changed from here", "undo"),
+    Bind("failure", "Why it didn't connect", "S", "Show what changed, then save", "save"),
+    Bind("failure", "Why it didn't connect", "Esc", "Back to the list", "back"),
     Bind("any", "Move around", "Up, Down, k, j", "One row"),
     Bind("any", "Move around", "Ctrl-P, Ctrl-N", "One row, also while typing"),
     Bind("any", "Move around", "PgUp, Ctrl-B", "A page up"),
@@ -10792,6 +11226,241 @@ class App:
         if self.changed is ours:
             self.changed = old
 
+    # why it didn't connect
+
+    def explain_failure(self, row: Row) -> None:
+        """Say why ssh couldn't connect to a host, and lead to what fixes it.
+
+        Asks first, since finding out takes another connection.
+        """
+        if not row.alias:
+            return
+        text = [f"sshcfg doesn't see what ssh says, so it has to connect to {row.alias} once more and listen.",
+                "It can't ask for passwords or passphrases, and if it gets in, it leaves right away."]
+        if self.setting_of(row, "proxycommand"):
+            text.append("Your proxy command runs again for that.")
+        if self.confirm("Find out why?", [*text], {"y": "connect once more", "c": "cancel"}) != "y":
+            return
+        failure = self.probe(row.alias)
+        if failure:
+            self.show_failure(failure)
+
+    def probe(self, alias: str) -> Failure | None:
+        """Connect in the background to see what goes wrong. None if they stopped it or it couldn't start.
+
+        No terminal and no askpass, so nothing on the way can ask them anything.
+        """
+        docs = [self.doc] + [s.doc for s in self.sources]
+        fork = any(l.key == "forkafterauthentication" for d in docs for l in d.lines)
+        # it ends up in a shell command without quotes, ssh does that for jump hosts
+        folder = tempfile.gettempdir()
+        folder = folder if re.fullmatch(r"[\w/.+-]+", folder) else "/tmp"
+        env = {k: v for k, v in os.environ.items() if k not in ("SSH_ASKPASS", "DISPLAY", "WAYLAND_DISPLAY")}
+        env["SSH_ASKPASS_REQUIRE"] = "never"
+        path = ""
+        ssh: subprocess.Popen[bytes] | None = None
+        try:
+            # what's on disk, that's what failed
+            data = probe_config(self.store.live(), None if self.config_arg else system_config(), fork)
+            fd, path = tempfile.mkstemp(prefix="sshcfg-", dir=folder)
+            with open(fd, "wb") as f:
+                f.write(data)
+            ssh = subprocess.Popen(["ssh", "-v", "-N", "-T", "-F", path, "--", alias], stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, start_new_session=True)
+            heard, late = self.listen(ssh, alias)
+        except (OSError, ValueError) as e:  # ValueError is a NUL in the alias
+            self.message(f"Can't find out: {e.strerror if isinstance(e, OSError) else e}")
+            return None
+        finally:
+            if ssh:
+                self.stop_probe(ssh)
+            if path:
+                with suppress(OSError):
+                    os.unlink(path)
+        return None if heard is None else read_failure(heard, alias, path, late)
+
+    def listen(self, ssh: subprocess.Popen[bytes], alias: str) -> tuple[str | None, bool]:
+        """What ssh says until it ends, gets in or takes too long, which is what the second value says.
+
+        None instead of the text if they pressed Esc.
+        """
+        assert ssh.stderr  # we asked for it
+        pipe, heard, start = ssh.stderr.fileno(), b"", time.monotonic()
+        with self.layer() as layer:
+            def draw() -> None:
+                """The box to look at meanwhile."""
+                y, x, _, width = self.box(f"Asking ssh about {alias}", 1, 48, "Esc stop", near=False)
+                self.put(y, "Up to half a minute, longer with jump hosts.", 0, x, width)
+            layer.paint = draw
+            while True:
+                if self.full:
+                    self.scr.clear()
+                    self.full = False
+                self.scr.erase()
+                for each in list(self.layers):
+                    each.paint()
+                self.cursor(0)
+                self.scr.refresh()
+                ready = select.select([pipe, 0], [], [], 0.5)[0]
+                if 0 in ready and self.ask() == ESC:
+                    return None, False
+                got = os.read(pipe, 65536) if pipe in ready else b""
+                heard = (heard + got)[:PROBE_MAX]
+                text = heard.decode("utf-8", "replace").replace("\r", "")
+                # something it started can hold the pipe open, so don't count on the end of it
+                over = not got and (pipe in ready or ssh.poll() is not None)
+                if over or probe_arrived(text) or len(heard) == PROBE_MAX:
+                    return text, False
+                if time.monotonic() - start > PROBE_WAIT * (1 + len(_JUMP.findall(text))):
+                    return text, True
+
+    @staticmethod
+    def stop_probe(ssh: subprocess.Popen[bytes]) -> None:
+        """End it, along with the proxies and jumps it started."""
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            with suppress(OSError):  # all gone
+                os.killpg(ssh.pid, sig)
+            with suppress(subprocess.TimeoutExpired):
+                ssh.wait(1)
+        if ssh.stderr:
+            ssh.stderr.close()
+
+    def show_failure(self, f: Failure) -> None:
+        """The screen with the reason and what to try. Enter goes to the setting, or does what the row says."""
+        algorithm = old_algorithm(f.option, f.offer) if f.kind == "algorithms" else ""
+        at, floor = 0, len(self.undos)
+        with self.layer():
+            while True:
+                self.floor = floor  # forms move it
+                row = next((r for r in self.rows if r.alias == f.host), None)
+                title, why, tries = advise(f, lambda key: self.setting_of(row, key), algorithm)
+                h, w = self.scr.getmaxyx()
+                text = [part for line in why for part in wrap(line, max(20, w - 5))]
+                rows = max(len(wrap(t.help, max(20, w - 3))) for t in tries)
+                # title, rule, help and footer, and at least a few rows to pick from
+                fits = len(text) + 1 <= h - 5 - rows - min(4, len(tries) + 1)
+                if not fits:
+                    tries.insert(0, Try("What it means", " ".join(why)))
+                items = []
+                for t in tries:
+                    now = self.setting_of(row, t.key) if t.key else ""
+                    value = [(now or "not set", curses.A_BOLD if now else self.dim)] if t.key and row else []
+                    caption = FIELD[t.key].name if t.key in FIELD else t.label if t.key else ""
+                    items.append(Item([(pad(t.label, LABEL - 1) + " " if value else t.label, 0), *value], "What to try",
+                                      caption, t.help))
+
+                def paint(item: Item | None) -> tuple[int, int, int, int]:
+                    """The reason above the list, or just its title if there's no room."""
+                    y, height = self.frame(f"{tilde(self.store.target)} > {f.target}, why it didn't connect",
+                                           self.footer("failure"), "", item.caption if item else "",
+                                           item.help if item else "", rows)
+                    self.put(1, title, self.bad, 1)
+                    if fits:
+                        for i, line in enumerate(text):
+                            self.put(y + i, line, 0, 3)
+                        y, height = y + len(text) + 1, height - len(text) - 1
+                    return y, 1, height, self.scr.getmaxyx()[1] - 2
+
+                at, key = self.menu(items, paint, at)
+                if key == ESC:
+                    return
+                if key in ("s", "S"):
+                    self.save()
+                elif key in UNDO:
+                    self.undo(floor)
+                elif key == "?":
+                    self.show_help("failure")
+                elif key in ENTER or key == " ":
+                    self.follow_advice(f, tries[at], row)
+
+    def setting_of(self, row: Row | None, key: str) -> str:
+        """What the config sets for a host, its defaults included. Empty if nothing does."""
+        if not row:
+            return ""
+        own = get_values(row.block, key)
+        blocks = self.finder().reach(row.doc, row.block, row.alias)
+        return ", ".join(own or inherited(row.doc, row.block, key, row.alias, blocks)[0])
+
+    def follow_advice(self, f: Failure, t: Try, row: Row | None) -> None:
+        """Enter on one of the things to try. row is the host that failed, None if it isn't in the list."""
+        if t.forget:
+            self.forget_host_key(f)
+        elif not t.key:
+            self.confirm(t.label, [t.help], {"c": "close"})
+        elif not row:
+            self.message(f"{f.host} isn't in your list, so there's no setting to go to. Add it with A in the list.")
+        elif t.add and not row.source:
+            name = FIELD[t.key].name if t.key in FIELD else f.option
+            value = allow_too(self.setting_of(row, t.key), t.add)
+            if not value:  # a list that takes away or reorders
+                self.open_setting(row, t.key)
+            elif self.confirm(f"Allow {t.add} for {f.host}?", [f"{name} {value}", "", t.help],
+                              {"y": "add it", "c": "cancel"}) == "y" and \
+                    self.set(row.block.index, name, [value], row.alias) and not self.note:
+                self.message(f"Added to {f.host}. S saves it, then connect again.", good=True)
+        else:
+            self.open_setting(row, t.key)
+
+    def open_setting(self, row: Row, key: str) -> None:
+        """Open a host's form at one setting. key is lowercase."""
+        field = FIELD.get(key) if key not in self.hidden else None
+        head = field.group if field else "Other options"
+        label = field.label if field else next((l.keyword for l in row.block.options if l.key == key), key)
+        # the form opens at the last setting changed, so borrow that
+        old, self.changed = self.changed, (head, pad(label, LABEL - 1) + " ")
+        ours = self.changed
+        self.edit_block(row.doc, row.block.index, row.alias, bool(row.source), source=tilde(row.source or ""))
+        if self.changed is ours:
+            self.changed = old
+
+    def forget_host_key(self, f: Failure) -> None:
+        """Let ssh-keygen drop the key ssh remembers for a host, after showing exactly what goes."""
+        if not f.known:
+            self.message("sshcfg can't tell which entry it is, ssh's own message names it.")
+            return
+        path, _, name = f.known
+        real = os.path.realpath(path)  # ssh-keygen would swap a symlink for a plain file
+        try:
+            if os.stat(real).st_uid != os.getuid():
+                self.message(f"{tilde(path)} isn't yours, so its owner has to remove the entry.")
+                return
+            lines = host_key_lines(name, real)
+            with open(real, errors="replace") as file:
+                raw = file.read().split("\n")
+        except (OSError, subprocess.TimeoutExpired) as e:
+            reason = e.strerror if isinstance(e, OSError) else "it takes too long"
+            self.message(f"Can't look into {tilde(path)}: {reason}")
+            return
+        if not lines:
+            self.message(f"Nothing to remove, {tilde(path)} has no key for {name} now.")
+            return
+        others = [n for i, _ in lines if i <= len(raw) for n in (raw[i - 1].split() or [""])[0].split(",")
+                  if n.lower() != name.lower() and not n.startswith("|")]
+        kept = f"{tilde(real)}.old"
+        text: list[Text] = ["If you don't know why the key changed, cancel. Someone could be in between.", "",
+                            f"The server's key now: {f.fingerprint or 'unknown'}", "",
+                            f"What goes from {tilde(path)}, saved for {name}:",
+                            *[f"line {n}: {key}" for n, key in lines], ""]
+        if others:
+            text += [f"Those lines are also for {_some(others)}, which ssh will ask about again too.", ""]
+        text.append(f"The file as it is now stays as {kept}" +
+                    (", replacing the one that's there." if os.path.lexists(real + ".old") else "."))
+        if self.confirm(f"Forget the old key of {f.host}?", text, {"f": "forget it", "c": "cancel"}) != "f":
+            return
+        error = ""
+        try:
+            run = subprocess.run(["ssh-keygen", "-R", name, "-f", real], stdin=subprocess.DEVNULL, capture_output=True,
+                                 text=True, errors="replace", timeout=SSH_TIMEOUT)
+            if run.returncode or host_key_lines(name, real):
+                error = (run.stderr.strip().splitlines() or ["ssh-keygen didn't remove it"])[-1]
+        except (OSError, subprocess.TimeoutExpired) as e:
+            error = (e.strerror or "") if isinstance(e, OSError) else "ssh-keygen takes too long"
+        if error:
+            self.message(f"The old key is still there: {error}")
+        else:
+            self.message("Forgotten. When you connect, ssh shows the new key and asks. Only type yes if it's "
+                         f"{f.fingerprint or 'the right one'}.", good=True)
+
     # host list
 
     def finder(self) -> Finder:
@@ -11081,12 +11750,13 @@ class App:
         self.scr.refresh()
         curses.endwin()
         self.bracketed_paste(False)
+        explain = False
         # a handler, not SIG_IGN: ssh would inherit that and shrug off ctrl-c
         old = signal.signal(signal.SIGINT, lambda *_: None)
         try:
             status = subprocess.call(ssh_command(row.alias, self.config_arg))
             if status == 255:  # ssh's own failure, not the remote command's
-                self.any_key("\nPress any key to go back.")
+                explain = self.any_key("\nPress any key to go back, or W to find out why.") in ("w", "W")
         except OSError as e:
             self.message(f"can't run ssh: {e.strerror}")
         finally:
@@ -11095,18 +11765,24 @@ class App:
             self.bracketed_paste(True)
             curses.flushinp()
             self.full = True
+        if explain:
+            self.explain_failure(row)
 
     @staticmethod
-    def any_key(prompt: str) -> None:
-        """Wait for a key while curses is off, so ssh's error stays up long enough to read."""
+    def any_key(prompt: str) -> str:
+        """Wait for a key while curses is off, so ssh's error stays up long enough to read.
+
+        Returns it if it's a single plain one, "" for a paste or an arrow.
+        """
         saved = termios.tcgetattr(0)
         try:
             tty.setcbreak(0)  # flushes input, so do it before asking
             print(prompt, end="", flush=True)
-            os.read(0, 1)
+            key = os.read(0, 1)
             # curses isn't back yet to spot a paste, so wait for the rest of it
             while select.select([0], [], [], 0.1)[0] and os.read(0, 4096):
-                pass
+                key = b""
+            return key.decode("ascii", "ignore")
         finally:
             termios.tcsetattr(0, termios.TCSADRAIN, saved)
 
