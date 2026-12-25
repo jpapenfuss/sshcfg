@@ -6017,6 +6017,12 @@ def share_value(line: Line) -> str | tuple[str, ...]:
     return tuple(split_args(line.value)) if repeat == "one_line" else _decode(line, syntax)
 
 
+def full_names(doc: Document, sources: list[Source]) -> bool:
+    """Whether ssh may look up the full name of a host, and then go by that. No telling what it'll be."""
+    return any(l.key == "canonicalizehostname" and l.value.strip('"').lower() not in ("no", "false")
+               for d in [doc] + [s.doc for s in sources] for l in d.lines)
+
+
 class Ledger:
     """What every name gets from a config, to compare it with another version of that config.
 
@@ -6030,13 +6036,23 @@ class Ledger:
         for s in sources:
             self.pulled.setdefault(id(s.line), []).append(s)
         self.known: dict[int, tuple[Reach, list[Block]]] = {}  # by document: how to find blocks, and the Match ones
+        self.canonical = full_names(doc, sources)
+        self.twice = self.canonical or any(l.key == "match" and "final" in l.value.lower()
+                                           for d in [doc] + [s.doc for s in sources] for l in d.lines)
 
-    def lines(self, name: str, doc: Document | None = None,
-              when: tuple[str, ...] = ()) -> Iterator[tuple[Block, Line, tuple[str, ...]]]:
+    def lines(self, name: str) -> Iterator[tuple[Block, Line, tuple[str, ...]]]:
         """Every line that could count for name, in ssh's order. With the Match lines it depends on, if any.
 
         A Match also shows up itself, and so does an Include that only ssh can follow.
         """
+        yield from self.one_pass(name)
+        if self.twice:  # ssh starts over then, and Host lines go by the address
+            address = next((_decode(l, "single") for _, l, _ in self.one_pass(name) if l.key == "hostname"), name)
+            yield from self.one_pass(address.replace("%h", name).lower())
+
+    def one_pass(self, name: str, doc: Document | None = None,
+                 when: tuple[str, ...] = ()) -> Iterator[tuple[Block, Line, tuple[str, ...]]]:
+        """lines() for ssh going over the config once. doc is the included file we're in, if any."""
         doc = doc or self.doc
         if id(doc) not in self.known:
             blocks = doc.blocks()
@@ -6054,7 +6070,7 @@ class Ledger:
                     yield b, line, inner
                     continue
                 for s in self.pulled.get(id(line), []):
-                    yield from self.lines(name, s.doc, inner)
+                    yield from self.one_pass(name, s.doc, inner)
                 if set(line.value) & set("%[\\"):
                     yield b, line, inner
 
@@ -6124,7 +6140,8 @@ def why_changed(before: Ledger, after: Ledger, name: str, key: str) -> str:
         return f"{name} {'would lose' if old else 'would get'} {_setting(line)}."
     if adds_up(key):
         a, b = ({e for e in l.gets(name).get(key, ()) if e[1] == key} for l in (before, after))
-        return f"{name} would get {'other values' if a != b else 'the same ones in another order'} for {_label(new[1])}."
+        how = "other values" if a != b else "the same ones in another order"
+        return f"{name} would get {how} for {_label(new[1])}."
     if old[1].key == new[1].key and share_value(old[1]) == share_value(new[1]):
         return f"A Match block or an Include in between could decide differently for {name}."
     return f"{name} would get {_setting(new[1])} from {_spot(new[0])}."
@@ -6174,7 +6191,7 @@ def common_settings(blocks: list[Block]) -> list[Common]:
                 if all(v in others for others in values):
                     who = next((b for b, vs in zip(blocks, values) if vs[len(vs) - n - 1] != v), blocks[0])
                     out.append(Common(key, label, str(v), [], [], [],
-                                      f"{_spot(who)} has others after it. Shared ones come last, and the order counts."))
+                                      f"{_spot(who)} has others after it. Shared ones come last, and order counts."))
             continue
         votes = Counter(share_value(lines[0]) for lines in own if lines)
         value, n = votes.most_common(1)[0]
@@ -6231,6 +6248,35 @@ def move_shared(doc: Document, picks: list[Common], to: list[str] | int, place: 
     for n, (_, raw) in enumerate(raws):
         _insert(new, at + n, indent + raw)
     return new
+
+
+def moved_lines(old: Document, new: Document) -> list[str]:
+    """changes() for a document made from old by moving lines, going by which ones they are.
+
+    Hosts have lines in common here, and a plain diff would pair up one host's with another's.
+    """
+    was, now = {id(l) for l in old.lines}, {id(l) for l in new.lines}
+    out: list[str] = []
+    i = j = 0
+    head, shown = "", True  # the host we're in, and if it's in out yet. The top of the file has no name to show
+    while i < len(old.lines) or j < len(new.lines):
+        if i < len(old.lines) and id(old.lines[i]) not in now:
+            sign, line = "-", old.lines[i]
+            i += 1
+        elif j < len(new.lines) and id(new.lines[j]) not in was:
+            sign, line = "+", new.lines[j]
+            j += 1
+        else:  # what stays is in the same order in both
+            sign, line = "", new.lines[j]
+            i, j = i + 1, j + 1
+        if line.kind == "header":
+            head, shown = line.raw.strip(), bool(sign)
+        if sign and line.kind == "option" and not shown:
+            out.append(" " + head)
+            shown = True
+        if sign:
+            out.append(sign + line.raw.rstrip("\r\n"))
+    return out
 
 
 def write_into(doc: Document, block: Block, sources: list[Source], names: list[str]) -> Document:
@@ -6290,7 +6336,8 @@ def listed_names(sources: list[Source]) -> set[str]:
     return {p for s in sources if s.listed for l in s.doc.lines if l.key == "host" for p in split_args(l.value)}
 
 
-def follow_names(doc: Document, sources: list[Source], change: Callable[[], object], new: dict[str, list[str]]) -> None:
+def follow_names(doc: Document, sources: list[Source], change: Callable[[], object],
+                 new: dict[str, list[str]]) -> None:
     """Run an edit that renames, copies or deletes hosts, and do the same to the lines that share settings by name.
 
     new is what each name becomes: itself and a copy, another one, or nothing.
@@ -10695,13 +10742,16 @@ class App:
                 new, changed = self.place_shared(before, picks, b.index, everyone)
                 added = len(new.lines) + len(gone) > len(self.doc.lines)
                 if not changed and not (added and b.patterns == ["*"]):  # that's for hosts nobody listed, too
-                    options.append((f"{_spot(b)}, {'add it there' if added else 'has the same already'}", b.index, new))
+                    how = "add it there" if added else "has the same already"
+                    options.append((f"{_spot(b)}, {how}", b.index, new))
         text = "A host's own settings always win over shared ones. "
         pattern = suggest_pattern(names) if all(map(is_concrete, names)) else None
         if pattern and not any(b.patterns == [pattern] for b in self.doc.blocks()):
             others = [n for n in everyone if host_matches([pattern], n) and n not in names]
             plain = in_plain(pattern)
-            if others:
+            if before.canonical:
+                text += f"{pattern} isn't offered: ssh looks up full names here, and those could match it too."
+            elif others:
                 text += f"{pattern} isn't offered: it's {plain}, so also {few(others)}."
             else:
                 new, changed = self.place_shared(before, picks, [pattern], everyone)
@@ -10717,7 +10767,8 @@ class App:
             picked = self.choose("Share with", [label for label, _, _ in options], at, "Who gets these settings", text)
             if picked is None:
                 return False
-            _, to, ready = options[at := picked]
+            at = picked
+            _, to, ready = options[picked]
             typed, own = "", to == []
             while True:
                 if own:
@@ -10748,14 +10799,20 @@ class App:
         what = few([c.label for c in picks])
         gone = {id(l) for c in picks for l in c.lines}
         touched = [p for b in self.doc.blocks() if any(id(l) in gone for l in b.options) for p in b.patterns]
-        if not self.confirm_same(f"Share {what}?", new, touched, "share"):
+        also = "But ssh looks up full names here (CanonicalizeHostname), and the wildcard could match some of those." \
+            if before.canonical and isinstance(to, list) and not all(map(is_concrete, to)) else ""
+        if not self.confirm_same(f"Share {what}?", new, touched, "share", also):
             return False
-        if not self.apply(lambda: self.replace_all(new.to_bytes()), next(filter(is_concrete, touched), None),
+        if not self.apply(lambda: self.take_lines(new), next(filter(is_concrete, touched), None),
                           f"sharing {what} with {where}", every=True):
             return False
         if not self.note:
             self.message(f"Shared {what}. Look for {fit(where, 60)} under Shared settings. U undoes it.", good=True)
         return True
+
+    def take_lines(self, new: Document) -> None:
+        """Switch to a document made from ours. The lines they have in common stay the same ones, so marks do too."""
+        self.doc.lines[:] = new.lines
 
     def confirm_same(self, title: str, new: Document, touched: list[str], yes: str, also: str = "") -> bool:
         """Show the diff to a config that sshcfg found to do the same, once ssh had a look at it too."""
@@ -10772,7 +10829,9 @@ class App:
             f"ssh agrees{'' if asked >= len(set(touched)) else f' for the {asked} it was asked about'}."
             if asked else f"That's by sshcfg's own count, ssh wasn't asked{why}.")
         self.message(f"{said}{also and ' ' + also}", good=bool(asked) and not also)
-        return self.confirm(title, self.color_changes(new), {"y": yes, "n": "cancel"}) == "y"
+        colors = {"+": self.good, "-": self.bad}
+        lines: list[Text] = [[(l, colors.get(l[0], self.dim))] for l in moved_lines(self.doc, new)]
+        return self.confirm(title, lines, {"y": yes, "n": "cancel"}) == "y"
 
     def ask_same(self, new: Document, names: list[str]) -> tuple[list[str], int]:
         """Have ssh print its settings for these hosts, with the config as it is and with new.
@@ -10813,7 +10872,7 @@ class App:
             self.new_shared()
             return
         name = _spot(row.block)
-        picked = self.choose("Shared settings", [f"Who uses {name}...", "New shared settings..."], 0, "Shared settings",
+        picked = self.choose("Shared settings", [f"Who uses {name}...", "New shared settings..."], 0, SHARED,
                              f"See which hosts get their settings from {name}, and write them into those hosts if "
                              "you'd rather not share them. Or make new ones for a group of hosts.")
         if picked == 0:
@@ -10825,12 +10884,14 @@ class App:
         """Show who uses a shared block, and offer to write it into those hosts instead. One undo step."""
         block, spot = row.block, _spot(row.block)
         before, everyone = Ledger(self.doc, self.sources), every_name(self.doc, self.sources)
-        lines = {n: uses_from(before, block, n) for n in everyone if host_matches(block.patterns, n)}
+        lines = {n: used for n in everyone for used in [uses_from(before, block, n)]
+                 if used or host_matches(block.patterns, n)}
         users = [n for n, used in lines.items() if used]
         spare = [n for n in lines if n not in users]
         where = {n: self.home_of(n, block) for n in lines}
         items = [Item([(pad(n, LABEL - 1) + " ", 0),
-                       (", ".join(map(_setting, lines[n])) or "nothing, it has its own", 0 if lines[n] else self.dim)], "", n,
+                       (", ".join(map(_setting, lines[n])) or "nothing, it has its own", 0 if lines[n] else self.dim)],
+                      "", n,
                       ("Gets " + ", ".join(map(_setting, lines[n])) + f" from {spot}. " if lines[n] else
                        "Everything in here is also set earlier for this host, and the first one counts. ") + where[n])
                  for n in users + spare] or [Item("Nobody", "", spot, "No host in your list gets anything from here. "
@@ -10871,9 +10932,10 @@ class App:
                 also = "Names that aren't in your list won't get them anymore." if wild else ""
                 title = f"Write {spot} into {count_hosts(len(users))}?"
                 if self.confirm_same(title, new, users, "write and remove", also) and self.apply(
-                        lambda: self.replace_all(new.to_bytes()), users[0], f"unsharing {spot}", row, every=True):
+                        lambda: self.take_lines(new), users[0], f"unsharing {spot}", row, every=True):
                     if not self.note:
-                        self.message(f"{few(users)} {'has' if len(users) == 1 else 'have'} the settings of {spot} now. "
+                        has = "has" if len(users) == 1 else "have"
+                        self.message(f"{few(users)} {has} the settings of {spot} now. "
                                      "U brings it back.", good=True)
                     return
 
@@ -10891,7 +10953,7 @@ class App:
         text = ""
         while True:
             said = self.type_patterns("New shared settings for", text,
-                                      "If hosts already have settings in common, mark them with Space and press R instead.")
+                                      "If hosts have settings in common already, mark them with Space, then press R.")
             if said is None:
                 return
             text = " ".join(map(quote_arg, said))
@@ -10909,10 +10971,10 @@ class App:
         """Add an empty block for these where shared settings go, behind the hosts."""
         blocks = self.doc.blocks()
         last = max((b.index for b in blocks if any(map(is_concrete, b.patterns))), default=0)
-        self.doc.lines[:] = move_shared(self.doc, [], patterns, share_places(blocks, last)[0]).lines
+        self.take_lines(move_shared(self.doc, [], patterns, share_places(blocks, last)[0]))
 
     def type_patterns(self, title: str, text: str, tip: str) -> list[str] | None:
-        """Ask which hosts, by name or wildcard, and list the ones that match while they type. None if they back out."""
+        """Ask which hosts, by name or wildcard, and list the matches while they type. None if they back out."""
         hosts = list({r.alias: r for r in self.rows if r.alias}.values())
         names, at = {r.alias or "" for r in hosts}, 0
 
@@ -10920,9 +10982,11 @@ class App:
             """The text being typed, how many hosts it covers, and what the wildcards mean."""
             w = self.scr.getmaxyx()[1]
             help: list[Text] = [l for part in (
-                "* is any text, also none. ? is exactly one character. So web* covers web1 and web-new, web? only web1.",
+                "* is any text, also none. ? is exactly one character. So web* covers web1 and web-new, "
+                "web? only web1.",
                 "Put spaces between several. !name leaves one out.", tip) for l in wrap(part, w - 4)]
-            y, height = self.frame(title, "Enter go on  Ctrl-U clear  Esc cancel", "", "Names and wildcards", help, len(help))
+            y, height = self.frame(title, "Enter go on  Ctrl-U clear  Esc cancel", "", "Names and wildcards",
+                                   help, len(help))
             x = self.put(1, "Hosts: ", self.accent, 1)
             x = self.put(1, cut_start(text, w - x - 2), 0, x)
             self.caret = 1, x

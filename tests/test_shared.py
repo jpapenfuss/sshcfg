@@ -79,6 +79,13 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(differ("Host a\n User x\nHost *\n Include %d/x\n",
                                 "Host a\nHost *\n Include %d/x\n User x\n"), {"a": ["user"]})
 
+    def test_second_pass_goes_by_the_address(self):
+        text = "Host a\n HostName a.lan\n%s"
+        lan = "Host *.lan\n User x\n"
+        self.assertEqual(differ(text % "", text % lan), {})
+        final = "Match final all\n Port 1\n"
+        self.assertEqual(differ(text % final, text % (final + lan)), {"a": ["user"]})
+
     def test_included_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             inc = write(os.path.join(tmp, "inc"), "Host a b\n User inc\n")
@@ -171,6 +178,13 @@ Host *
         self.assertEqual(differ(text, moved(text, ["user"], ["web-*"])), {"web-1": ["user"], "web-2": ["user"]})
         self.assertEqual(differ(text, moved(text, ["user"], ["web-*"], 1)), {})
 
+    def test_diff_goes_by_host(self):
+        text = "Host a\n User x\nHost b\n User x\n"
+        new = m.move_shared(d := doc(text), commons(d, "a", "b"), ["a", "b"])
+        self.assertEqual(m.moved_lines(d, new), [" Host a", "- User x", " Host b", "- User x", "+", "+Host a b", "+ User x"])
+        back = m.write_into(new, new.blocks()[3], [], ["a", "b"])
+        self.assertEqual(m.moved_lines(new, back), [" Host a", "+ User x", " Host b", "+ User x", "-Host a b", "- User x"])
+
     def test_and_back(self):
         d = doc(HOSTS)
         shared = moved(HOSTS, ["user", "identityfile"], ["web-*"])
@@ -235,16 +249,18 @@ class ProofTests(unittest.TestCase):
                    "SetEnv A=1 B=2", "Compression yes", "CertificateFile /c1", "CertificateFile /c2"]
         safe = unsafe = 0
         with tempfile.TemporaryDirectory() as tmp:
-            for n in range(60):
+            for n in range(80):
                 def body(k):
                     return "".join(f" {o}\n" for o in rnd.sample(options, k))
-                text = "".join(f"Host {h}\n{body(5)}\n" for h in ("w1", "w2", "w3"))
-                text += rnd.choice(["", "Host w*\n" + body(2), "Match user x\n" + body(1), "Match host w1\n" + body(2)])
+                text = "".join(f"Host {h}\n HostName {h}.lan\n{body(5)}\n" for h in ("w1", "w2", "w3"))
+                text += rnd.choice(["", "Host w*\n" + body(2), "Match user x\n" + body(1), "Match host w1.lan\n" + body(2),
+                                    "Match final all\n" + body(1), "Host *.lan\n" + body(2) + "Match final all\n Port 9\n"])
                 text += "Host *\n" + body(3)
                 d = doc(text)
                 picks = [c for c in m.common_settings(d.blocks()[1:4]) if not c.why]
                 for c in picks:
-                    new = m.move_shared(d, [c], ["w1", "w2", "w3"], m.share_places(d.blocks(), 3)[0])
+                    new = m.move_shared(d, [c], rnd.choice([["w1", "w2", "w3"], ["w*"], ["*.lan", "w?"]]),
+                                        m.share_places(d.blocks(), 3)[0])
                     if differ(d, new):
                         unsafe += 1
                         continue
@@ -359,6 +375,19 @@ class UnshareTests(SharedCase):
         out = self.saved(t)
         self.assertNotIn("web-*", out)
         self.assertEqual(differ(HOSTS, out), {})
+
+    def test_a_host_in_another_file_stays_as_it_is(self):
+        inc = write(os.path.join(self.home, "work"), "Host web-far\n  Port 1\n")
+        t = self.marked("", f"Include {inc}\n\n" + self.SHARED)
+        self.pick(t, "web-*", "r")
+        t.send("\r", "3 hosts use it")
+        t.send("\r", "web-far is in ~/work, which is read-only here")
+
+    def test_two_names_in_one_block(self):
+        t = self.marked("", "Host web-1 old\n  Port 1\n\nHost web-*\n  User x\n\nHost *\n  Compression yes\n")
+        self.pick(t, "web-*", "r")
+        t.send("\r", "1 host uses it")
+        t.send("\r", "Can't do that without changing a host: old would get User x")
 
     def test_caption_says_so(self):
         t = self.marked("", self.SHARED)
