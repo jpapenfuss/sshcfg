@@ -127,7 +127,7 @@ class FileTests(unittest.TestCase):
     def test_newest_first(self):
         base = ".config.bak-20261224-133000"
         for name in (base, ".config.bak-20251224-133000", base + "-2", base + "-10", ".config.bak-20261224-133001"):
-            self.add(name)
+            self.add(name, mtime=1)  # one close to the date in the name could count instead
         self.assertEqual(self.names(), [".config.bak-20261224-133001", base + "-10", base + "-2", base,
                                         ".config.bak-20251224-133000"])
 

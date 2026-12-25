@@ -116,6 +116,7 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `K` | Your keys: who uses them, and what's in your agent. Capital only, `k` moves up |
 | `Y` | Install your public key on the server, to log in without a password |
 | `M` | Move it, or the marked ones, up or down in the file or to a group |
+| `R` | Share settings between the marked hosts, or see who uses shared ones |
 | `P` | Problems: what doesn't work or may not be what you meant |
 | `/` | Filter, see below |
 | `O` | Order: as in the file, by name or recently used first |
@@ -332,6 +333,39 @@ If they have different keys, forwards or variables, it asks whether to add yours
 It asks before you start if a marked host shares its settings with one you didn't mark, since that one changes too, or if the filter hides some of them. `D` asks once, with every line that goes.
 
 Marks stay until `Esc`, so you can change something else next. `Enter` still connects to the highlighted host only. With one host marked, `E` and `D` work on that one. Hosts from other files, wildcards and the defaults can't be marked.
+
+## Settings several hosts share
+
+When five hosts have the same user and key, that can be in the file once. Mark them with `Space` and press `R`. sshcfg lists what they have in common:
+
+```
+ sshcfg  ~/.ssh/config > share settings
+ web-1, web-2, web-3
+ The same on all of them
+ > [*] Private keys            ~/.ssh/id_work
+
+ The same on some, the others keep theirs
+   [ ] User                    deploy
+
+ Can't be shared
+       Port                    2222
+```
+
+`Space` ticks what to share, `Enter` goes on. Then you pick who it's for:
+
+- **A wildcard** like `web-*`, if it matches exactly the hosts you marked. New hosts with a name like that get the settings too. If it would also match others, sshcfg names them and doesn't offer it.
+- **Only these hosts**, by name. Renaming, copying or deleting one of them in sshcfg updates that line.
+- **Shared settings you already have**, if they fit.
+
+What's shared moves to one block behind the hosts and before `Defaults`. ssh takes the first value it finds, so a host's own setting still wins.
+
+**No host changes.** Before anything moves, sshcfg compares what every host in the file gets before and after, and has `ssh -G` print both versions for the hosts involved, up to 64. If anything would differ, it says for which host and doesn't do it. Otherwise you see the diff, and `U` undoes it in one step. Keys and forwards add up in order, so only the ones a host has last can be shared. If a `Match` block or an `Include` it can't follow could make a difference, that counts as a change.
+
+`R` on a row under `Shared settings` does the reverse. It shows which hosts get what from there, and `Enter` writes it into those hosts and removes the block, with the same check. For a wildcard, names that aren't in your list lose the settings.
+
+To start with empty shared settings, press `R` with nothing marked. While you type a name or wildcard you see which hosts match. `*` is any text, also none, and `?` is exactly one character.
+
+If `CanonicalizeHostname` is on, ssh also goes by full names it looks up. sshcfg can't know those, so it doesn't suggest a wildcard and warns if you type one.
 
 ## Problems
 
