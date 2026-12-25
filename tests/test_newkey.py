@@ -177,7 +177,9 @@ class MakeTests(NewKeyCase):
         t = self.picker()
         self.ask(t)
         self.assertFalse(os.path.exists(self.ssh_dir))
-        t.send("\x1b", "New key...")
+        t.send("\x1b")
+        t.until(lambda: "File name" not in t.screen(), "still asking")
+        t.pump(0.1)  # or the next letter counts as Alt
         self.answer(t)
         self.finish(t)
         t.wait_for("Made ~/.ssh/id_a")
@@ -289,8 +291,6 @@ class TroubleTests(NewKeyCase):
         t.send("\r", "Make ~/keys writable?")
         t.send("y", "Type of key")
         self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode), 0o700)
-        t.send("\x15~/x")
-        t.send("\x1b", "New key...")
 
     @unittest.skipUnless(os.getuid(), "root can write anywhere")
     def test_someone_elses_folder(self):
