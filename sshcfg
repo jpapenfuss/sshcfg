@@ -3560,10 +3560,10 @@ def find_login(rows: list[Row], login: Login) -> Row | None:
         def has(key: str, default: str = "") -> str:
             found = get_values(row.block, key) or inherited(row.doc, row.block, key, row.alias, blocks)[0]
             return (found or [default])[0]
-        jump = has("proxyjump")
+        jump = has("proxyjump", "none")
         if has("port", "22") == mine.get("port", "22") \
                 and ("user" not in mine or has("user", local_user()) == mine["user"]) \
-                and (not jump or mine.get("proxyjump", jump) == jump):
+                and mine.get("proxyjump", jump) == jump:
             return row
     return None
 

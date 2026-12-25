@@ -175,6 +175,16 @@ class FindTests(unittest.TestCase):
                            ("ssh DB.x", "db.x"), ("ssh git.x", "git"), ("top@me.x", "me"), ("jo@me.x", None)):
             self.assertEqual(self.find(text), None if want == "none" else want, text)
 
+    def test_jump_has_to_agree(self):
+        # 10.0.0.5 behind a bastion is another machine than 10.0.0.5 around here
+        for jump, text, want in (("", "ssh -J bast 10.0.0.5", None), ("ProxyJump none", "ssh -J bast 10.0.0.5", None),
+                                 ("ProxyJump bast", "ssh -J bast 10.0.0.5", "web"),
+                                 ("ProxyJump other", "ssh -J bast 10.0.0.5", None),
+                                 ("ProxyJump other", "ssh 10.0.0.5", "web"), ("", "ssh -J none 10.0.0.5", "web")):
+            rows = m.host_rows(doc(f"Host web\n  HostName 10.0.0.5\n  {jump}\n"), [])
+            row = m.find_login(rows, m.read_command(text))
+            self.assertEqual(row and row.alias, want, (jump, text))
+
 
 class HistoryTests(unittest.TestCase):
     def setUp(self):
