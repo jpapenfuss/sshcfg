@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import base64
 import curses
 import difflib
 import errno
@@ -3828,6 +3829,313 @@ def fill_tokens(path: str, name: str, values: dict[str, list[str]]) -> str | Non
         return None
 
 
+# --- another way to connect ---
+#
+# ssh takes the first value it finds and reads its own command line before any config, so -l, -J and -o always win.
+# Keys are the exception: every IdentityFile adds up, -i only goes first, and nothing on the command line takes the
+# config's away. So for just one key we leave the config out, and hand ssh what it says about the host as -o.
+# ssh -G gets asked about every command before we show it, with the same arguments.
+
+NO_CONFIG = "/dev/null"
+# sftp puts these before our options and after them, so ssh -G has to see them too
+SFTP_FIRST = ["-oForwardX11 no", "-oPermitLocalCommand no", "-oClearAllForwardings yes", "-oControlMaster no"]
+SFTP_LAST = ["-oForwardAgent no", "-s"]
+FORWARDS = ("localforward", "remoteforward", "dynamicforward")
+
+
+class Way(NamedTuple):
+    """How to connect this one time. Whatever is empty stays as in the config."""
+    do: str = "connect"  # or run, browse, forward
+    command: str = ""  # for run
+    terminal: bool = False  # for run
+    user: str = ""
+    key: str = ""  # full path, no ~
+    jump: str = ""  # none is directly
+    port: str = ""  # a forward, as it goes after -L
+    debug: bool = False
+
+
+class Plan(NamedTuple):
+    """A command to run, and what ssh -G thinks of it."""
+    args: list[str]
+    notes: list[str] = []  # what won't be the way they asked
+    error: str = ""  # why ssh won't run it
+
+
+def way_forward(text: str) -> str:
+    """A port, two, or all of it, as ssh -L wants it. ValueError if it's none of those."""
+    text = re.sub(r"^-L\s*", "", text.strip())
+    short = re.fullmatch(r"(\d+)(?::(\d+))?", text)
+    if short:
+        text = f"{short[1]}:localhost:{short[2] or short[1]}"
+    text = re.sub(r"\s+", ":", text)
+    match = _FORWARD.fullmatch(text)
+    if not match:
+        raise ValueError("Type a port like 5432, two like 8080:80, or port:host:port like 8080:db1:80.")
+    ports = re.findall(r"(?:^|:)(\d+)$", match[1]) + re.findall(r":(\d+)$", match[2])
+    if any(not 0 < int(port) < 65536 for port in ports):
+        raise ValueError("Ports go from 1 to 65535.")
+    return text
+
+
+def way_text(args: list[str]) -> str:
+    """args the way they'd go in a shell. Paths in the home folder get their ~ back."""
+    home = os.path.expanduser("~").rstrip("/") + "/"
+    return " ".join("~/" + shlex.quote(a[len(home):]) if a.startswith(home) and a != home else shlex.quote(a)
+                    for a in args)
+
+
+def way_overrides(way: Way, got: dict[str, list[str]]) -> dict[str, str]:
+    """What the config has that gets in the way, and the option that stops it. got is what ssh -G says about it."""
+    def says(key: str) -> str:
+        return got.get(key, ["none"])[0].lower()
+    out = {}
+    alone = way.user or way.key or way.jump or way.port or way.debug or way.do == "forward"
+    if alone and says("controlpath") != "none":
+        # over a connection that's already open these do nothing, and a forward could outlive us
+        out["controlpath"] = "ControlPath=none"
+    if way.do != "connect":
+        if says("remotecommand") != "none":  # ssh won't take two
+            out["remotecommand"] = "RemoteCommand=none"
+        if says("forkafterauthentication") in ("yes", "true"):
+            out["forkafterauthentication"] = "ForkAfterAuthentication=no"
+    if way.do == "run" and got.get("sessiontype", ["default"]) != ["default"]:
+        out["sessiontype"] = "SessionType=default"
+    if (way.port or way.do == "forward") and says("clearallforwardings") in ("yes", "true"):
+        out["clearallforwardings"] = "ClearAllForwardings=no"
+    if way.key:
+        if says("pkcs11provider") != "none":
+            out["pkcs11provider"] = "PKCS11Provider=none"
+        if says("pubkeyauthentication") in ("no", "false"):
+            out["pubkeyauthentication"] = "PubkeyAuthentication=yes"
+        methods = got.get("preferredauthentications", ["publickey"])[0]
+        if "publickey" not in methods.split(","):
+            out["preferredauthentications"] = f"PreferredAuthentications=publickey,{methods}"
+    return out
+
+
+def way_options(way: Way, got: dict[str, list[str]], flat: list[str] | None = None) -> list[str]:
+    """The options for ssh, or for sftp if that's what browses. Without -F and the host.
+
+    got is what ssh -G says without them. flat is way_flat()'s if the config gets left out, that covers the jump host.
+    """
+    sftp = way.do == "browse"
+    args = ["-v"] * way.debug + ["-N"] * (way.do == "forward") + ["-t"] * (way.do == "run" and way.terminal)
+    if way.user:
+        args += ["-o", f"User={quote_arg(way.user)}"] if sftp else ["-l", way.user]
+    if way.key:
+        # ssh fills in % either way, but -i looks for the file before it does
+        args += ["-o", f"IdentityFile={quote_arg(way.key.replace('%', '%%'))}"] if "%" in way.key else ["-i", way.key]
+        args += ["-o", "IdentitiesOnly=yes"]
+    if way.jump and flat is None:
+        args += ["-o", f"ProxyJump={way.jump}"] if sftp else ["-J", way.jump]
+    if way.port and not sftp:
+        # we say it's for this machine, so don't let GatewayPorts open it to everybody else
+        bare = way.port.split(":")[0].isdigit() and got.get("gatewayports", ["no"])[0] not in ("no", "false")
+        args += ["-L", "localhost:" * bare + way.port]
+    return args + ([a for v in way_overrides(way, got).values() for a in ("-o", v)] if flat is None else flat)
+
+
+def way_through(jump: str, config: str | None, debug: bool = False) -> str:
+    """The proxy command ssh itself makes of a ProxyJump, but one that still reads the config.
+
+    ValueError if it isn't a jump host we understand.
+    """
+    *before, last = jump.split(",")
+    match = _HOP.fullmatch(last)
+    if not match or not match[3]:
+        raise ValueError(f"sshcfg can't make out the jump host {last}")
+    user, port = (match[2] or "")[:-1], (match[4] or "").strip(":/")
+    args = ["ssh"] + ["-v"] * debug + (["-F", config] if config else []) + (["-J", ",".join(before)] if before else [])
+    args += (["-l", user] if user else []) + (["-p", port] if port else [])
+    return " ".join(shlex.quote(a.replace("%", "%%")) for a in args) + ' -W "[%h]:%p" -- ' + \
+        shlex.quote(match[3].strip("[]").replace("%", "%%"))
+
+
+def way_flat(way: Way, got: dict[str, list[str]], usual: dict[str, list[str]], quiet: list[Line],
+             config: str | None) -> list[str]:
+    """What the config says about a host as -o options, minus its keys and what way sets itself.
+
+    got is what ssh -G says with way's user and jump host, usual the same without a config. quiet is from way_quiet().
+    """
+    skip = {"identityfile", "certificatefile", "identitiesonly", "controlmaster", "controlpath", "controlpersist",
+            *CANONICAL, *way_overrides(way, got), *(["user"] if way.user else []),
+            *(["sessiontype"] if way.do != "connect" else [])}
+    out = []
+    for key, values in got.items():
+        if key in skip or values == usual.get(key):
+            continue
+        known = FIELD.get(key) or MORE.get(key)
+        name = known.name if known else key
+        if key == "proxyjump":
+            name, values = "ProxyCommand", [way_through(values[0], config, way.debug)]
+        elif key == "setenv":  # ssh only takes the first line of these
+            values = [" ".join(map(quote_arg, values))]
+        for value in values:
+            value = value.replace(" [socks]:0", "")  # what ssh -G makes of a RemoteForward with just a port
+            if key == "hostname":
+                value = value.replace("%", "%%")
+            if key in FIELD and key not in RAW_KEYS and _rules(key) == ("single", None):
+                value = quote_arg(value)
+            out += ["-o", f"{name}={value}"]
+    # IgnoreUnknown only helps the ones after it
+    for line in sorted(quiet, key=lambda l: l.key != "ignoreunknown"):
+        out += ["-o", f"{line.keyword}={line.value}"]
+    return out
+
+
+def way_quiet(doc: Document, sources: list[Source], alias: str, known: Iterable[str]) -> list[Line] | None:
+    """The lines alias gets that ssh -G keeps quiet about, like UseKeychain. None if it's up to a Match.
+
+    known is what ssh -G does have.
+    """
+    found: dict[str, Line] = {}
+    for origin, certain in reach(doc, sources, alias):
+        line = origin.line
+        key = RENAMED.get(line.key, line.key)
+        if key in known or key in found or adds_up(key) or key in RIVAL or key in GONE or line.value.lower() == "none":
+            continue
+        if not certain:
+            return None
+        found[key] = line
+    return list(found.values())
+
+
+class Ways:
+    """Works out the commands for one host and has ssh -G check them. One per visit, it remembers the answers."""
+
+    def __init__(self, doc: Document, config: str | None, alias: str, agreed: bool | None) -> None:
+        """doc is the config as saved, since that's what ssh will read. config is its path for -F, None for ssh's own.
+
+        agreed is the answer about Match exec, see validate().
+        """
+        self.alias = alias
+        self.config = os.path.abspath(config) if config else None
+        self.commands = bool(agreed)
+        self.plans: dict[Way, Plan] = {}
+        self.why = ""  # why there's no asking ssh
+        self.now: dict[str, list[str]] = {}  # what ssh -G says without any changes
+        self.usual: dict[str, list[str]] = {}  # and without a config
+        self.quiet: list[Line] | None = None  # see way_quiet()
+        ssh_dir = os.path.join(ssh_home(), ".ssh")
+        if agreed is False:
+            self.why = "checking is off for this session"
+            return
+        system = None if config else system_config()
+        whole = with_system(doc, system, ssh_dir) if system else doc
+        if not whole and agreed:
+            self.commands = False  # they said yes to theirs, not to what's in the system-wide one
+        sources, _, notes = load_includes(whole or doc, ssh_dir)
+        lines = [l for d in [whole or doc] + [s.doc for s in sources] for l in d.lines]
+        # ssh -G doesn't show where one of these ends and the next one starts
+        spaced = any(re.search(r"\s", a) for l in lines if l.key in ("userknownhostsfile", "globalknownhostsfile")
+                     for a in split_args(l.value))
+        try:
+            self.usual = self.ask(Way(), [], NO_CONFIG)
+            self.now = self.ask(Way(), [])
+        except NotChecked as e:
+            self.why = str(e)
+        except Rejected as e:
+            self.why = f"it says: {e.args[0].text}"
+        # without the config ssh wouldn't look the full name up, and an include we can't read may have more
+        if whole and not notes and not spaced and not any(l.key in CANONICAL for l in lines):
+            self.quiet = way_quiet(whole or doc, sources, alias, {*self.now, *self.usual})
+
+    def args(self, way: Way, options: list[str], config: str | None = None) -> list[str]:
+        """The whole command. config replaces the one ssh would use."""
+        config, sftp = config or self.config, way.do == "browse"
+        # sftp takes what's behind a colon for a path
+        name = f"[{self.alias}]" if sftp and ":" in self.alias else self.alias
+        return ["sftp" if sftp else "ssh"] + (["-F", config] if config else []) + options + ["--", name] + \
+            [way.command] * (way.do == "run")
+
+    def ask(self, way: Way, options: list[str], config: str | None = None) -> dict[str, list[str]]:
+        """What ssh -G makes of that command. Rejected if ssh wouldn't run it, NotChecked if it can't say."""
+        args = self.args(way._replace(do="connect") if way.do == "browse" else way, options, config)
+        if way.do == "browse":  # that's how sftp runs it
+            at = args.index("--")
+            args = ["ssh", *SFTP_FIRST, *args[1:at], *SFTP_LAST, "--", self.alias, "sftp"]
+        no_dns = [a for v in CANONICAL.values() for a in ("-o", v)]  # nobody expects a lookup from just looking
+        try:
+            run = _ssh_g(no_dns + args[1:], self.commands, tty=True)
+        except (OSError, ValueError) as e:  # ValueError is a NUL
+            raise NotChecked(f"can't run ssh: {e.strerror if isinstance(e, OSError) else e}") from None
+        if run.returncode == 0:
+            return _read_g(run.stdout)
+        if f'Shell "{NO_SHELL}"' in run.stderr:
+            raise NotChecked("there's a Match exec nobody agreed to run")
+        # -v talks on stderr too, and so does a missing terminal
+        said = [l.strip() for l in run.stderr.splitlines()
+                if l.strip() and not re.match(r"debug\d|Pseudo-t|OpenSSH_", l)]
+        raise Rejected(Problem(None, said[-1] if said else f"ssh exited with status {run.returncode}"))
+
+    def offered(self, got: dict[str, list[str]]) -> list[str]:
+        """Every key and certificate ssh would offer, as full paths."""
+        return [os.path.expanduser(p.replace("%%", "%")) for k in ("identityfile", "certificatefile")
+                for p in got.get(k, []) if p.lower() != "none"]
+
+    def plan(self, way: Way) -> Plan:
+        """The command for way."""
+        if way not in self.plans:
+            try:
+                self.plans[way] = self.work_out(way)
+            except Rejected as e:
+                self.plans[way] = Plan(self.args(way, way_options(way, self.now)), [], e.args[0].text)
+            except NotChecked as e:
+                self.why = str(e)
+        if self.why:
+            blind = {"controlpath": ["maybe"], "remotecommand": ["maybe"]}  # these do no harm if there isn't one
+            notes = [f"ssh couldn't check this, {self.why}. The config may have a say in it."] * (way != Way())
+            notes += ["Keys from the config get offered too."] * bool(way.key)
+            return Plan(self.args(way, way_options(way, blind)), notes)
+        return self.plans[way]
+
+    def work_out(self, way: Way) -> Plan:
+        """plan(), when ssh does answer. Raises Rejected or NotChecked."""
+        if way == Way():
+            return Plan(self.args(way, []))
+        first = Way(user=way.user, jump=way.jump)
+        start = self.ask(first, way_options(first, {})) if first != Way() else self.now
+        clear = way_overrides(way, start).get("clearallforwardings")
+        if clear:  # or it says nothing about the forwards we're letting back in
+            start = {**self.ask(first, ["-o", clear] + way_options(first, {})), "clearallforwardings": ["yes"]}
+        options = way_options(way, start)
+        got, notes = self.ask(way, options), []
+        if way.user and got.get("user") != [way.user]:
+            notes.append(f"ssh makes {got.get('user', ['something else'])[0]} of that user.")
+        if way.key and self.offered(got) != [way.key]:
+            alone = self.leave_out(way, start, got)
+            if alone:
+                return Plan(self.args(way, alone, NO_CONFIG), notes)
+            others = few([os.path.basename(p) for p in self.offered(got) if p != way.key])
+            notes.append(f"ssh also offers {others}, from the config. sshcfg can't leave that out for this host.")
+        return Plan(self.args(way, options), notes)
+
+    def leave_out(self, way: Way, start: dict[str, list[str]], got: dict[str, list[str]]) -> list[str] | None:
+        """Options that do the same as got without a config, so without its keys. None if they wouldn't.
+
+        start is what ssh -G says with only way's user and jump host.
+        """
+        if self.quiet is None:
+            return None
+        try:
+            options = way_options(way, start, way_flat(way, start, self.usual, self.quiet, self.config))
+            alone = self.ask(way, options, NO_CONFIG)
+        except (ValueError, Rejected):
+            return None
+        # what's meant to differ
+        fine = {"identityfile", "certificatefile", "controlmaster", "controlpersist", "proxyjump",
+                "preferredauthentications", *(["proxycommand"] if "proxyjump" in got else [])}
+        if self.offered(alone) != [way.key] or any(got.get(k) != alone.get(k) for k in {*got, *alone} - fine):
+            return None
+        return options
+
+
+def osc52(text: str) -> bytes:
+    """The code that asks a terminal to put text on the clipboard. They never say if they did."""
+    return b"\x1b]52;c;" + base64.b64encode(text.encode("utf-8", "surrogateescape")) + b"\x07"
+
+
 # --- problems ---
 #
 # What ssh takes without a word but probably isn't meant. Broken means it doesn't do what it says, the rest is only
@@ -6844,6 +7152,7 @@ class Bind(NamedTuple):
 # Screens: list, filter (typing one), form, edit (a form that isn't read-only), find (typing in one), failure, any
 KEYS = [
     Bind("list", "Hosts", "Enter", "Connect. Logging out brings you back here", "connect"),
+    Bind("list", "Hosts", "W", "Connect another way: other user or key, one command, sftp, a forward"),
     Bind("list", "Hosts", "E", "Edit its settings", "edit"),
     Bind("list", "Hosts", "A", "Add a host", "add"),
     Bind("list", "Hosts", "C", "Copy it under a new alias", "copy", spare=True),
@@ -12414,6 +12723,8 @@ class App:
             self.show_backups()
         elif key == "t":
             self.test_hosts(self.marked() or ([row] if row else []))
+        elif key == "w" and row:
+            self.connect_ways(row)
         return False
 
     def connect(self, row: Row) -> None:
@@ -12961,6 +13272,418 @@ class App:
                 self.reload_tests(tester, self.test_data()[0], tester.commands)
         finally:
             self.pulse = tester.pulse
+
+    # another way to connect
+
+    def connect_ways(self, row: Row) -> None:
+        """Connect to row as somebody else, with another key and so on. Only this time, unless they ask to keep it."""
+        if not row.alias:
+            hint = "" if row.block.kind == "match" else " Press E to edit it."
+            self.message(f"{row.label}: can't connect, it isn't a single host.{hint}")
+            return
+        if self.store.modified(self.doc):
+            answer = self.confirm("Save first?", ["ssh reads the saved file, not your unsaved changes."],
+                                  {"y": "save, then go on", "n": "go on anyway", "c": "cancel"})
+            if answer == "c" or (answer == "y" and not self.save()):
+                return
+        try:
+            saved = Document.from_bytes(self.store.live())
+        except OSError as e:
+            self.message(f"Can't read the config: {e.strerror}")
+            return
+        ways, way, at = Ways(saved, self.config_arg, row.alias, self.agreed), Way(), 0
+        with self.layer():
+            while True:
+                row = self.way_row(row)
+                plan, keeps = ways.plan(way), bool(self.way_keeps(row, way))
+                rows = self.way_items(ways, way)
+                names, items = [name for name, _ in rows], [item for _, item in rows]
+
+                def paint(item: Item | None) -> tuple[int, int, int, int]:
+                    """The screen around the list, with the command right below it."""
+                    name = next(n for n, x in rows if x is item)
+                    footer = f"Enter {'start' if name == 'go' else 'change'}  C copy command" + \
+                        "  X as in config" * bool(getattr(way, name, "")) + "  P put in config" * keeps + "  Esc back"
+                    assert item
+                    y, height = self.frame(f"{tilde(self.store.target)} > {ways.alias}, another way", footer,
+                                           "Only this time, the config stays as it is.", item.caption, item.help, 2)
+                    return self.way_command(plan, y, height, len(items) + 4)
+
+                at, key = self.menu(items, paint, at)
+                name = names[at]
+                if key == ESC:
+                    return
+                if key in ENTER and name == "go":
+                    self.way_start(ways.alias, way, plan, bool(way.port) or self.has_forwards(ways))
+                    if keeps and not self.note:
+                        self.message("If you need this again, P puts it in the config.")
+                elif key in ENTER or key == " ":
+                    after = self.way_change(name, ways, way)
+                    if key in ENTER and after != way:
+                        at = 0  # so the next Enter starts it. Space stays, to change more
+                    way = after
+                elif key in ("x", "X") and hasattr(way, name):
+                    way = way._replace(**{name: type(getattr(way, name))()})
+                elif key in ("c", "C"):
+                    self.way_copy(plan)
+                elif key in ("p", "P"):
+                    self.way_keep(row, way)
+
+    def way_command(self, plan: Plan, y: int, height: int, wanted: int) -> tuple[int, int, int, int]:
+        """Draw the command at the bottom of the body, whatever the size. Returns where the list goes, as for menu().
+
+        y and height are the body's, wanted is how many rows the list could use.
+        """
+        w = self.scr.getmaxyx()[1]
+        command: list[Text] = [[(part, curses.A_BOLD)] for part in wrap(way_text(plan.args), w - 3)]
+        said = [(f"ssh won't take this: {plan.error}", self.bad)] * bool(plan.error)
+        said += [(n, self.warn) for n in plan.notes]
+        more: list[Text] = [[(part, color)] for text, color in said for part in wrap(text, w - 3)]
+        room = max(1, height - 1 - min(wanted, max(3, height // 2)))
+        more = more[:max(0, room - 1)]  # a warning matters more than the end of the command
+        if len(command) > room - len(more):
+            short = " ... C shows all of it"
+            command = command[:room - len(more)]
+            command[-1] = cut(command[-1], w - 3 - len(short)) + [(short, self.dim)]
+        top = y + height - len(command) - len(more)
+        self.put(top - 1, self.h * (w - 2), self.dim, 1)
+        self.put(top - 1, " Command ", self.dim, 3)
+        for i, line in enumerate(command + more):
+            self.put(top + i, line, 0, 1)
+        return y, 1, max(1, top - 1 - y), w - 2
+
+    @staticmethod
+    def has_forwards(ways: Ways) -> bool:
+        """Whether the config opens any for this host. True if ssh won't say, so nobody gets stopped for that."""
+        return bool(ways.why) or any(k in ways.now for k in FORWARDS) or \
+            ways.now.get("clearallforwardings", ["no"])[0] in ("yes", "true")  # then ssh -G hides them
+
+    def way_items(self, ways: Ways, way: Way) -> list[tuple[str, Item]]:
+        """The rows and what each is about: go, a do: and how, or a field of Way."""
+        rows: list[tuple[str, Item]] = []
+        now, here = ways.now, "Just this time"
+        user, jump = now.get("user", [""])[0], now.get("proxyjump", [""])[0]
+        via = jump or "its proxy command" * ("proxycommand" in now)
+        keys = [os.path.basename(k) for k in now.get("identityfile", []) if k.lower() != "none"]
+        with_keys = "ssh's standard ones" if now.get("identityfile") == ways.usual.get("identityfile") else few(keys)
+
+        how = [f"as {way.user or user}"] * bool(way.user or user)
+        how += [f"with {os.path.basename(way.key)}"] * bool(way.key)
+        how += ["directly"] * (way.jump == "none") or [f"through {way.jump or via}"] * bool(way.jump or via)
+        start, then = {
+            "connect": ("Connect", "Logging out brings you back here."),
+            "run": ("Run it", "When it's done you see what it said, and a key brings you back."),
+            "browse": ("Browse files", "ls and cd look around, get and put copy files, bye brings you back."),
+            "forward": ("Open the forwards", "They stay open until you press Ctrl-C.")}[way.do]
+        rows.append(("go", Item([(start, curses.A_BOLD)], "", start,
+                                f"Logs in to {' '.join([ways.alias, *how])}. {then}")))
+
+        own = now.get("remotecommand", ["none"])[0]
+        ports = [f"{k.replace('forward', '')} {v}" for k in FORWARDS for v in now.get(k, [])]
+        for do, label, extra, help in (
+                ("connect", "Connect as usual", "",
+                 "A shell on the server." if own == "none" else f"Runs {own}, that's in the config."),
+                ("run", "Run one command", way.command, "Runs one command on the server instead of a shell."),
+                ("browse", "Browse files", "", "Starts sftp, to look around on the server and copy files both ways. "
+                                               "It opens no forwards."),
+                ("forward", "Only its forwards", "", "No shell, only the forwards. " + (
+                    f"In the config: {', '.join(ports)}." if ports else
+                    "" if self.has_forwards(ways) else "The config has none for this host, so it asks for a port."))):
+            on = way.do == do
+            text: Text = [(f"({'*' if on else ' '}) {label}", 0), (f"  {extra}" * (on and bool(extra)), curses.A_BOLD)]
+            rows.append((f"do:{do}", Item(text, "What to do", label, help)))
+        if way.do == "run":
+            rows.append(("terminal", Item(f"    [{'*' if way.terminal else ' '}] Needs a terminal", "What to do",
+                                          "Needs a terminal", "For commands that fill the screen or "
+                                                              "ask you something, "
+                                                              "like top, vim or sudo.")))
+
+        def setting(name: str, label: str, chosen: str, config: str, help: str) -> None:
+            """A row for a field of Way. config is what goes without a choice."""
+            value: list[tuple[str, int]] = [(chosen, curses.A_BOLD)] if chosen else [(config, self.dim)]
+            rows.append((name, Item([(pad(label, LABEL - 1) + " ", 0), *value], here, label, help)))
+        setting("user", "User", way.user, user, "Log in as somebody else.")
+        setting("key", "Key", tilde(way.key), with_keys,
+                "Log in with just this key. ssh offers the server no other one, not from the config and not from your "
+                "agent. If the server doesn't want it, it may still ask for a password." + (
+                    " Next to the config ssh would offer its keys too, so the command does without it and spells out "
+                    "the rest."
+                    if NO_CONFIG in ways.plan(way).args else ""))
+        setting("jump", "Jump through", "nothing, directly" if way.jump == "none" else way.jump, via or "nothing",
+                "Go through another host, or straight there if there's one in between now. The jump "
+                "host itself logs in "
+                "with its own settings.")
+        if way.do != "browse":
+            ends = re.fullmatch(r"((?:[\w.*-]+:)?\d+):([\w.-]+:\d+)", way.port)
+            setting("port", "Forward a port", way.port, "none extra", (
+                f"What connects to {ends[1]} on this machine ends up at {ends[2]}, as {ways.alias} sees it." if ends else
+                "Reach a port on the server, or on a machine behind it, from here for as long as you're connected.")
+                + " Forwards in the config open too.")
+        rows.append(("debug", Item(f"{pad('Debugging output', LABEL - 1)} [{'*' if way.debug else ' '}]", here,
+                                   "Debugging output", "ssh tells what it does: the address, the "
+                                                       "keys it tries, what the "
+                                   "server answers. To find out why a login fails.")))
+        return rows
+
+    def way_change(self, name: str, ways: Ways, way: Way) -> Way:
+        """Ask for what a row is about. The same Way if they back out."""
+        if name == "debug":
+            return way._replace(debug=not way.debug)
+        if name == "terminal":
+            return way._replace(terminal=not way.terminal)
+        if name == "user":
+            return self.way_user(ways, way)
+        if name == "key":
+            return self.way_key(way)
+        if name == "jump":
+            return self.way_jump(ways, way)
+        if name == "port":
+            return self.way_port(way)
+        do = name.rpartition(":")[2]
+        if do == "run":
+            said = self.prompt("Command to run on the server", way.command, "Run one command",
+                               "Like uptime or: df -h / | tail -1. The server's shell gets it exactly like that.")
+            return way._replace(do=do, command=said) if said else way
+        if do == "forward" and not way.port and not self.has_forwards(ways):
+            asked = self.way_port(way)
+            return asked._replace(do=do) if asked.port else way
+        return way._replace(do=do) if name != "go" else way
+
+    def way_user(self, ways: Ways, way: Way) -> Way:
+        """Pick a user from the ones in the config, or type one."""
+        now = ways.now.get("user", [""])[0]
+        users = list(dict.fromkeys(filter(None, [now, way.user, *known_users(self.doc, self.sources)])))
+        help = "Only this time. X on the row goes back to what the config says."
+        at = users.index(way.user or now) if way.user or now else None
+        picked = self.choose("User", users + ["Someone else..."], at, "User", help)
+        if picked is None:
+            return way
+        user = users[picked] if picked < len(users) else self.prompt("User", "", "User", help)
+        while user and check_value("user", user):
+            self.message(f"User {check_value('user', user)}")
+            user = self.prompt("User", user, "User", help)
+        if not user:
+            return way
+        return way._replace(user="" if user == now else user)
+
+    def way_key(self, way: Way) -> Way:
+        """Pick one key, from ~/.ssh, the config or by path."""
+        help = "Only this key gets offered, and only this time."
+        keys = {k.path: (k.name, k.info) for k in find_keys(os.path.expanduser("~/.ssh"))}
+        for value in [v for d in [self.doc] + [s.doc for s in self.sources] for b in d.blocks()
+                      for v in get_values(b, "identityfile")] + [way.key]:
+            path = os.path.expanduser(value)
+            if path not in keys and "%" not in value and os.path.isfile(path):
+                keys[path] = value if path != way.key else tilde(path), ""
+        paths = list(keys)
+        path = ""
+        if paths:
+            wide, _ = column_widths(list(keys.values()), self.scr.getmaxyx()[1] - 16)
+            picked = self.choose("Key", [f"{pad(name, wide)}  {info}".rstrip() for name, info in keys.values()]
+                                 + ["Enter a path..."], paths.index(way.key) if way.key in paths else None, "Key", help)
+            if picked is None:
+                return way
+            path = paths[picked] if picked < len(paths) else ""
+        else:
+            self.message("No private keys in ~/.ssh. If yours is somewhere else, enter its path.")
+        text = "~/.ssh/"
+        while not path:
+            said = self.prompt("Path to a private key", text, "Key", help)
+            if not said:
+                return way
+            text = said
+            said = re.sub(r"^~/\.ssh/(?=[~/])", "", said)  # typed after the prefill
+            full = os.path.abspath(os.path.expanduser(said))
+            if "${" in full:
+                self.message("ssh would fill in the ${ in there. Rename the file, or pick another.")
+            elif os.path.isdir(full):
+                self.message("That's a folder, add the key's file name.")
+            elif not os.path.isfile(full):  # ssh would shrug and offer the others
+                self.message(f"There's no file {tilde(full)}.")
+            else:
+                path = full
+        if path.endswith(".pub"):
+            self.message("That's the public half. It only works if your agent has the private one.")
+        return way._replace(key=path)
+
+    def way_jump(self, ways: Ways, way: Way) -> Way:
+        """Pick a host to go through, or none."""
+        used = {h for b in self.doc.blocks() for v in get_values(b, "proxyjump") for h in hops(v)}
+        hosts: dict[str, str] = {}  # address by alias
+        for r in self.rows:
+            if r.alias and r.alias != ways.alias:
+                hosts[r.alias] = hosts.get(r.alias) or r.hostname
+        names = sorted(hosts, key=lambda n: n not in used)  # bastions first
+        wide = min(max(map(cells, names), default=0), 30)
+        now = ways.now.get("proxyjump", [""])[0]
+        options = {"none": "nothing, directly"} if now or way.jump or "proxycommand" in ways.now or ways.why else {}
+        options.update({v: v for v in (now, way.jump) if v})
+        options.update({n: f"{n}{' ' * (wide - cells(n))}  {hosts[n]}".rstrip() for n in names})
+        help = "Only this time. The jump host logs in with its own settings, not the user or key you pick here."
+        values = list(options)
+        at = values.index(way.jump or now) if way.jump or now else None
+        picked = self.choose("Jump through", [*options.values(), "Somewhere else..."], at, "Jump through", help)
+        if picked is None:
+            return way
+        jump = values[picked] if picked < len(values) else ""
+        while not jump:
+            jump = self.prompt("Jump through", "", "Jump through", "An address or user@address:port. "
+                                                                   "Several with commas, "
+                               "the nearest first.") or ""
+            if not jump:
+                return way
+            if jump.startswith("-") or not all(m and m[3] for m in map(_HOP.fullmatch, jump.split(","))) or " " in jump:
+                self.message("That's not a jump host. Type it like ops@bastion.example.com:22.")
+                jump = ""
+        return way._replace(jump="" if jump == now else jump)
+
+    def way_port(self, way: Way) -> Way:
+        """Ask for a port to forward."""
+        text = way.port
+        while True:
+            said = self.prompt("Forward a port", text, "Forward a port",
+                               "5432 makes the server's port 5432 reachable as localhost:5432 here. "
+                               "8080:80 makes its port 80 "
+                               "reachable as 8080. 8080:db1:80 goes on to db1, as the server knows it.")
+            if not said:
+                return way
+            text = said
+            try:
+                port = way_forward(said)
+            except ValueError as e:
+                self.message(str(e))
+                continue
+            return way._replace(port=port, do="connect" if way.do == "browse" else way.do)
+
+    def way_start(self, alias: str, way: Way, plan: Plan, forwards: bool) -> None:
+        """Hand the terminal to the command and come back when it's done. forwards: there's something to open."""
+        if plan.error:
+            self.message(f"ssh won't take this: {plan.error}", bad=True)
+            return
+        if way.key and not os.path.isfile(way.key):
+            self.message(f"{tilde(way.key)} is gone, and without it ssh would offer other keys.")
+            return
+        if way.do == "forward" and not forwards:
+            self.message("There's nothing to open. Pick a port under Forward a port.")
+            return
+        assert self.recent
+        self.recent.used(alias)
+        self.scr.erase()
+        self.scr.refresh()
+        curses.endwin()
+        self.bracketed_paste(False)
+        # see connect()
+        old = signal.signal(signal.SIGINT, lambda *_: None)
+        try:
+            if way.do == "forward":
+                print(f"Forwards for {clean(alias)}. They stay open until you press Ctrl-C.", flush=True)
+            status = subprocess.call(plan.args)
+            stopped = status in (-signal.SIGINT, 128 + signal.SIGINT)
+            # going back wipes what's on the screen, so wait if there's something to read
+            read = way.do in ("run", "forward") or way.debug or way.do == "browse" and status
+            if status == 255 or read and not stopped:
+                ended = f"Ended with status {status}. " if status and way.do == "run" else ""
+                self.any_key(f"\n{ended}Press any key to go back.")
+        except OSError as e:
+            self.message(f"can't run {plan.args[0]}: {e.strerror}")
+        finally:
+            signal.signal(signal.SIGINT, old)
+            self.scr.refresh()
+            self.bracketed_paste(True)
+            curses.flushinp()
+            self.full = True
+
+    def way_copy(self, plan: Plan) -> None:
+        """Offer the command to the terminal's clipboard. Shows it too, there's no telling if that worked."""
+        text = way_text(plan.args)
+        if not text.isprintable():  # what they'd paste isn't what they see
+            self.message("There are characters in it that don't show, so it isn't safe to paste.")
+            return
+        sent = os.environ.get("TERM") not in ("linux", "dumb")  # no clipboard to speak of
+        if sent:
+            os.write(1, osc52(text))
+        if sent and cells(text) <= self.scr.getmaxyx()[1] - 3:
+            self.message("Sent to your terminal's clipboard. Some terminals ignore that and sshcfg "
+                         "can't tell. If pasting "
+                         "gives you something else, select the command above.")
+            return
+        # selecting it in here would give them our line breaks
+        self.scr.erase()
+        self.scr.refresh()
+        curses.endwin()
+        self.bracketed_paste(False)
+        try:
+            print(f"\n{text}\n\n" + ("Sent to your terminal's clipboard. Some terminals\n"
+                                     "ignore that and sshcfg can't tell. If pasting gives you\n"
+                                     "something else, select the command above.\n" if sent else
+                                     "This terminal has no clipboard. Select the command above to copy it.\n"))
+            self.any_key("Press any key to go back.")
+        finally:
+            self.scr.refresh()
+            self.bracketed_paste(True)
+            curses.flushinp()
+            self.full = True
+
+    def way_row(self, row: Row) -> Row:
+        """The same host after an edit, or a save in here."""
+        same = [r for r in self.rows if r.alias == row.alias and r.source == row.source]
+        return next((r for r in same if r.block.header is row.block.header), same[0] if same else row)
+
+    def way_keeps(self, row: Row, way: Way) -> dict[str, list[str]]:
+        """The options that would make way's choices stick, minus what the host has already."""
+        def has(key: str) -> list[str]:
+            return get_values(row.block, key)
+        out: dict[str, list[str]] = {}
+        if way.user:
+            out["user"] = [way.user]
+        if way.key:
+            if [os.path.expanduser(v) for v in has("identityfile")] != [way.key.replace("%", "%%")]:
+                out["identityfile"] = [tilde(way.key).replace("%", "%%")]
+            out["identitiesonly"] = ["yes"]
+        if way.jump:
+            out["proxyjump"] = [way.jump]
+            if has("proxycommand"):
+                out["proxycommand"] = []  # whichever comes first wins
+        if way.port and tidy_forward(way.port) not in has("localforward"):
+            out["localforward"] = [*has("localforward"), tidy_forward(way.port)]
+        return {k: v for k, v in out.items() if v != has(k)}
+
+    def way_keep(self, row: Row, way: Way) -> None:
+        """Put the choices in the config after asking, as one edit. They still have to save it."""
+        options = self.way_keeps(row, way)
+        if not options:
+            self.message("Nothing to put in the config. A user, key, jump host or port you pick here can go there.")
+            return
+        if row.source:
+            self.message(f"{row.alias} is in {tilde(row.source)}, and sshcfg doesn't change included files.")
+            return
+        if not any(r is row for r in self.rows):
+            self.message(f"{row.alias} isn't in the config anymore.")
+            return
+        lines: list[Text] = []
+        for key, values in list(options.items()):
+            label, old = FIELD[key].label, get_values(row.block, key)
+            winner = find_shadow(self.doc, row.block, key, row.alias)
+            if values and winner and not any(winner is l for l in row.block.options):
+                del options[key]
+                lines.append(f"Not {label}: line {self.doc.lineno(winner)} sets it first, and ssh takes the first one.")
+                continue
+            new = [v for v in values if v not in old]
+            gone = [v for v in old if v not in values]
+            instead = f", instead of {', '.join(gone)}" if gone and new else ""
+            lines.append(f"{label}: {', '.join(new) or 'unset'}{instead}")
+        if not options:
+            self.message(" ".join(str(l) for l in lines))
+            return
+        more, where = inherited(self.doc, row.block, "identityfile", row.alias)
+        if "identityfile" in options and more:
+            lines += ["", f"ssh keeps offering the keys from {where} too, those add up."]
+        others = [p for p in row.block.patterns if p != row.alias]
+        if others:
+            lines += ["", f"{few(others)} {'share' if len(others) > 1 else 'shares'} these settings and changes too."]
+        answer = self.confirm(f"Put this in the config for {row.alias}?", lines, {"y": "put it in", "n": "cancel"})
+        if answer == "y" and self.set_all(row.block.index, options, row.alias) and not self.note:
+            self.message("It's in the config now. In the host list, S saves it and U takes it back.", good=True)
 
 
 # --- startup ---
