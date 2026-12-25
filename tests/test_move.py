@@ -278,9 +278,9 @@ class ScreenTests(BulkCase):
         t.send("\t", "> nas")
 
     def test_read_only(self):
-        inc = write(os.path.join(self.ssh_dir, "inc"), "Host far\n")
+        inc = write(os.path.join(self.ssh_dir, "inc"), "Host far\n", 0o400)
         t = self.marked("jm", f"Include {inc}\n\nHost a\n\nHost *\n")
-        t.wait_for("move it there")
+        t.wait_for("read-only here")
 
     def test_without_headings_nothing_shows(self):
         t = self.marked("/")

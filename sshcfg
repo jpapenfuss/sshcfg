@@ -2845,7 +2845,7 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
     def add(alias: str | None, label: str, block: Block, source: str | None, d: Document, note: list[str]) -> None:
         """One row. source is the included file's path, None if the host is in the config itself."""
         found = {k: get_values(block, k) for k in ("hostname", "user", "identityfile")}
-        if alias in sharing and d is doc:
+        if alias in sharing:
             mine = lists | {block.index}
             reach = sorted(named[alias] + [b for b in loose if applies(b, alias)], key=lambda b: b.index)
             found["identityfile"] = [v for b in reach if b.index in mine for v in get_values(b, "identityfile")]
@@ -2857,25 +2857,24 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
         rows.append(Row(alias, label, block, source, host, user, os.path.basename(key), d, note,
                         groups.get(block.index, "") if alias else "", found["identityfile"]))
 
-    # these hosts have a row already, the settings they share get one of their own
-    blocks = doc.blocks()
-    shared = name_lists(blocks, listed_names(sources))
-    lists, sharing = {b.index for b in shared}, {p for b in shared for p in b.patterns}
-    named: dict[str | None, list[Block]] = {}  # the blocks that list a host by name, so not every host tries them all
-    loose = []
-    for b in blocks:
-        if b.kind == "host" and all(map(is_concrete, b.patterns)):
-            for p in set(b.patterns):
-                named.setdefault(p, []).append(b)
-        else:
-            loose.append(b)
-
     # a file that's read twice still has its hosts only once
     once = {id(s.doc): s for s in reversed(sources) if s.listed}
     for path, d in [(None, doc)] + [(s.path, s.doc) for s in sources if once.get(id(s.doc)) is s]:
-        groups = block_groups(d)
-        for block in d.blocks():
-            if d is doc and block.index in lists:
+        # these hosts have a row already, the settings they share get one of their own
+        blocks, groups = d.blocks(), block_groups(d)
+        shared = name_lists(blocks, listed_names(sources, d, doc))
+        lists, sharing = {b.index for b in shared}, {p for b in shared for p in b.patterns}
+        # the blocks that list a host by name, so not every host tries them all
+        named: dict[str | None, list[Block]] = {}
+        loose = []
+        for b in blocks:
+            if b.kind == "host" and all(map(is_concrete, b.patterns)):
+                for p in set(b.patterns):
+                    named.setdefault(p, []).append(b)
+            else:
+                loose.append(b)
+        for block in blocks:
+            if block.index in lists:
                 add(None, " ".join(block.patterns), block, path, d, get_note(d, block))
                 continue
             names, note = [p for p in block.patterns if is_concrete(p)], get_note(d, block)
@@ -6575,13 +6574,16 @@ def moved_lines(old: Document, new: Document) -> list[str]:
     return out
 
 
-def write_into(doc: Document, block: Block, sources: list[Source], names: list[str]) -> Document:
+def write_into(doc: Document, block: Block, sources: list[Source], names: list[str],
+               root: Document | None = None) -> Document:
     """A new document without that block, where each of the names has the settings itself that it got from there.
 
-    Only an attempt. Names that share a block or sit in an included file can come out wrong, so compare after.
+    Only an attempt. Names that share a block or sit in another file can come out wrong, so compare after. root is
+    as for follow_names().
     """
-    ledger, blocks = Ledger(doc, sources), doc.blocks()
-    lists = {b.index for b in name_lists(blocks, listed_names(sources))} | {block.index}
+    root = root or doc
+    ledger, blocks = ledger_of(root, sources, doc), doc.blocks()
+    lists = {b.index for b in name_lists(blocks, listed_names(sources, doc, root))} | {block.index}
     homes: dict[str, Block] = {}
     for b in blocks:
         for p in b.patterns if b.index not in lists else []:
@@ -6642,18 +6644,32 @@ def own_block(doc: Document, name: str, more: Iterable[str] = ()) -> Block:
     return min((b for b in blocks if name in b.patterns), key=lambda b: (b.index in lists, b.index))
 
 
-def listed_names(sources: list[Source]) -> set[str]:
-    """The hosts from included files that show up in the list."""
-    return {p for s in sources if s.listed for ln in s.doc.lines if ln.key == "host" for p in split_args(ln.value)}
+def listed_names(sources: list[Source], doc: Document | None = None, root: Document | None = None) -> set[str]:
+    """The hosts from included files that show up in the list.
+
+    For an edit in one of those, doc is that one and root the config: then it's the hosts from all files but doc.
+    """
+    docs = {id(d): d for d in [s.doc for s in sources if s.listed] + ([root] if root else []) if d is not doc}
+    return {p for d in docs.values() for ln in d.lines if ln.key == "host" for p in split_args(ln.value)}
+
+
+def ledger_of(root: Document, sources: list[Source], doc: Document, new: Document | None = None) -> Ledger:
+    """What everybody gets from the config root, with new in place of doc, which is root or an included file."""
+    if doc is root:
+        return Ledger(new or root, sources)
+    return Ledger(root, [s._replace(doc=new) if new and s.doc is doc else s for s in sources])
 
 
 def follow_names(doc: Document, sources: list[Source], change: Callable[[], object],
-                 new: dict[str, list[str]]) -> None:
+                 new: dict[str, list[str]], root: Document | None = None) -> None:
     """Run an edit that renames, copies or deletes hosts, and do the same to the lines that share settings by name.
 
-    change is the edit. new is what each name becomes: itself and a copy, another one, or nothing.
+    change is the edit. new is what each name becomes: itself and a copy, another one, or nothing. root is the config
+    if doc is an included file.
     """
-    headers = [b.header for b in name_lists(doc.blocks(), listed_names(sources)) if set(new) & set(b.patterns)]
+    root = root or doc
+    headers = [b.header for b in name_lists(doc.blocks(), listed_names(sources, doc, root))
+               if set(new) & set(b.patterns)]
     change()
     alone: list[Line] = []
     for header in headers:
@@ -6668,8 +6684,8 @@ def follow_names(doc: Document, sources: list[Source], change: Callable[[], obje
             delete_block(doc, block)
     for header in alone:  # nobody to share with, and it would look like a second host with that name
         block = next(b for b in doc.blocks() if b.header is header)
-        before, after = Ledger(doc, sources), write_into(doc, block, sources, block.patterns)
-        if not compare_gets(before, Ledger(after, sources), every_name(doc, sources)):
+        before, after = ledger_of(root, sources, doc), write_into(doc, block, sources, block.patterns, root)
+        if not compare_gets(before, ledger_of(root, sources, doc, after), every_name(root, sources)):
             doc.lines[:] = after.lines
 
 
@@ -8671,12 +8687,14 @@ class Step(NamedTuple):
     gone: Row | None  # the row it deleted
     came_from: Row | None  # the one that was selected before
     doc: Document  # the file it was in
+    others: tuple[tuple[Document, list[Line]], ...] = ()  # more files it changed, and what they said before
 
 
 class Undone(NamedTuple):
     """What redo needs to bring an edit back."""
     change: Step  # its entry in App.undos
     after: list[Line]  # the file with the edit in it
+    others: tuple[tuple[Document, list[Line]], ...]  # the same for the other files it changed
     problems: list[Problem]  # App.problems with the edit in it
 
 
@@ -8826,6 +8844,11 @@ class App:
             self.locks[id(doc)] = self.why_locked(doc)
         return self.locks[id(doc)]
 
+    def file_name(self, doc: Document) -> str:
+        """What to call a file on screen."""
+        return tilde(self.config.target if doc is self.main else
+                     next((s.path for s in self.sources if s.doc is doc), ""))
+
     def why_locked(self, doc: Document) -> str:
         """locked(), looked up fresh."""
         path = next((p for p, d in self.files.items() if d is doc), "")
@@ -8849,6 +8872,59 @@ class App:
                         and fnmatch.fnmatchcase(folder, os.path.realpath(where)):
                     return f"ssh would read sshcfg's own files there, through Include {arg}"
         return ""
+
+    def other_names(self) -> set[str]:
+        """The hosts from all files but the one being edited."""
+        return listed_names(self.sources, self.doc, self.main)
+
+    def ledger(self, new: Document | None = None) -> Ledger:
+        """What everybody gets now, or with new in place of the file being edited."""
+        return ledger_of(self.main, self.sources, self.doc, new)
+
+    def follow_names(self, change: Callable[[], object], new: dict[str, list[str]]) -> None:
+        """follow_names() for the file being edited, and then for the lines in others that share settings by name."""
+        follow_names(self.doc, self.sources, change, new, self.main)
+        for d in self.naming(new):
+            if any(o is d for _, o in self.open_files()):
+                follow_names(d, self.sources, lambda: None, new, self.main)
+
+    def naming(self, names: Iterable[str]) -> list[Document]:
+        """Other files with lines that share settings between any of these hosts."""
+        return [d for d in self.other_files() if any(
+            set(names) & set(b.patterns) for b in name_lists(d.blocks(), listed_names(self.sources, d, self.main)))]
+
+    def other_files(self) -> list[Document]:
+        """Every file in the list but the one being edited."""
+        docs = {id(d): d for d in [self.main] + [s.doc for s in self.sources if s.listed]}
+        return [d for d in docs.values() if d is not self.doc]
+
+    def far_jumpers(self, alias: str) -> list[tuple[Document, Block]]:
+        """Blocks in other files that jump through a host of this one. None if another file has a host by that name."""
+        if alias in self.other_names():
+            return []
+        return [(d, b) for d in self.other_files() for b in jumpers(d, alias)]
+
+    def in_file(self, doc: Document, work: Callable[[], object]) -> None:
+        """Do something that edits a file, if it can be edited."""
+        if self.open_file(doc):
+            with self.editing(doc):
+                work()
+            if not self.away:
+                self.close_idle()
+
+    def set_on(self, row: Row, options: dict[str, list[str]]) -> bool:
+        """set_all() for a host in whichever file."""
+        if not self.open_file(row.doc):
+            return False
+        with self.editing(row.doc):
+            return self.set_all(row.block.index, options, row.alias)
+
+    def put_back(self, others: Iterable[tuple[Document, list[Line]]]) -> None:
+        """Give files these lines, in their working copies too."""
+        for doc, lines in others:
+            doc.lines[:] = lines
+            with suppress(OSError):  # only the copy, and save() writes it again
+                next(s for s, d in self.open_files() if d is doc).write(doc)
 
     def open_file(self, doc: Document) -> bool:
         """Get ready to edit a file. False, with the reason on screen, if that can't be."""
@@ -8880,20 +8956,25 @@ class App:
 
     def close_idle(self) -> None:
         """Let go of files without edits, not even undone ones, so they follow the disk again."""
-        used = {id(c.doc) for c in self.undos} | {id(u.change.doc) for u in self.redos}
+        steps = self.undos + [u.change for u in self.redos]
+        used = {id(d) for c in steps for d in [c.doc] + [o for o, _ in c.others]}
         for path, store in list(self.stores.items()):
             if id(self.files[path]) not in used and not store.modified(self.files[path]):
                 store.close()
                 del self.stores[path]
 
     @contextmanager
-    def whole(self, data: bytes | None = None) -> Iterator[tuple[str, Callable[[str], str]]]:
+    def whole(self, data: bytes | None = None, new: Document | None = None) -> Iterator[tuple[str, Callable[[str], str]]]:
         """A config that ssh can check, with the edits in all the files. Gone after this.
 
         Its path, and what puts the real paths back into ssh's messages. data is what to use for the config itself, None
-        for what's in it now. NotChecked if there's no way to make one, OSError if we can't write it.
+        for what's in it now. new is another version of the file being edited. NotChecked if there's no way to make one, OSError if we can't write it.
         """
         edited = {path: self.files[path].to_bytes() for path, s in self.stores.items() if s.modified(self.files[path])}
+        if new and self.doc is self.main:
+            data = new.to_bytes()
+        elif new:
+            edited[next(p for p, d in self.files.items() if d is self.doc)] = new.to_bytes()
         if not edited and data is None:
             yield self.config.copy, lambda text: text
             return
@@ -8903,10 +8984,10 @@ class App:
                 folder = tempfile.mkdtemp(prefix="sshcfg-")
                 doc = self.main if data is None else Document.from_bytes(data)
                 try:
-                    new, stands = stand_in(doc, edited, os.path.join(ssh_home(), ".ssh"), folder)
+                    main, stands = stand_in(doc, edited, os.path.join(ssh_home(), ".ssh"), folder)
                 except _BadInclude as e:
                     raise NotChecked(f"can't follow an Include: {e}") from None
-                path = self.config._temp(new.to_bytes(), folder)
+                path = self.config._temp(main.to_bytes(), folder)
             else:
                 assert data is not None
                 path, stands = self.config._temp(data, os.path.dirname(self.config.copy)), {}
@@ -9693,14 +9774,26 @@ class App:
         """
         # lines are never changed in place, so this shallow copy is a full snapshot
         before, known, came_from = list(self.doc.lines), self.problems, self.focus
+        all_others = [(d, list(d.lines)) for _, d in self.open_files() if d is not self.doc]
+        others: tuple[tuple[Document, list[Line]], ...] = ()
+
+        def touched() -> tuple[tuple[Document, list[Line]], ...]:
+            return tuple((d, was) for d, was in all_others if [ln.raw for ln in d.lines] != [ln.raw for ln in was])
         try:
             change()
+            others = touched()
             self.store.write(self.doc)
+            for store, d in self.open_files():
+                if any(o is d for o, _ in others):
+                    store.write(d)
         except ValueError as e:
+            self.put_back(touched())
             return self.revert(before, str(e))
         except OSError as e:
+            self.put_back(touched())
             return self.revert(before, f"Can't write the working copy, nothing changed: {e.strerror}")
         except Exception as e:  # a bug here shouldn't cost them the session
+            self.put_back(touched())
             return self.revert(before, f"That didn't work, nothing changed: {e!r}")
         problems = []
         try:
@@ -9729,12 +9822,13 @@ class App:
             if self.confirm("ssh doesn't accept this", lines, {"a": "accept anyway", "r": "revert it"}) == "r":
                 # ctrl-c can try a save from here, which looks at the edit we're taking back
                 self.problems, self.focus = known, came_from
+                self.put_back(others)
                 self.revert(before)
                 self.refresh_rows()
                 return False
-        if [ln.raw for ln in self.doc.lines] != [ln.raw for ln in before]:
+        if others or [ln.raw for ln in self.doc.lines] != [ln.raw for ln in before]:
             self.saved = min(self.saved, len(self.undos))
-            self.undos.append(Step(before, known, what, gone, came_from, self.doc))
+            self.undos.append(Step(before, known, what, gone, came_from, self.doc, others))
             self.redos = []
         self.problems = problems
         self.refresh_rows()
@@ -9769,7 +9863,8 @@ class App:
             change = self.undos.pop()
             with self.editing(change.doc):
                 was = list(self.doc.lines)
-                self.redos.append(Undone(change, was, self.problems))
+                self.redos.append(Undone(change, was, tuple((d, list(d.lines)) for d, _ in change.others), self.problems))
+                self.put_back(change.others)
                 self.problems = change.problems
                 self.revert(change.before)
                 if n < steps - 1:
@@ -9793,10 +9888,11 @@ class App:
     def step_forward(self, steps: int = 1) -> None:
         """step_back() the other way."""
         for n in range(steps):
-            change, after, self.problems = self.redos.pop()
+            change, after, others, self.problems = self.redos.pop()
             with self.editing(change.doc):
                 was, gone = list(self.doc.lines), change.gone
                 self.undos.append(change)
+                self.put_back(others)
                 self.revert(after)
                 if n < steps - 1:
                     continue
@@ -9874,21 +9970,26 @@ class App:
         """Every change since the last save, and a way back to before any of them."""
         at = None
         while True:
-            entries = [(u.change, u.after) for u in self.redos]
+            entries = [(u.change, [(u.change.doc, u.change.before, u.after)] + [
+                (d, was, after) for (d, was), (_, after) in zip(u.change.others, u.others)]) for u in self.redos]
             undone = len(entries)
             now: dict[int, list[Line]] = {}  # by file, how it was after the edit we're at
             for change in reversed(self.undos[self.saved:]):
-                entries.append((change, now.get(id(change.doc), change.doc.lines)))
-                now[id(change.doc)] = change.before
+                files = ((change.doc, change.before), *change.others)
+                entries.append((change, [(d, was, now.get(id(d), d.lines)) for d, was in files]))
+                now.update((id(d), was) for d, was in files)
             if not entries:
                 older = " U still undoes older changes." if self.undos else ""
                 self.message(f"Nothing changed since the last save.{older}")
                 return
             items = []
-            for n, (change, after) in enumerate(entries):
-                went, came = line_diff(change.before, after)
-                diff: list[Text] = [[(f"-{ln.raw.rstrip()}", self.bad)] for ln in went]
-                diff += [[(f"+{ln.raw.rstrip()}", self.good)] for ln in came]
+            for n, (change, edits) in enumerate(entries):
+                diff: list[Text] = []
+                for d, was, after in edits[::-1]:  # the one it's about last, that one names it
+                    went, came = line_diff(was, after)
+                    diff = [[(self.file_name(d), curses.A_BOLD)]] * (len(edits) > 1 or d is not self.main) + [
+                        [(f"-{ln.raw.rstrip()}", self.bad)] for ln in went] + [
+                        [(f"+{ln.raw.rstrip()}", self.good)] for ln in came] + diff
                 items.append(Item(in_words(change.what, went, came),
                                   "Undone, Ctrl-R redoes them" if n < undone else "Not saved yet",
                                   "What it changed", diff))
@@ -10420,8 +10521,8 @@ class App:
 
     def open_new(self, name: str) -> None:
         """Select the host that was just added and open its form on the address."""
-        self.focus, self.filter = next(r for r in self.rows if r.alias == name and not r.source), ""
-        self.edit_block(self.doc, own_block(self.doc, name, listed_names(self.sources)).index, name, at=2)
+        self.focus, self.filter = next(r for r in self.rows if r.alias == name and r.doc is self.doc), ""
+        self.edit_block(self.doc, own_block(self.doc, name, self.other_names()).index, name, at=2)
 
     # hosts from ssh commands
 
@@ -10625,8 +10726,8 @@ class App:
 
     def copy(self, row: Row) -> None:
         """Ask for an alias and add a host with the same settings, then open its form."""
-        if row.source or not row.alias:
-            self.message(f"{row.label}: can only copy a host from this file.")
+        if not row.alias:
+            self.message(f"{row.label}: can only copy a single host.")
             return
         index, name = row.block.index, row.alias
         while True:
@@ -10635,7 +10736,7 @@ class App:
             if not name:
                 return
             if not self.included(name) and self.apply(
-                    lambda: follow_names(self.doc, self.sources, lambda: copy_host(
+                    lambda: self.follow_names(lambda: copy_host(
                         self.doc, self.doc.blocks()[index], name), {row.alias or "": [row.alias or "", name]}),
                     name, f"copying {row.alias}"):
                 if row.note and not self.note:
@@ -10646,8 +10747,8 @@ class App:
     def dependents(self, aliases: list[str], block: Block, rest: list[str] = []) -> list[Block]:
         """Blocks that jump through an alias nobody else provides. rest is what block keeps."""
         blocks = self.doc.blocks()
-        lists = {b.index for b in name_lists(blocks, listed_names(self.sources))}  # don't make it a host
-        others = {p for b in blocks if b.index != block.index and b.index not in lists for p in b.patterns}
+        lists = {b.index for b in name_lists(blocks, self.other_names())}  # don't make it a host
+        others = self.other_names() | {p for b in blocks if b.index != block.index and b.index not in lists for p in b.patterns}
         found = {b.index: b for a in aliases if a not in others and not host_matches(rest, a)
                  for b in jumpers(self.doc, a)}
         return [b for b in found.values() if b.index != block.index]
@@ -10655,9 +10756,9 @@ class App:
     def leaving(self, aliases: list[str], doomed: Container[int]) -> dict[str, list[str]]:
         """For follow_names: the aliases that are gone once these blocks don't have them anymore."""
         blocks = self.doc.blocks()
-        lists = {b.index for b in name_lists(blocks, listed_names(self.sources))}
+        lists = {b.index for b in name_lists(blocks, self.other_names())}
         left = {p for b in blocks if b.index not in doomed and b.index not in lists for p in b.patterns}
-        return {a: [] for a in aliases if a not in left}
+        return {a: [] for a in aliases if a not in left | self.other_names()}
 
     def loosely(self, alias: str, block: Block) -> bool:
         """Whether a wildcard in another block covers alias. Might be enough to connect, can't tell."""
@@ -10676,9 +10777,6 @@ class App:
 
     def delete(self, row: Row) -> None:
         """Ask, then delete the host. If its block has other aliases only this name goes."""
-        if row.source:
-            self.message(f"{row.label} is in {tilde(row.source)}, edit it there.")
-            return
         if row.block.kind == "match":
             self.message("Match blocks are read-only.")
             return
@@ -10686,15 +10784,20 @@ class App:
         # other aliases may need the block, then only the name goes
         rest = [n for n in names if n != row.alias]
         behind = self.dependents([row.alias], row.block, rest) if row.alias else []
+        if row.alias and row.alias not in rest:
+            behind += [b for _, b in self.far_jumpers(row.alias)]
         will = "may" if behind and row.alias and self.loosely(row.alias, row.block) else "will"
         warning: list[Text] = [[(f"{self.who_jumps(behind)} it and {will} stop working.", self.warn)],
                                ""] if behind else []
         gone = f"Deleted {row.label}. U brings it back."
         gone_names = self.leaving([row.alias] if row.alias else [], {index})
+        far = self.naming(gone_names)
+        if far and not all(map(self.open_file, far)):
+            return
         if row.alias and any(not n.startswith("!") for n in rest):
             if self.confirm(f"Remove {row.alias}?", warning + [f"Its settings stay for: {' '.join(rest)}"],
                             {"y": "remove", "n": "cancel"}) == "y" and self.apply(
-                    lambda: follow_names(self.doc, self.sources, lambda: set_patterns(
+                    lambda: self.follow_names(lambda: set_patterns(
                         self.doc, self.doc.blocks()[index], rest), gone_names), None, f"removing {row.alias}",
                     row):
                 self.message(gone, good=True)
@@ -10704,7 +10807,7 @@ class App:
             lines = ["This also removes an Include.", ""] + lines
         actions = {"y": "delete", "n": "cancel"}
         if self.confirm(f"Delete {row.label}?", warning + lines, actions) == "y" and self.apply(
-                lambda: follow_names(self.doc, self.sources, lambda: delete_block(
+                lambda: self.follow_names(lambda: delete_block(
                     self.doc, self.doc.blocks()[index]), gone_names), None, f"deleting {row.label}", row):
             self.message(gone, good=True)
 
@@ -10716,7 +10819,7 @@ class App:
         None if there's nothing to go by.
         """
         row = self.focus
-        if not row or row.source or not row.alias or not any(r.group for r in self.rows if not r.source):
+        if not row or row.doc is not self.doc or not row.alias or not any(r.group for r in self.rows if r.doc is self.doc):
             return None
         return next((p.group for p in split_parts(self.doc) if p.block and p.block.header is row.block.header), None)
 
@@ -10739,9 +10842,8 @@ class App:
         Enter keeps the new place, after asking if that changes what ssh does. G and R are for groups.
         """
         for row in rows:
-            if row.source or row.block.kind != "host":
-                self.message(f"{row.label} is in {tilde(row.source)}, move it there." if row.source else
-                             "Match blocks are read-only.")
+            if row.block.kind != "host":
+                self.message("Match blocks are read-only.")
                 return
         if not rows:
             self.message("No host to move.")
@@ -10791,8 +10893,8 @@ class App:
         marked = {r.label for r in self.marked()}
         if self.apply(change, row.alias, f"moving {what}", row, every=True):
             if marked and len(self.marked()) != len(marked):  # a Host line at the end of the file got its line ending
-                self.marks = {self.mark_of(r) for r in self.rows if r.alias in marked and not r.source}
-            self.focus = next((r for r in self.rows if r.label == row.label and not r.source), self.focus)
+                self.marks = {self.mark_of(r) for r in self.rows if r.alias in marked and r.doc is self.doc}
+            self.focus = next((r for r in self.rows if r.label == row.label and r.doc is self.doc), self.focus)
             if not self.note:
                 sorted_by = {"name": "by name", "recent": "by last use"}.get(self.recent.order if self.recent else "")
                 hint = f" The list is sorted {sorted_by}, O shows it as in the file." if sorted_by else ""
@@ -10809,7 +10911,7 @@ class App:
         """
         label: dict[int, tuple[str, ...]] = {}
         for r in self.rows:
-            if not r.source:
+            if r.doc is self.doc:
                 label.setdefault(r.block.index, (block_label(r.block) or r.label, *r.text()[1:]))
         for b in plan.order(at):  # a Host line with nothing but !names has no row
             label.setdefault(b.index, (block_label(b),))
@@ -11141,7 +11243,7 @@ class App:
 
         when is for the title, and hosts in likely come first. False if nothing came back.
         """
-        lost = lost_hosts(old, self.doc, listed_names(self.sources))
+        lost = lost_hosts(old, self.doc, self.other_names())
         # the ones that changed right after it are probably why they picked this backup
         lost.sort(key=lambda h: (not h[2], not set(h[1].split()) & set(likely)))
         if not lost:
@@ -11155,7 +11257,7 @@ class App:
             return False
         index, name, _ = lost[pick]
         new = Document(list(self.doc.lines))
-        put_back(new, old, index, listed_names(self.sources))
+        put_back(new, old, index, self.other_names())
         block = old.blocks()[index]
         alias = next((p for p in block.patterns if is_concrete(p)), None)
         label = alias or ("Defaults (Host *)" if block.patterns == ["*"] else name)
@@ -11224,8 +11326,8 @@ class App:
         return row.block.header, row.label
 
     def is_marked(self, row: Row) -> bool:
-        """Always False for hosts from other files and rows with more than one host."""
-        return bool(row.alias) and not row.source and self.mark_of(row) in self.marks
+        """Always False for hosts we can't edit and rows with more than one."""
+        return bool(row.alias) and self.mark_of(row) in self.marks and not self.locked(row.doc)
 
     def marked(self) -> list[Row]:
         """The marked hosts that are still there, in file order. Hidden by a filter counts too."""
@@ -11234,21 +11336,20 @@ class App:
 
     def follow_marks(self, old: list[Row]) -> None:
         """Keep renamed hosts marked. An alias that's gone keeps its mark in case undo brings it back."""
-        now = {self.mark_of(r) for r in self.rows if r.alias and not r.source}
+        now = {self.mark_of(r) for r in self.rows if r.alias}
         lost = self.marks - now
         if not lost:
             return
 
-        def names(rows: list[Row]) -> dict[int, list[Row]]:
-            """Our own hosts by block, to pair up old and new names."""
-            out: dict[int, list[Row]] = {}
+        def names(rows: list[Row]) -> dict[tuple[str | None, int], list[Row]]:
+            """Hosts by file and block, to pair up old and new names."""
+            out: dict[tuple[str | None, int], list[Row]] = {}
             for r in rows:
-                if r.alias and not r.source:
-                    out.setdefault(r.block.index, []).append(r)
+                if r.alias:
+                    out.setdefault((r.source, r.block.index), []).append(r)
             return out
         before, after = names(old), names(self.rows)
-        moved = len({r.block.index for r in old if not r.source}) != len(
-            {r.block.index for r in self.rows if not r.source})
+        moved = len({(r.source, r.block.index) for r in old}) != len({(r.source, r.block.index) for r in self.rows})
         for index, was in before.items():
             here = after.get(index, [])
             for r in was if not moved else []:
@@ -11263,8 +11364,8 @@ class App:
 
     def toggle_mark(self, row: Row) -> bool:
         """False, with the reason on screen, if this row can't be marked."""
-        if row.source:
-            self.message(f"{row.label} is in {tilde(row.source)}, edit it there.")
+        if self.locked(row.doc):
+            self.message(f"{row.label} is in {self.file_name(row.doc)}, which is read-only here: {self.locked(row.doc)}.")
             return False
         if not row.alias:
             self.message(f"Only single hosts can be marked, not {row.label}.")
@@ -11276,7 +11377,7 @@ class App:
 
     def mark_all(self, rows: list[Row]) -> None:
         """Mark every host in rows we can edit, or unmark them if they all are already."""
-        ours = {self.mark_of(r) for r in rows if r.alias and not r.source}
+        ours = {self.mark_of(r) for r in rows if r.alias and not self.locked(r.doc)}
         if not ours:
             self.message("No hosts here to mark.")
         elif ours <= self.marks:
@@ -11286,9 +11387,9 @@ class App:
             if not self.marked():
                 self.marks.clear()
             self.marks |= ours
-            far = sum(bool(r.source) for r in rows)
+            far = sum(bool(self.locked(r.doc)) for r in rows)
             self.message(f"Marked {count_hosts(len(ours))}." + (
-                f" Not the {far} from other files, those are read-only." if far else ""), good=True)
+                f" Not the {far} from files that are read-only here." if far else ""), good=True)
 
     def unmark(self, rows: list[Row]) -> None:
         """Drop all marks. rows are the ones that had one, only for the message."""
@@ -11579,6 +11680,15 @@ class App:
             self.message(f"Changed {self.undos[done].what} and turned on Only offer these keys. U undoes both.",
                          good=True)
 
+    def with_marked(self, work: Callable[[], object]) -> None:
+        """in_file() for the marked hosts, which have to be in the same one."""
+        docs = list({id(r.doc): r.doc for r in self.marked()}.values())
+        if len(docs) > 1:
+            self.message(f"The marked hosts are in {len(docs)} files, {few([self.file_name(d) for d in docs])}. "
+                         "This only works on hosts from one of them at a time.")
+        else:
+            self.in_file(docs[0], work)
+
     def delete_marked(self, row: Row | None) -> None:
         """Ask, then delete the marked hosts in one undo step. row is the selected one, undo goes back to it."""
         rows, blocks = self.marked(), self.doc.blocks()
@@ -11589,15 +11699,16 @@ class App:
         rest = {i: [p for p in blocks[i].patterns if p not in names] for i, names in doomed.items()}
         keep = {i for i, left in rest.items() if any(not p.startswith("!") for p in left)}
         left = {b.index: rest.get(b.index, b.patterns) for b in blocks if b.index not in doomed or b.index in keep}
-        for b in name_lists(blocks, listed_names(self.sources)):  # these follow, see leaving()
+        for b in name_lists(blocks, self.other_names()):  # these follow, see leaving()
             left[b.index] = [p for p in b.patterns if p not in {r.label for r in rows}]
         exact = {p for patterns in left.values() for p in patterns}
-        gone = {r.label for r in rows if r.label not in exact
+        gone = {r.label for r in rows if r.label not in exact | self.other_names()
                 and not host_matches(left.get(r.block.index, []), r.label)}
         lines: list[Text] = []
         through = {h for b in blocks for v in get_values(b, "proxyjump") for h in hops(v)}
         for alias in [r.label for r in rows if r.label in gone]:
             behind = [b for b in jumpers(self.doc, alias) if b.index in left] if alias in through else []
+            behind += [b for _, b in self.far_jumpers(alias)]
             if behind:
                 will = "may" if any(p != ["*"] and host_matches(p, alias) for p in left.values()) else "will"
                 lines.append([(f"{self.who_jumps(behind)} {alias} and {will} stop working.", self.warn)])
@@ -11621,8 +11732,11 @@ class App:
         was = row if row and self.is_marked(row) else None
         them = count_hosts(len(rows))
         going = self.leaving(names, doomed)
+        far = self.naming(going)
+        if far and not all(map(self.open_file, far)):
+            return
         if self.confirm(f"Delete {them}?", lines, {"y": "delete", "n": "cancel"}) == "y" and self.apply(
-                lambda: follow_names(self.doc, self.sources, change, going), None, f"deleting {them}", was):
+                lambda: self.follow_names(change, going), None, f"deleting {them}", was):
             self.message(f"Deleted {them}: {few(names)}. U brings them back.", good=True)
 
     # settings several hosts share
@@ -11654,10 +11768,10 @@ class App:
         if not found:
             self.message(f"{few(names)} have no setting in common that could be shared.")
             return
-        everyone = every_name(self.doc, self.sources)
-        before = Ledger(self.doc, self.sources)
+        everyone = every_name(self.main, self.sources)
+        before = self.ledger()
         new, _ = self.place_shared(before, [c for c in found if not c.why], names, everyone)
-        after = Ledger(new, self.sources)
+        after = self.ledger(new)
         changed = compare_gets(before, after, everyone)
         for i, c in enumerate(found):
             about_what = share_key(c.lines[0]) if c.lines else c.key
@@ -11722,7 +11836,7 @@ class App:
         last = max((b.index for b in blocks for ln in b.options if id(ln) in gone), default=len(blocks) - 1)
         for place in share_places(blocks, last) if isinstance(to, list) else [None]:
             new = move_shared(self.doc, picks, to, place)
-            changed = compare_gets(before, Ledger(new, self.sources), everyone)
+            changed = compare_gets(before, self.ledger(new), everyone)
             if best is None or len(changed) < len(best[1]):
                 best = new, changed
             if not changed:
@@ -11736,7 +11850,7 @@ class App:
         picks is what to share and names the hosts that have it. everyone is every_name().
         """
         options: list[tuple[str, list[str] | int, Document | None]] = []
-        lists = {b.index for b in name_lists(self.doc.blocks(), listed_names(self.sources))}
+        lists = {b.index for b in name_lists(self.doc.blocks(), self.other_names())}
         gone = {id(ln) for c in picks for ln in c.lines}
         for b in self.doc.blocks():
             wild = any(not is_concrete(p) for p in b.patterns)
@@ -11795,7 +11909,7 @@ class App:
 
         new and changed are from place_shared(), picks and to are what it got.
         """
-        after = Ledger(new, self.sources)
+        after = self.ledger(new)
         if changed:
             name, keys = next(iter(changed.items()))
             more = f" That's one of {len(changed)} hosts it would change." if len(changed) > 1 else ""
@@ -11852,11 +11966,6 @@ class App:
         if not names:
             raise NotChecked("there's no single host to ask about")
         more = tuple(a for v in CANONICAL.values() for a in ("-o", v))  # or it asks DNS
-        try:
-            path = self.store._temp(new.to_bytes(), os.path.dirname(self.store.copy))
-        except OSError as e:
-            raise NotChecked(f"can't write a working copy: {e.strerror}") from None
-
         def ask(job: tuple[str, str]) -> list[str]:
             """All that ssh prints for one host with one of the two configs."""
             out: list[str] = []
@@ -11865,20 +11974,20 @@ class App:
                 raise NotChecked(f"it rejects the config for {job[1]}")
             return out
         try:
-            for p in (self.store.copy, path):  # these look for commands first
-                if validate(p, names[0], self.agreed, None, more):
-                    raise NotChecked(f"it rejects the config for {names[0]}")
-            from concurrent.futures import ThreadPoolExecutor  # slow to import, like in check_config
-            with ThreadPoolExecutor(1 if self.agreed else AT_ONCE) as pool:
-                was, now = (list(pool.map(ask, [(p, n) for n in names])) for p in (self.store.copy, path))
-        finally:
-            with suppress(OSError):
-                os.unlink(path)
+            with self.whole() as (old, _), self.whole(new=new) as (path, _):
+                for p in (old, path):  # these look for commands first
+                    if validate(p, names[0], self.agreed, None, more):
+                        raise NotChecked(f"it rejects the config for {names[0]}")
+                from concurrent.futures import ThreadPoolExecutor  # slow to import, like in check_config
+                with ThreadPoolExecutor(1 if self.agreed else AT_ONCE) as pool:
+                    was, now = (list(pool.map(ask, [(p, n) for n in names])) for p in (old, path))
+        except OSError as e:
+            raise NotChecked(f"can't write a working copy: {e.strerror}") from None
         return [n for n, a, b in zip(names, was, now) if a != b], len(names)
 
     def share_row(self, row: Row | None) -> None:
         """What R does without marks. On shared settings it's about those, anywhere else it starts new ones."""
-        if not row or row.alias or row.source or row.block.kind != "host":
+        if not row or row.alias or row.block.kind != "host":
             self.new_shared()
             return
         name = _spot(row.block)
@@ -11893,7 +12002,7 @@ class App:
     def unshare(self, row: Row) -> None:
         """Show who uses a shared block, and offer to write it into those hosts instead. One undo step."""
         block, spot = row.block, _spot(row.block)
-        before, everyone = Ledger(self.doc, self.sources), every_name(self.doc, self.sources)
+        before, everyone = self.ledger(), every_name(self.main, self.sources)
         lines = {n: used for n in everyone for used in [uses_from(before, block, n)]
                  if used or host_matches(block.patterns, n)}
         users = [n for n, used in lines.items() if used]
@@ -11932,12 +12041,12 @@ class App:
                 if lost:
                     self.message(f"Can't do that: {where[lost]}")
                     continue
-                new = write_into(self.doc, block, self.sources, users)
-                changed = compare_gets(before, Ledger(new, self.sources), everyone)
+                new = write_into(self.doc, block, self.sources, users, self.main)
+                changed = compare_gets(before, self.ledger(new), everyone)
                 if changed:
                     name, keys = next(iter(changed.items()))
                     self.message(f"Can't do that without changing a host: "
-                                 f"{why_changed(before, Ledger(new, self.sources), name, keys[0])}")
+                                 f"{why_changed(before, self.ledger(new), name, keys[0])}")
                     continue
                 also = "Names that aren't in your list won't get them anymore." if wild else ""
                 title = f"Write {spot} into {count_hosts(len(users))}?"
@@ -11953,9 +12062,9 @@ class App:
         """Why a host can't take over settings itself. Empty if it can, it needs an entry in this file."""
         if any(name in b.patterns for b in self.doc.blocks() if b.index != shared.index):
             return ""
-        row = next((r for r in self.rows if r.source and r.alias == name), None)
-        if row and row.source:
-            return f"{name} is in {tilde(row.source)}, which is read-only here."
+        row = next((r for r in self.rows if r.doc is not self.doc and r.alias == name), None)
+        if row:
+            return f"{name} is in {self.file_name(row.doc)}, and settings can't be moved to another file."
         return f"{name} has no entry of its own. Add it first, with A in the list."
 
     def new_shared(self) -> None:
@@ -11967,12 +12076,12 @@ class App:
             if said is None:
                 return
             text = " ".join(map(quote_arg, said))
-            there = next((r for r in self.rows if not r.source and not r.alias and r.block.patterns == said), None)
+            there = next((r for r in self.rows if r.doc is self.doc and not r.alias and r.block.patterns == said), None)
             if there:
                 self.message(f"{there.label} is there already, these are its settings.")
             elif not self.apply(lambda: self.add_shared(said), None, f"adding shared settings for {text}"):
                 continue
-            row = there or next(r for r in self.rows if not r.source and not r.alias and r.block.patterns == said)
+            row = there or next(r for r in self.rows if r.doc is self.doc and not r.alias and r.block.patterns == said)
             self.focus, self.filter = row, ""
             self.edit_block(self.doc, row.block.index, None, at=3)  # not on the address
             return
@@ -12537,6 +12646,7 @@ class App:
             old = [n for n in block.patterns if is_concrete(n) and n not in names]
             new = [n for n in names if is_concrete(n) and n not in block.patterns]
             behind = self.dependents(old, block)
+            far = self.far_jumpers(old[0]) if len(old) == len(new) == 1 else []
             # a block's first name stands for the ones that are new to it
             moves = dict(self.leaving(old, {index}))
             stays = next((n for n in block.patterns if is_concrete(n) and n in names), None)
@@ -12546,37 +12656,44 @@ class App:
             wide = [b for b in self.doc.blocks() if b.options and b.patterns not in (["*"], block.patterns)
                     and len(old) == len(new) == 1 and not all(map(is_concrete, b.patterns))
                     and host_matches(b.patterns, old[0]) and not host_matches(b.patterns, new[0])]
-            stuck = [b for b in behind if b.kind == "match"]
+            stuck = [b for b in behind if b.kind == "match"] + [b for d, b in far if b.kind == "match" or self.locked(d)]
+            far = [(d, b) for d, b in far if b not in stuck]
             behind = [b for b in behind if b.kind != "match"]
             follow = False
-            if len(old) == len(new) == 1 and behind:
-                them = "it" if len(behind) == 1 else "them"
-                lines: list[Text] = [f"{self.who_jumps(behind)} {old[0]}. Point {them} to {new[0]} too?"]
+            fixed = "Match blocks are read-only" if all(b.kind == "match" for b in stuck) else "those are read-only here"
+            every = behind + [b for _, b in far]
+            if len(old) == len(new) == 1 and every:
+                them = "it" if len(every) == 1 else "them"
+                lines: list[Text] = [f"{self.who_jumps(every)} {old[0]}. Point {them} to {new[0]} too?"]
                 if stuck:
-                    lines.append(f"{self.block_names(stuck)} won't be updated, Match blocks are read-only.")
+                    lines.append(f"{self.block_names(stuck)} won't be updated, {fixed}.")
                 answer = self.confirm(f"Rename {old[0]}?", lines, {"y": "update", "n": "leave as is", "c": "cancel"})
                 if answer == "c":
                     continue
                 follow = answer == "y"
+            also = {id(d): d for d in self.naming(moves) + [d for d, _ in far if follow]}
+            if also and not all(map(self.open_file, also.values())):
+                return
 
             def change() -> None:
                 """Rename the host, and in the Jump through of the ones behind it if they said so."""
-                follow_names(self.doc, self.sources, lambda: set_patterns(
+                self.follow_names(lambda: set_patterns(
                     self.doc, self.doc.blocks()[index], names), moves)
                 blocks = self.doc.blocks()  # each one only changes its own line, so these stay good
-                for b in behind if follow else []:
-                    b = blocks[b.index]
-                    replace_value(self.doc, b, "proxyjump", 0,
+                for d, b in [(self.doc, blocks[b.index]) for b in behind] + [
+                        (d, d.blocks()[b.index]) for d, b in far] if follow else []:
+                    replace_value(d, b, "proxyjump", 0,
                                   replace_hop(get_values(b, "proxyjump")[0], old[0], new[0]))
             if self.apply(change, alias, f"renaming {' '.join(block.patterns)}"):
                 notes = []
                 if follow:
-                    hosts = sum(b.kind == "host" for b in behind)
-                    what = ["the top of the file"] * (hosts < len(behind)) + \
+                    hosts = sum(b.kind == "host" for b in every)
+                    what = ["the top of the file"] * (hosts < len(every)) + \
                         [f"{hosts} host{'s' * (hosts > 1)}"] * bool(hosts)
                     notes.append(f"Renamed {old[0]} to {new[0]} and updated {' and '.join(what)}. U undoes it.")
                 for name in old:
-                    left = self.dependents([name], block, names)
+                    left = self.dependents([name], block, names) + ([] if follow or name in names else [
+                        b for _, b in self.far_jumpers(name)])
                     if left:
                         why = "only wildcards match" if self.loosely(name, block) else "is gone"
                         notes.append(f"{self.who_jumps(left)} {name}, which {why} now.")
@@ -12585,7 +12702,7 @@ class App:
                                  "its new name doesn't match.")
                 if stuck and notes:
                     were = "wasn't" if len(stuck) == 1 else "weren't"
-                    notes.append(f"{self.block_names(stuck)} {were} updated, Match blocks are read-only.")
+                    notes.append(f"{self.block_names(stuck)} {were} updated, {fixed}.")
                 if notes:
                     self.message(" ".join(notes), good=follow and not stuck and not wide)
                 return
@@ -14575,9 +14692,9 @@ class App:
             if more:
                 lines.append(f"{count_hosts(more)} already use{'s' * (more == 1)} it.")
         else:
-            ours = [r for r in self.rows if r.alias and not r.source]
+            ours = [r for r in self.rows if r.alias and not self.locked(r.doc)]
             if not ours:
-                self.message("No hosts in this file yet. Go back and press A to add one.")
+                self.message("No hosts yet. Go back and press A to add one.")
                 return
             wide = min(30, max(cells(clean(r.label)) for r in ours))
             picked = self.choose(f"Use {key.name} for", [
@@ -14589,6 +14706,13 @@ class App:
                 via = next(u.via for u in key.uses.values() if u.row and u.name == todo[0].label)
                 self.message(f"{todo[0].label} already uses {key.name}{f', through {via}' if via else ''}.")
                 return
+        if len({id(r.doc) for r in todo}) > 1:
+            self.message("These hosts are in different files. This only works on hosts from one of them at a time.")
+            return
+        self.in_file(todo[0].doc, lambda: self.give_key(key, todo, lines))
+
+    def give_key(self, key: KeyFile, todo: list[Row], lines: list[Text]) -> None:
+        """use_key() once it's clear who gets it. lines is what to say before asking."""
         targets = tuple((r.block.index, r.label) for r in todo)
         extra = [p for p, _ in self.sharers(targets, self.doc.blocks())]
         if extra:
@@ -14977,14 +15101,14 @@ class App:
             self.confirm(t.label, [t.help], {"c": "close"})
         elif not row:
             self.message(f"{f.host} isn't in your list, so there's no setting to go to. Add it with A in the list.")
-        elif t.add and not row.source:
+        elif t.add and not self.locked(row.doc):
             name = FIELD[t.key].name if t.key in FIELD else f.option
             value = allow_too(self.setting_of(row, t.key), t.add)
             if not value:  # a list that takes away or reorders
                 self.open_setting(row, t.key)
             elif self.confirm(f"Allow {t.add} for {f.host}?", [f"{name} {value}", "", t.help],
                               {"y": "add it", "c": "cancel"}) == "y" and \
-                    self.set(row.block.index, name, [value], row.alias) and not self.note:
+                    self.set_on(row, {name: [value]}) and not self.note:
                 self.message(f"Added to {f.host}. S saves it, then connect again.", good=True)
         else:
             self.open_setting(row, t.key)
@@ -15142,8 +15266,11 @@ class App:
             self.message(done, good=True)
 
     def section(self, row: Row) -> str:
-        """The title a row goes under when nothing is ranked. Empty for our own hosts."""
-        return f"From {tilde(row.source)}, read-only" if row.source else row.group if row.alias else SHARED
+        """The title a row goes under when nothing is ranked. Empty for the config's own hosts."""
+        if not row.source:
+            return row.group if row.alias else SHARED
+        return (f"From {tilde(row.source)}" if row.alias else f"{SHARED} in {tilde(row.source)}") + \
+            ", read-only" * bool(self.locked(row.doc))
 
     def preview(self, row: Row) -> list[Text]:
         """The bottom of the host list: note, settings, a jump host from elsewhere. At most PREVIEW lines."""
@@ -15199,8 +15326,8 @@ class App:
             docs = [self.main] + [s.doc for s in self.sources]
             linenos = {id(ln): n for d in docs for n, ln in enumerate(d.lines, 1)}
             captions = [f"{r.label}, line {linenos[id(r.block.header)]}" +
-                        (f" of {tilde(r.source)}, read-only" if r.source and head != self.section(r) else "") +
-                        (". R shows who uses it" if not r.alias and not r.source and r.block.kind == "host" else "")
+                        (f" of {tilde(r.source)}" + ", read-only" * bool(self.locked(r.doc)) if r.source and head != self.section(r) else "") +
+                        (". R shows who uses it" if not r.alias and r.block.kind == "host" else "")
                         for r, head in zip(rows, heads)]
             # underlined, bold alone hardly shows on some terminals
             mark = self.accent | curses.A_UNDERLINE
@@ -15297,7 +15424,7 @@ class App:
         elif key == "h":
             self.show_changes()
         elif key == "c" and row:
-            self.copy(row)
+            self.in_file(row.doc, partial(self.copy, row))
         elif key == "a":
             self.add()
         elif key == "v":
@@ -15309,22 +15436,25 @@ class App:
         elif key == "g":
             self.edit_block(self.doc, None, None)
         elif key in ("d", "e") and len(self.marked()) > 1:
-            self.edit_marked() if key == "e" else self.delete_marked(row)
+            self.with_marked(self.edit_marked if key == "e" else lambda: self.delete_marked(row))
+        elif key == "m" and self.marked():
+            self.with_marked(lambda: self.move_hosts(self.marked()))
         elif key == "m":
-            self.move_hosts(self.marked() or ([row] if row else []))
+            self.in_file(row.doc if row else self.doc, lambda: self.move_hosts([row] if row else []))
         elif key == "p":
             self.show_problems()
         elif key == "e" and row:
             self.focus = row = next(iter(self.marked()), row)
             self.open_row(row)
         elif key == "d" and row:
-            self.delete(next(iter(self.marked()), row))
+            row = next(iter(self.marked()), row)
+            self.in_file(row.doc, partial(self.delete, row))
         elif key == "o":
             self.pick_order()
         elif key == "r" and self.marked():
-            self.share_marked()
+            self.with_marked(self.share_marked)
         elif key == "r":
-            self.share_row(row)
+            self.in_file(row.doc if row and not row.alias else self.doc, lambda: self.share_row(row))
         elif key == "b":
             self.show_backups()
         elif key == "t":
@@ -15714,9 +15844,9 @@ class App:
         if used or not good:
             self.message(said, good=good)
             return
-        if row.source:
+        if self.locked(row.doc):
             self.message(f"{said} ssh doesn't know to use it for {row.alias} yet. Add IdentityFile {path} to it "
-                         f"in {tilde(row.source)}, sshcfg doesn't edit that one.")
+                         f"in {self.file_name(row.doc)}, that one is read-only here.")
             return
         lines: list[Text] = [said, "", f"{row.alias} isn't set to use this key yet, so ssh may never try it."]
         names = [p for p in row.block.patterns if p != row.alias]
@@ -15725,8 +15855,8 @@ class App:
         if self.confirm(f"Use {pick.name} for {row.alias}?", lines, {"y": "use it", "n": "leave it"}) == "n":
             self.message(said, good=True)
             return
-        old = get_values(self.block(self.doc, row.block.index), "identityfile")
-        if self.set(row.block.index, "identityfile", old + [path], row.alias) and not self.note:
+        old = get_values(self.block(row.doc, row.block.index), "identityfile")
+        if self.set_on(row, {"identityfile": old + [path]}) and not self.note:
             self.message(f"{said} {row.alias} uses it now. S saves that, U undoes it.", good=True)
 
     # testing hosts
@@ -16275,9 +16405,6 @@ class App:
         if not options:
             self.message("Nothing to put in the config. A user, key, jump host or port you pick here can go there.")
             return
-        if row.source:
-            self.message(f"{row.alias} is in {tilde(row.source)}, and sshcfg doesn't change included files.")
-            return
         if not any(r is row for r in self.rows):
             self.message(f"{row.alias} isn't in the config anymore.")
             return
@@ -16303,7 +16430,7 @@ class App:
         if others:
             lines += ["", f"{few(others)} {'share' if len(others) > 1 else 'shares'} these settings and changes too."]
         answer = self.confirm(f"Put this in the config for {row.alias}?", lines, {"y": "put it in", "n": "cancel"})
-        if answer == "y" and self.set_all(row.block.index, options, row.alias) and not self.note:
+        if answer == "y" and self.set_on(row, options) and not self.note:
             self.message("It's in the config now. In the host list, S saves it and U takes it back.", good=True)
 
 

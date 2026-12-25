@@ -89,13 +89,13 @@ class MarkTests(BulkCase):
         t.send("\x1b")
         t.until(lambda: "Filter:" not in t.screen(), "still filtered")
 
-    def test_only_our_own_hosts(self):
-        inc = write(os.path.join(self.home, "work"), "Host far\n  User x\n")
+    def test_only_hosts_we_can_edit(self):
+        inc = write(os.path.join(self.home, "work"), "Host far\n  User x\n", 0o400)
         t = self.marked("*", f"Include {inc}\n\n" + HOSTS)
         t.wait_for("5 marked")
-        self.assertIn("1 from other files", t.screen())
+        self.assertIn("1 from files that are read-only", t.screen())
         self.pick(t, "far", " ")
-        t.wait_for("edit it there")
+        t.wait_for("read-only here")
         self.pick(t, "*.lab", " ")
         t.wait_for("Only single hosts")
         self.assertIn("5 marked", t.redraw())

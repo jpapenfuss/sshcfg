@@ -388,7 +388,7 @@ class UnshareTests(SharedCase):
         t = self.marked("", f"Include {inc}\n\n" + self.SHARED)
         self.pick(t, "web-*", "r")
         t.send("\r", "3 hosts use it")
-        t.send("\r", "web-far is in ~/work, which is read-only here")
+        t.send("\r", "web-far is in ~/work, and settings can't be moved")
 
     def test_two_names_in_one_block(self):
         t = self.marked("", "Host web-1 old\n  Port 1\n\nHost web-*\n  User x\n\nHost *\n  Compression yes\n")

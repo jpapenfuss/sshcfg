@@ -89,7 +89,7 @@ class ListTests(UiCase):
         t.wait_for("14 more")
 
     def test_groups(self):
-        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
+        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n", 0o400)
         screen = self.start(f"Include {inc}\nHost *.x\nHost a\n").redraw()
         spots = [screen.index(x) for x in ("> a ", "From ~/work, read-only", "db1", "Shared settings", "*.x")]
         self.assertEqual(spots, sorted(spots))
@@ -141,7 +141,7 @@ class ListTests(UiCase):
         inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
         t = self.start(f"Include {inc}\nHost a\n")
         t.wait_for("db1")
-        t.wait_for("From ~/work, read-only")
+        t.wait_for("From ~/work")
         t.send("j\r")
         t.until(lambda: t.connects() == [f"-F {self.config} -- db1"], "no connect")
 

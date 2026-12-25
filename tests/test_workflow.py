@@ -196,12 +196,13 @@ class EditingTests(EditCase):
         self.assertEqual(self.text(), block + block.replace("web1", "web2") + CONFIG[len(block):])
 
     def test_copy_refuses_what_it_cannot_copy(self):
-        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
+        inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n", 0o400)
         text = f"Include {inc}\nHost a\n\nHost *.x\n"
         t = self.start(text)
-        for row in ("db1", "*.x"):
-            self.pick(t, row, "c")
-            t.wait_for(f"{row}: can only copy a host from this file.")
+        self.pick(t, "db1", "c")
+        t.wait_for("~/work is read-only here: you can't write there.")
+        self.pick(t, "*.x", "c")
+        t.wait_for("*.x: can only copy a single host.")
         self.pick(t, "a", "c")
         t.wait_for("Copy a")
         self.type(t, "db1")

@@ -312,7 +312,7 @@ class FilterTests(ListCase):
     def test_included_exact_match_wins(self):
         inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n")
         t = self.start(f"Include {inc}\n\nHost old-db1\n\nHost *.db1\n  Port 1\n")
-        t.send("/db1", "db1, line 1 of ~/work, read-only")
+        t.send("/db1", "db1, line 1 of ~/work")
         self.assertEqual(self.names(t), ["db1", "old-db1", "Shared", "*.db1"])
         self.connect(t, "db1")
 
@@ -355,7 +355,7 @@ class OrderTests(ListCase):
         self.pick(t, "w2", "")
         self.connect(t, "w2")
         self.assertIn("> w2", t.redraw())
-        self.assertIn("w2, line 3 of ~/work, read-only, used just now", t.screen())
+        self.assertIn("w2, line 3 of ~/work, used just now", t.screen())
         self.pick(t, "a", "")
         self.connect(t, "a")
         self.assertEqual(self.names(t), ["Recently", "a", "a", "w2", "Other", "b", "From", "w1"])

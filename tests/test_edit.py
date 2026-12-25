@@ -426,7 +426,7 @@ class BlockTests(EditCase):
         inc = write(os.path.join(self.home, "work"), "Host db1\n  User admin\n", 0o400)
         t = self.start(f"Include {inc}\nHost a\n")
         self.pick(t, "db1", "d")
-        t.wait_for("db1 is in ~/work")
+        t.wait_for("~/work is read-only here")
         t.send("e", "Esc back")
         self.pick(t, "User", "x")
         t.wait_for("This one is read-only")

@@ -346,11 +346,14 @@ class ScreenTests(EditCase):
         t.send("p", "line 1 sets it first")
         self.assertNotIn("unsaved changes", t.redraw())
 
-    def test_included_hosts_can_connect_but_not_change(self):
+    def test_keep_it_in_an_included_file(self):
         inc = write(os.path.join(self.ssh_dir, "inc"), "Host far\n  User u\n")
         t = self.open(f"Include {inc}\n" + CONFIG, "far")
         self.choose(t, "User", "( ) ops")
-        t.send("p", "doesn't change included files")
+        t.send("p", "Put this in the config for far?")
+        t.send("y", "It's in the config now.")
+        self.assertEqual(self.text(), f"Include {inc}\n" + CONFIG)
+        t.send(ESC, "unsaved changes")
 
     def test_run_a_command(self):
         t = self.open(FAKE_DO="echo it says hello", FAKE_RC="3")

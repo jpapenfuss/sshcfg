@@ -135,6 +135,120 @@ class SaveTests(IncludedCase):
         self.assertIn("Compression no", read(self.work))
 
 
+class CommandTests(IncludedCase):
+    def saved(self, t: Tui, files: int = 1) -> str:
+        """Save, and give back what's in the included file."""
+        t.send("s", "Save these changes?" if files == 1 else f"Save these changes to {files} files?")
+        t.send("y", "Saved")
+        return read(self.work)
+
+    def test_delete_and_undo(self):
+        t = self.both()
+        self.pick(t, "db1", "d")
+        t.wait_for("Delete db1?")
+        t.send("y", "Deleted db1. U brings it back.")
+        self.assertNotIn("admin", t.redraw())
+        t.send("u", "> db1")
+        t.send("\x12", "Redid: deleting db1")
+        self.assertEqual(self.saved(t), "Host db2\n  Port 1\n")
+        self.assertEqual(self.text(), self.full)
+
+    def test_copy_stays_in_the_file(self):
+        t = self.both()
+        self.pick(t, "db2", "c")
+        t.wait_for("Copy db2: new alias")
+        self.type(t, "db3")
+        t.wait_for("~/work > db3")
+        t.send(ESC, "> db3")
+        self.assertEqual(self.saved(t), WORK + "\nHost db3\n  Port 1\n")
+
+    def test_marks(self):
+        t = self.both()
+        self.pick(t, "db1", " ")
+        t.send(" ", "2 marked")
+        t.send("e", "~/work > 2 marked hosts")
+        self.pick(t, "Compress traffic", " ")
+        t.wait_for("[*] yes")
+        t.send(ESC, "Enter connect")
+        t.send("d", "Delete 2 hosts?")
+        t.send("n", "2 marked")
+        self.assertEqual(self.saved(t).count("Compression yes"), 2)
+
+    def test_marks_in_two_files(self):
+        t = self.both()
+        t.send("*", "Marked 3 hosts")
+        for key in "edrm":
+            t.send(key, "The marked hosts are in 2 files, ~/.ssh/config, ~/work.")
+            t.redraw()
+
+    def test_share_in_the_file(self):
+        t = self.both("Host db1\n  User admin\n\nHost db2\n  User admin\n", "Host *\n  Port 5\n")
+        self.pick(t, "db1", " ")
+        t.send(" ", "2 marked")
+        t.send("r", "The same on all of them")
+        t.send("\r", "Share with")
+        self.pick(t, "Only db1, db2")
+        t.wait_for("Share User?")
+        t.wait_for("ssh agrees")
+        t.send("y", "Shared User.")
+        t.wait_for("Shared settings in ~/work")
+        text = self.saved(t)
+        self.assertEqual(text.count("User admin"), 1)
+        self.assertIn("Host db1 db2\n  User admin\n", text)
+        self.pick(t, "db1 db2", "r")
+        t.send("\r", "2 hosts use it")
+        t.send("\r", "ssh agrees")
+        t.send("y", "U brings it back")
+        self.assertEqual(self.saved(t).count("User admin"), 2)
+
+    def test_rename_follows_jumps_in_the_other_file(self):
+        t = self.both(rest="Host a\n  ProxyJump db1\n")
+        self.pick(t, "db1", "e")
+        self.pick(t, "Alias", "\r")
+        t.wait_for("Enter accept")
+        self.type(t, "hop")
+        t.wait_for("a jumps through db1. Point it to hop too?")
+        t.send("y", "Renamed db1 to hop and updated 1 host.")
+        t.send(ESC, "Enter connect")
+        t.send("h", "~/.ssh/config")  # both files in one step
+        t.wait_for("+ ProxyJump hop")
+        t.send(ESC, "Enter connect")
+        self.assertEqual(self.saved(t, 2), WORK.replace("db1", "hop"))
+        self.assertEqual(self.text(), self.full.replace("db1", "hop"))
+        t.send("u", "Undid: renaming db1")
+        self.assertEqual(self.saved(t, 2), WORK)
+        self.assertEqual(self.text(), self.full)
+        t.send("\x12", "Redid: renaming db1")
+        self.saved(t, 2)
+        self.assertEqual(self.text(), self.full.replace("db1", "hop"))
+
+    def test_rename_in_the_config_follows_into_the_file(self):
+        t = self.both(WORK + "  ProxyJump a\n")
+        self.pick(t, "a", "e")
+        self.pick(t, "Alias", "\r")
+        t.wait_for("Enter accept")
+        self.type(t, "b")
+        t.wait_for("db2 jumps through a. Point it to b too?")
+        t.send("y", "Renamed a to b and updated 1 host.")
+        t.send(ESC, "Enter connect")
+        self.assertEqual(self.saved(t, 2), WORK + "  ProxyJump b\n")
+
+    def test_delete_warns_about_jumps_from_the_other_file(self):
+        t = self.both(rest="Host a\n  ProxyJump db1\n")
+        self.pick(t, "db1", "d")
+        t.wait_for("a jumps through it and will stop working.")
+        t.send("n", "Enter connect")
+        t.send(" j ", "2 marked")
+        t.send("d", "a jumps through db1 and will stop working.")
+
+    def test_move_within_the_file(self):
+        t = self.both()
+        self.pick(t, "db2", "m")
+        t.wait_for("~/work > Move db2")
+        t.send("k\r", "Moved db2.")
+        self.assertLess(self.saved(t).index("Host db2"), read(self.work).index("Host db1"))
+
+
 class GuardTests(IncludedCase):
     @no_root
     def test_unwritable(self):
