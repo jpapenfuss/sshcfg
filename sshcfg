@@ -170,6 +170,12 @@ class Block:
         return split_args(self.header.value) if self.header and self.kind == "host" else []
 
 
+@dataclass(eq=False)
+class FarBlock(Block):
+    """One from another file than the block somebody asked about. Only for reading, its index means nothing there."""
+    file: str  # which one, for the user
+
+
 class Document:
     """A config as a list of lines. Edits change that list in place, and to_bytes() gives back the rest untouched."""
     def __init__(self, lines: list[Line]) -> None:
@@ -1205,11 +1211,15 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None,
     key = key.lower()
     if adds_up(key):
         return None
-    for other in doc.blocks() if blocks is None else blocks:
+    blocks = doc.blocks() if blocks is None else blocks
+    last = max((n for n, b in enumerate(blocks) if b.index == block.index), default=-1)
+    for n, other in enumerate(blocks):
         if other.index == block.index:
             # only a rival above our own line can beat it here
             line = next((ln for ln in other.options if ln.key in (key, RIVAL.get(key))), None)
-            return line if line and line.key != key else None
+            if line or n == last:  # an Include cuts it in pieces, see Order
+                return line if line and line.key != key else None
+            continue
         if applies(other, alias):
             for line in other.options:
                 if line.key in (key, RIVAL.get(key)):
@@ -1220,6 +1230,15 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None,
 def relevant(blocks: list[Block], block: Block, alias: str | None) -> list[Block]:
     """The ones find_shadow and inherited care about, to look up many options without going over the whole file."""
     return [b for b in blocks if b.index == block.index or applies(b, alias)]
+
+
+def _whence(block: Block) -> str:
+    """Where a value comes from, for the form. With the file if that's another one."""
+    where = "top of file" if block.kind == "preamble" else "Host " + " ".join(block.patterns)
+    where = "Defaults" if where == "Host *" else where
+    if isinstance(block, FarBlock):
+        return f"the top of {block.file}" if block.kind == "preamble" else f"{where} in {block.file}"
+    return where
 
 
 def inherited(doc: Document, block: Block, key: str, alias: str | None,
@@ -1236,8 +1255,7 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None,
         values = get_values(other, key) if other.index != block.index and applies(other, alias) else []
         if values:
             found += values
-            where = "top of file" if other.kind == "preamble" else "Host " + " ".join(other.patterns)
-            places.append("Defaults" if where == "Host *" else where)
+            places.append(_whence(other))
             if not adds_up(key):
                 break
     return found, " and ".join(dict.fromkeys(places))
@@ -2654,6 +2672,70 @@ def load_includes(doc: Document, ssh_dir: str,
     except _BadInclude as e:
         errors.append(str(e))
     return sources, errors, notes
+
+
+class Order:
+    """relevant() across files: the blocks that reach a host, where ssh reads them. Good until the next edit."""
+
+    def __init__(self, doc: Document, path: str, sources: list[Source]) -> None:
+        """doc is the config itself, and path what to call it. sources are load_includes()'s."""
+        self.doc, self.pulled = doc, pulled_in(sources)
+        self.names = {id(s.doc): s.path for s in reversed(sources)}
+        self.names[id(doc)] = path
+        self.known: dict[int, tuple[list[Block], Reach]] = {}  # by document
+
+    def reach(self, doc: Document, alias: str | None) -> list[Block]:
+        """The blocks in one file that apply to alias, without trying them all."""
+        if id(doc) not in self.known:
+            blocks = doc.blocks()
+            self.known[id(doc)] = blocks, Reach(blocks)
+        blocks, reach = self.known[id(doc)]
+        return reach.blocks(alias) if alias else [b for b in blocks if applies(b, None)]
+
+    def near(self, home: Document, block: Block, alias: str | None) -> list[Block] | None:
+        """What find_shadow(), inherited() and origins() need for a block of home. None if ssh doesn't get there.
+
+        Blocks from home keep their index, the others are FarBlocks. One with an Include in it comes in pieces, with
+        what's included in between. Like everything here it doesn't look into Match, only block itself can be one.
+        """
+        out: list[Block] = []
+        seen: set[int] = set()
+        found = False
+
+        def walk(doc: Document) -> None:
+            """Go through one file, and into what it includes. The second time a file says nothing new."""
+            nonlocal found
+            if id(doc) in seen:
+                return
+            seen.add(id(doc))
+            blocks = self.reach(doc, alias)
+            if doc is home:
+                found = True
+                if all(b.index != block.index for b in blocks):
+                    blocks = sorted([*blocks, block], key=lambda b: b.index if b.start is not None or b.index >= 0
+                                    else sys.maxsize)
+            for b in blocks:
+                piece: list[Line] = []
+                for line in b.options:
+                    if line.key != "include":
+                        piece.append(line)
+                        continue
+                    if piece:
+                        add(doc, b, piece)
+                        piece = []
+                    for s in self.pulled.get(id(line), []):
+                        walk(s.doc)
+                add(doc, b, piece)
+
+        def add(doc: Document, b: Block, options: list[Line]) -> None:
+            """Add a block, or a piece of one."""
+            if doc is home:
+                out.append(b if len(options) == len(b.options) else replace(b, options=options))
+            else:
+                out.append(FarBlock(-2 - len(out), b.kind, b.header, b.first, b.start, b.end, options,
+                                    tilde(self.names[id(doc)])))
+        walk(self.doc)
+        return out if found else None
 
 
 def stand_in(doc: Document, edited: Mapping[str, bytes], ssh_dir: str, folder: str) -> tuple[Document, dict[str, str]]:

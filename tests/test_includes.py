@@ -162,6 +162,80 @@ class SeveralFilesTests(unittest.TestCase):
         self.assertEqual(len(wins["localforward"]), 2)
 
 
+class OrderTests(unittest.TestCase):
+    """What a host inherits, and what beats it, with the included files where ssh reads them."""
+
+    def near(self, main: str, included: list[str], home: int, index: int, alias: str | None) -> tuple:
+        """What Order gives for a block of the config (home -1) or of an included file."""
+        d, lines = doc(main), iter(included)
+        sources = [m.Source(f"/f{n}", doc(next(lines)), True, ln)
+                   for n, ln in enumerate(ln for ln in d.lines if ln.key == "include")]
+        here = d if home < 0 else sources[home].doc
+        block = here.blocks()[index]
+        return here, block, m.Order(d, "/main", sources).near(here, block, alias)
+
+    def test_included_file_beats_the_config(self):
+        d, b, near = self.near("Include x\nHost a\n  User me\n  Port 1\n", ["Host *\n  User inc\n  Compression yes\n"],
+                               -1, 1, "a")
+        self.assertEqual(m.find_shadow(d, b, "user", "a", near).value, "inc")
+        self.assertIsNone(m.find_shadow(d, b, "port", "a", near))
+        self.assertEqual(m.inherited(d, b, "compression", "a", near), (["yes"], "Defaults in /f0"))
+        self.assertEqual([ln.value for ln in m.origins(d, b, "compression", "a", near)], ["yes"])
+
+    def test_config_seen_from_an_included_file(self):
+        d, b, near = self.near("User top\nInclude x\nHost *\n  Port 5\n", ["Host a\n  User me\n"], 0, 1, "a")
+        self.assertEqual(m.find_shadow(d, b, "user", "a", near).value, "top")
+        self.assertEqual(m.inherited(d, b, "user", "a", near), (["top"], "the top of /main"))
+        self.assertEqual(m.inherited(d, b, "port", "a", near), (["5"], "Defaults in /main"))
+
+    def test_include_in_the_middle_of_a_block(self):
+        main = "User first\nInclude x\nPort 2\n"
+        d, b, near = self.near(main, ["User late\nPort 1\n"], -1, 0, None)
+        self.assertIsNone(m.find_shadow(d, b, "user", None, near))
+        self.assertEqual(m.find_shadow(d, b, "port", None, near).value, "1")
+
+    def test_same_as_ssh(self):
+        """For random files, the first value in Order's list is the one ssh uses, whichever block asks."""
+        keys, rnd = ("user", "port", "connecttimeout"), random.Random(8)
+
+        def text(includes: list[str]) -> str:
+            out = ""
+            for n in range(rnd.randint(1, 4)):
+                out += rnd.choice(["", "Host a\n", "Host *\n", "Host b\n", "Host a* !ab\n"]) if n else ""
+                for _ in range(rnd.randint(0, 2)):
+                    key = rnd.choice(keys)
+                    out += f"{key} {rnd.randint(1, 999)}\n"
+                if includes and rnd.random() < .5:
+                    out += f"Include {rnd.choice(includes)}\n"
+            return out
+        for _ in range(40):
+            with tempfile.TemporaryDirectory() as folder:
+                folder = os.path.realpath(folder)
+                write(folder + "/x", text([]))
+                write(folder + "/y", text([folder + "/x"]))
+                config = write(folder + "/config", text([folder + "/x", folder + "/y"]))
+                with open(config) as f:
+                    d = doc(f.read())
+                run = subprocess.run(["ssh", "-G", "-F", config, "--", "a"], capture_output=True, text=True)
+                said = dict(ln.split(" ", 1) for ln in run.stdout.splitlines() if " " in ln)
+                sources = m.load_includes(d, folder)[0]
+                order = m.Order(d, config, sources)
+                for home in {id(x): x for x in [d] + [s.doc for s in sources]}.values():
+                    for b in home.blocks():
+                        if not m.applies(b, "a"):
+                            continue
+                        near = order.near(home, b, "a")
+                        if near is None:
+                            continue  # ssh never gets there for this host
+                        for key in keys:
+                            first = next((ln.value for x in near for ln in x.options if ln.key == key), None)
+                            if first:
+                                self.assertEqual(first, said[key], (d.to_bytes(), key))
+                            own = next((ln for ln in b.options if ln.key == key), None)
+                            if own and not m.find_shadow(home, b, key, "a", near):
+                                self.assertEqual(own.value, said[key], (d.to_bytes(), key))
+
+
 class StandInTests(unittest.TestCase):
     """Edited files get checked by way of the main config, before any of them is saved."""
 
