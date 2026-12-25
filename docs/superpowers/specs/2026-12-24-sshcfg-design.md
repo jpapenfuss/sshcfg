@@ -381,3 +381,16 @@ Tested on OpenSSH 10.2p1:
 ## Left to the builder
 
 Internal structure, exact layout and colors, help text, message wording.
+
+## Around the config: keys, connecting, organizing
+
+All of this is **[call]**, built on 2026-12-24.
+
+- **Nobody else asks for secrets.** ssh, ssh-keygen, ssh-add and ssh-copy-id run in the plain terminal and do their own asking. Background runs (`T`, finding out why a login failed) get no terminal, so they can't ask at all. A host that would ask counts as reachable. One gap: a ProxyCommand that is itself `ssh` doesn't get those options, so it may send empty passwords.
+- **Why a connection failed takes a second try.** Reading ssh's errors from the real session would need a pipe or a pty in between, and that changes prompts and sessions. So `W` after a failure runs `ssh -v -N` once more, after asking.
+- **`-i` doesn't mean only that key.** ssh adds it to the ones in the config. Connecting with another key therefore leaves the config out with `-F /dev/null` and spells out the rest.
+- **ssh-copy-id can be fooled.** It decides a key is installed by logging in, which works with any other key the host has. With several keys plain ssh does the job.
+- **A private forward always says `localhost:`.** Without an address GatewayPorts decides, and that can come from any block, `Match` or included file. We don't try to work out which hosts it hits: if it's on anywhere, a line without an address "may be open to your network".
+- **Sharing settings has to prove itself.** What every host gets is compared before and after, by our rules and by `ssh -G`. Any difference means it doesn't happen. The shared block goes behind the hosts, since ssh takes the first value.
+- **Groups are just comments.** A heading is what the notes already don't count as one. When it's not clear, it isn't a heading. One that repeats the alias below it belongs to that host.
+- **Consent is for what was there.** A yes to running a config's commands doesn't cover ones that show up in the file later.
