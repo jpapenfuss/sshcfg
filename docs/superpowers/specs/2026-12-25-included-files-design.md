@@ -75,7 +75,7 @@ With one file changed, it's the save we have. With more:
 
 1. Compare every file with what we started from. If any changed on disk, stop and ask, as today
 2. Write every new version and every backup, and sync them. Nothing is live yet
-3. Write the journal next to the main config, with the old and new content of every file. It needs nothing else to recover, so nobody can clean up the wrong thing in between. Sync it. From here on the save counts as decided
+3. Write the journal in sshcfg's own state folder, not next to the config, or somebody's archive could bring one along and get other files written. It has the old and new content of every file. It needs nothing else to recover, so nobody can clean up the wrong thing in between. Sync it. From here on the save counts as decided
 4. Swap the files in one by one, each atomic
 5. Remove the journal
 

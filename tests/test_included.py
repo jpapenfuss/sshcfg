@@ -206,6 +206,7 @@ class CutOffTests(IncludedCase):
         write(self.config, self.full)
         pid = os.fork()
         if not pid:
+            os.environ["XDG_STATE_HOME"] = os.path.join(self.home, "state")  # where Tui has it
             real = m.Store._move
 
             def move(temp: str, path: str) -> None:
