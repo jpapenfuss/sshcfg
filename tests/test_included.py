@@ -7,6 +7,7 @@ import unittest
 
 from helpers import Tui, doc, load, write
 from test_edit import EditCase
+from test_rejected import AppCase
 from test_saving import no_root, read
 
 m = load()
@@ -184,6 +185,17 @@ class GuardTests(IncludedCase):
         t.send("d")
         self.assertEqual(t.wait_exit(), 0)
         self.assertEqual((read(self.work), self.ours()), (WORK, []))
+
+
+class ConsentTests(AppCase):
+    def test_commands_somebody_just_added(self):
+        """They agreed to run what's in the config, and trying the steps of a save reads it from disk again."""
+        app = self.app('Host a\nMatch exec "true"\n')
+        app.agreed, work, marker = True, write(os.path.join(self.dir, "work"), "Host w\n"), os.path.join(self.dir, "ran")
+        self.assertTrue(app.step_works({work: b"Host w2\n"}))
+        write(app.store.target, f'Host a\nMatch exec "touch {marker}"\n')
+        app.step_works({work: b"Host w2\n"})
+        self.assertFalse(os.path.exists(marker))
 
 
 class CutOffTests(IncludedCase):

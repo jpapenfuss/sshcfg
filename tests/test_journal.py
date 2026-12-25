@@ -19,8 +19,8 @@ from test_saving import no_root, read
 
 m = load()
 # mv goes from the config to work, so work has to be first
-OLD = {"config": "Include work\nInclude home\nHost a\nHost mv\n  Port 1\n", "work": "Host w\n", "home": "Host h\n"}
-NEW = {"config": "Include work\nInclude home\nHost a\n", "work": "Host w\nHost mv\n  Port 1\n", "home": "Host h\n  Port 5\n"}
+OLD = {"config": "Host a\nHost mv\n  Port 1\n", "work": "Host w\n", "home": "Host h\n"}
+NEW = {"config": "Host a\n", "work": "Host w\nHost mv\n  Port 1\n", "home": "Host h\n  Port 5\n"}
 ORDER = ("work", "home", "config")
 
 
@@ -33,6 +33,8 @@ class JournalCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = os.path.realpath(tmp.name)
+        for files in OLD, NEW:  # full paths, or they'd be about the real ~/.ssh
+            files["config"] = f"Include {self.dir}/work {self.dir}/home\nHost" + files["config"].partition("Host")[2]
         for name, text in OLD.items():
             write(f"{self.dir}/{name}", text)
 
@@ -274,6 +276,36 @@ class KilledTests(JournalCase):
         with mock.patch.object(m.Store, "_move", staticmethod(move)):
             m.save_together(stores[-1][0], stores)
         self.assertEqual(len(tried), 3)
+
+    def test_only_files_of_this_config(self):
+        """A planted journal can't get anything else written, like a config from somebody's archive with one next to it."""
+        other = f"{self.dir}/bashrc"
+        for path, old in ((other, "x"), (other, None), ("work", "Host w\n")):
+            self.fresh()
+            other = f"{self.dir}/bashrc"
+            path = path if path == "work" else f"{self.dir}/{os.path.basename(path)}"
+            if old:
+                write(other, "x")
+            store = m.Store(f"{self.dir}/config")
+            self.addCleanup(store.close)
+            swaps = [m.Swap(store.target, OLD["config"].encode(), NEW["config"].encode(), 0o600),
+                     m.Swap(path, old.encode() if old else None, b"evil", 0o600)]
+            m.Journal.start(store, swaps).release()
+            write(store.target, NEW["config"])
+            with self.assertRaises(ValueError, msg=(path, old)):
+                self.find()
+
+    def test_include_that_the_save_itself_adds(self):
+        self.fresh()
+        extra = write(f"{self.dir}/extra", "Host e\n")
+        store = m.Store(f"{self.dir}/config")
+        self.addCleanup(store.close)
+        new = f"Include {extra}\n" + OLD["config"]
+        m.Journal.start(store, [m.Swap(extra, b"Host e\n", b"Host e2\n", 0o600),
+                                m.Swap(store.target, OLD["config"].encode(), new.encode(), 0o600)]).release()
+        write(extra, "Host e2\n")
+        self.assertEqual(self.find().settle(True), [])
+        self.assertEqual(read(store.target), new)
 
     def test_not_ours_or_broken(self):
         path = f"{self.dir}/.config.sshcfg.journal"

@@ -7264,6 +7264,7 @@ class Journal:
             swaps = [Swap(str(f["path"]), None if f["old"] is None else base64.b64decode(f["old"], validate=True),
                           base64.b64decode(f["new"], validate=True), int(f["mode"])) for f in said["files"]]
             journal = cls(path, lock, swaps)
+            journal.check_paths(config)
             states = {s for _, s in journal.states()}
         except (KeyError, TypeError, AttributeError) as e:
             os.close(lock)
@@ -7275,6 +7276,24 @@ class Journal:
             journal.drop()
             return None
         return journal
+
+    def check_paths(self, config: str) -> None:
+        """ValueError if it names files that aren't part of this config.
+
+        Somebody's archive could have a config with a journal next to it, and that mustn't get to write a ~/.bashrc.
+        """
+        swaps = {s.path: s for s in self.swaps}
+
+        def every_version(path: str) -> Document:
+            """All a file said before, after and now, for its Include lines."""
+            s = swaps.get(path)
+            return Document.from_bytes(b"\n".join(filter(None, (_read_or_none(path), s and s.old, s and s.new))))
+        sources, _, _ = load_includes(every_version(config), os.path.join(ssh_home(), ".ssh"), every_version)
+        ours = {config} | {os.path.realpath(s.path) for s in sources}
+        for s in self.swaps:
+            # one that's gone by now can't be looked up, but settle() doesn't touch that either
+            if s.path not in ours and (s.old is None or os.path.lexists(s.path)):
+                raise ValueError(f"{s.path} isn't part of this config")
 
     def states(self) -> list[tuple[str, str]]:
         """Each file with what it is now: old, new, or other if somebody changed it since."""
@@ -10085,9 +10104,12 @@ class App:
         far = {path: data for path, data in done.items() if path != self.config.target}
         folder = tempfile.mkdtemp(prefix="sshcfg-")
         try:
-            doc = Document.from_bytes(done.get(self.config.target, self.config.live()))
-            new, _ = stand_in(doc, far, os.path.join(ssh_home(), ".ssh"), folder)
-            return not validate(self.config._temp(new.to_bytes(), folder), None, self.agreed)
+            data, agreed = done.get(self.config.target), self.agreed
+            if data is None:
+                data = self.config.live()  # may have changed since they agreed to run what's in it
+                agreed = self.trust(data)
+            new, _ = stand_in(Document.from_bytes(data), far, os.path.join(ssh_home(), ".ssh"), folder)
+            return not validate(self.config._temp(new.to_bytes(), folder), None, agreed)
         except (_BadInclude, NotChecked, OSError):
             return True
         finally:
@@ -10262,7 +10284,7 @@ class App:
         """agreed for a config from outside. They said yes to the commands in ours, not to ones somebody just added."""
         def risky(doc: Document) -> set[str]:
             return {ln.raw.strip() for ln in doc.lines if ln.key == "include" or ln.kind == "header" and ln.key == "match"}
-        known = risky(self.doc) | risky(self.store.load())
+        known = risky(self.main) | risky(self.config.load())
         return None if self.agreed and risky(Document.from_bytes(data)) - known else self.agreed
 
     def judge(self, data: bytes) -> tuple[list[Problem], bool]:
