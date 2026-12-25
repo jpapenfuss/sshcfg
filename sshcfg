@@ -36,7 +36,7 @@ from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from itertools import chain, count
-from typing import Callable, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 VERSION = "0.1.0"
 
@@ -1261,7 +1261,7 @@ def line_diff(before: list[Line], after: list[Line]) -> tuple[list[Line], list[L
 
 
 DONE = {"adding": "Added", "copying": "Copied", "deleting": "Deleted", "removing": "Removed", "renaming": "Renamed",
-        "moving": "Moved"}
+        "moving": "Moved", "sharing": "Shared", "unsharing": "Moved into the hosts:"}
 
 
 def in_words(what: str, went: list[Line], came: list[Line]) -> str:
@@ -2635,7 +2635,12 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
 
     for path, d in [(None, doc)] + [(s.path, s.doc) for s in sources if s.listed]:
         groups = block_groups(d)
+        # these hosts have a row already, the settings they share get one of their own
+        lists = {b.index for b in name_lists(doc.blocks(), listed_names(sources))} if d is doc else set()
         for block in d.blocks():
+            if block.index in lists:
+                add(None, " ".join(block.patterns), block, path, d, get_note(d, block))
+                continue
             names, note = [p for p in block.patterns if is_concrete(p)], get_note(d, block)
             for name in names:
                 add(name, name, block, path, d, note)
@@ -5991,6 +5996,371 @@ class Tester:
             shutil.rmtree(self.dir, ignore_errors=True)
 
 
+# --- sharing settings between hosts ---
+#
+# ssh takes the first value it finds, so moving a line can change a host nobody was thinking of. That's why nothing
+# here argues about whether a move is safe. We make the new config and compare what every host gets before and after.
+
+SHARE_ASK = 64  # hosts ssh gets asked about before a move, twice each. Our own comparison covers all of them
+GETS = Dict[str, Tuple[tuple, ...]]  # what counts for a name, by option, in the order ssh comes across it
+
+
+def share_key(line: Line) -> str:
+    """What a line is about: the option under its current name, and one for the two that rule each other out."""
+    key = RENAMED.get(line.key, line.key)
+    return "proxyjump" if key in RIVAL else key
+
+
+def share_value(line: Line) -> str | tuple[str, ...]:
+    """A line's value without the spelling, to tell whether two say the same."""
+    syntax, repeat = _rules(line.key)
+    return tuple(split_args(line.value)) if repeat == "one_line" else _decode(line, syntax)
+
+
+class Ledger:
+    """What every name gets from a config, to compare it with another version of that config.
+
+    Nobody knows how a Match or an unreadable Include turns out. So those go in as they are, with the settings they
+    could look at or decide on: moving one of these past them counts as a change, whatever ssh would make of it.
+    """
+
+    def __init__(self, doc: Document, sources: list[Source]) -> None:
+        """sources are the included files. They still fit after an edit, as long as no Include line changed."""
+        self.doc, self.pulled = doc, dict[int, List[Source]]()
+        for s in sources:
+            self.pulled.setdefault(id(s.line), []).append(s)
+        self.known: dict[int, tuple[Reach, list[Block]]] = {}  # by document: how to find blocks, and the Match ones
+
+    def lines(self, name: str, doc: Document | None = None,
+              when: tuple[str, ...] = ()) -> Iterator[tuple[Block, Line, tuple[str, ...]]]:
+        """Every line that could count for name, in ssh's order. With the Match lines it depends on, if any.
+
+        A Match also shows up itself, and so does an Include that only ssh can follow.
+        """
+        doc = doc or self.doc
+        if id(doc) not in self.known:
+            blocks = doc.blocks()
+            self.known[id(doc)] = Reach(blocks), [b for b in blocks if b.kind == "match" and b.options]
+        reach, matches = self.known[id(doc)]
+        found = reach.blocks(name)
+        for b in sorted(found + matches, key=lambda b: b.index) if matches else found:
+            inner = when
+            if b.kind == "match":
+                assert b.header
+                yield b, b.header, when
+                inner += b.header.value,
+            for line in b.options:
+                if line.key != "include":
+                    yield b, line, inner
+                    continue
+                for s in self.pulled.get(id(line), []):
+                    yield from self.lines(name, s.doc, inner)
+                if set(line.value) & set("%[\\"):
+                    yield b, line, inner
+
+    def gets(self, name: str) -> GETS:
+        """What counts for name. Two configs where this is the same do the same for it."""
+        out: dict[str, list[tuple]] = {}
+        done = set()
+        for _, line, when in self.lines(name):
+            if line.kind == "header":  # what it asks about has to be the same at this point
+                said = line.value.replace('"', "").lower()
+                for word, keys in (("user", ("user",)), ("host", ("hostname",)), ("tagged", ("tag",)),
+                                   ("exec", ("hostname", "user", "port", "proxyjump", "hostkeyalias"))):
+                    for key in keys if word in said else ():
+                        out.setdefault(key, []).append((when, "match", line.value))
+                continue
+            if line.key == "include":
+                for seen in out.values():
+                    seen.append((when, "include", line.value))
+                continue
+            key = share_key(line)
+            entry = when, line.key, share_value(line)
+            if key in done or (key in ("identityfile", "certificatefile") and entry in out.get(key, [])):
+                continue  # ssh skips a key it already has
+            out.setdefault(key, []).append(entry)
+            if not when and not adds_up(line.key):
+                done.add(key)
+        return {k: tuple(v) for k, v in out.items()}
+
+    def winner(self, name: str, key: str) -> tuple[Block, Line] | None:
+        """The line that settles an option for name, not counting Match. key is share_key()'s."""
+        return next(((b, l) for b, l, when in self.lines(name)
+                     if not when and l.kind == "option" and share_key(l) == key), None)
+
+
+Changed = Dict[str, List[str]]  # names to the options that wouldn't be the same
+
+
+def compare_gets(before: Ledger, after: Ledger, names: Iterable[str]) -> Changed:
+    """Who would get something else, and which options. Empty is the proof that a move is safe."""
+    out: Changed = {}
+    for name in names:
+        a, b = before.gets(name), after.gets(name)
+        if a != b:
+            out[name] = [k for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k)]
+    return out
+
+
+def every_name(doc: Document, sources: list[Source]) -> list[str]:
+    """All the names this config is used for: aliases here and in included files, and hosts something jumps through."""
+    names: dict[str, None] = {}
+    for d in [doc] + [s.doc for s in sources]:
+        for l in d.lines:
+            if l.key == "host":
+                names.update((p, None) for p in split_args(l.value) if is_concrete(p))
+            elif l.key == "proxyjump":
+                names.update((h, None) for h in hops(l.value) if is_concrete(h))
+    return list(names)
+
+
+def why_changed(before: Ledger, after: Ledger, name: str, key: str) -> str:
+    """In a sentence, what a move would do to one option of one host."""
+    old, new = before.winner(name, key), after.winner(name, key)
+    if not old or not new:
+        block, line = old or new or (None, None)
+        if not block or not line:
+            return f"A Match block could decide differently for {name}."
+        return f"{name} {'would lose' if old else 'would get'} {_setting(line)}."
+    if adds_up(key):
+        a, b = ({e for e in l.gets(name).get(key, ()) if e[1] == key} for l in (before, after))
+        return f"{name} would get {'other values' if a != b else 'the same ones in another order'} for {_label(new[1])}."
+    if old[1].key == new[1].key and share_value(old[1]) == share_value(new[1]):
+        return f"A Match block or an Include in between could decide differently for {name}."
+    return f"{name} would get {_setting(new[1])} from {_spot(new[0])}."
+
+
+class Common(NamedTuple):
+    """A setting several blocks have, and what sharing it takes."""
+    key: str
+    label: str
+    value: str  # for the list
+    lines: list[Line]  # what goes from the hosts
+    raw: list[str]  # what comes instead, without an indent
+    keep: list[Block]  # blocks that keep a value of their own
+    why: str = ""  # why it can't be shared, if that's clear already
+
+
+def _shared_line(lines: list[Line]) -> str:
+    """One line for several that say the same. The comments behind them all come along."""
+    said = dict.fromkeys(l.trail.strip().lstrip("#").strip() for l in lines)
+    comment = "; ".join(c for c in said if c)
+    return f"{lines[0].keyword}{lines[0].sep or ' '}{lines[0].value}" + (f" # {comment}" if comment else "")
+
+
+def common_settings(blocks: list[Block]) -> list[Common]:
+    """What at least two of these blocks agree on, in the first one's order. Whether it's safe to move is open."""
+    have = [{} for _ in blocks]  # type: list[dict[str, list[Line]]]
+    for b, mine in zip(blocks, have):
+        for l in b.options:
+            mine.setdefault(l.key, []).append(l)
+    out = []
+    for key in dict.fromkeys(k for mine in have for k in mine):
+        # IgnoreUnknown has to stay above what it's for
+        if key in ("include", "ignoreunknown"):
+            continue
+        own = [mine.get(key, []) for mine in have]
+        label = _label(next(l for lines in own for l in lines))
+        if adds_up(key):
+            values = [[share_value(l) for l in lines] for lines in own]
+            n = 0  # the last ones can go behind without changing the order, the first can't
+            while all(len(v) > n for v in values) and len({v[-1 - n] for v in values}) == 1:
+                n += 1
+            if n:
+                tails = [lines[-n:] for lines in own]
+                raw = [_shared_line(list(same)) for same in zip(*tails)]
+                out.append(Common(key, label, ", ".join(l.value for l in tails[0]), sum(tails, []), raw, []))
+            for v in dict.fromkeys(values[0][:len(values[0]) - n]):
+                if all(v in others for others in values):
+                    who = next((b for b, vs in zip(blocks, values) if vs[len(vs) - n - 1] != v), blocks[0])
+                    out.append(Common(key, label, str(v), [], [], [],
+                                      f"{_spot(who)} has others after it. Shared ones come last, and the order counts."))
+            continue
+        votes = Counter(share_value(lines[0]) for lines in own if lines)
+        value, n = votes.most_common(1)[0]
+        if n > 1:
+            # every line of it, or a second one that was ignored so far would take over
+            same = [lines for lines in own if lines and share_value(lines[0]) == value]
+            keep = [b for b, lines in zip(blocks, own) if lines and share_value(lines[0]) != value]
+            out.append(Common(key, label, value if isinstance(value, str) else " ".join(value), sum(same, []),
+                              [_shared_line([lines[0] for lines in same])], keep))
+    return out
+
+
+def share_places(blocks: list[Block], last: int) -> list[int | None]:
+    """Where a shared block could go, best first. It goes in front of the block with that index, None is the end.
+
+    Right before Defaults is what people expect. But a wildcard on the way there may set the same thing.
+    """
+    behind = blocks[last + 1:]
+    out: list[int | None] = [next((b.index for b in reversed(behind) if b.patterns == ["*"]), None)]
+    out += [b.index for b in behind if b.kind == "match" or not all(map(is_concrete, b.patterns))][:1]
+    out.append(behind[0].index if behind else None)
+    return list(dict.fromkeys(out))
+
+
+def move_shared(doc: Document, picks: list[Common], to: list[str] | int, place: int | None = None) -> Document:
+    """A new document with these settings in one place. to is the patterns of a new block, or one that's there.
+
+    place is one of share_places(), for a new block.
+    """
+    drop = {id(l) for c in picks for l in c.lines}
+    old = doc.blocks()
+    tops = {id(doc.lines[b.first]) for b in old if b.header}
+    new = Document([])
+    for l in doc.lines:  # in one go, a thousand hosts take too long one by one
+        if id(l) in drop:
+            continue
+        # with the option between them gone, a comment would pass for the next host's
+        if id(l) in tops and new.lines and new.lines[-1].kind == "comment" and not new.lines[-1].indent:
+            new.lines.append(parse_line(doc.eol))
+        new.lines.append(l)
+    blocks = new.blocks()
+    raws = [(c.key, raw) for c in picks for raw in c.raw]
+    if isinstance(to, int):
+        at, indent = blocks[to].end, _indent(blocks[to])
+        has = {(l.key, share_value(l)) for l in blocks[to].options}
+        raws = [(key, raw) for key, raw in raws if (key, share_value(parse_line(raw))) not in has]
+    else:
+        at = len(new.lines) if place is None else blocks[place].first
+        header = parse_line("Host " + " ".join(map(quote_arg, to)))
+        first = next((b for b in old for l in b.options if id(l) in drop), None)
+        indent = _indent(first) if first else "    "
+        _insert_header(new, at, header.raw)
+        at = 1 + next(i for i in range(at, len(new.lines)) if new.lines[i].kind == "header")
+    for n, (_, raw) in enumerate(raws):
+        _insert(new, at + n, indent + raw)
+    return new
+
+
+def write_into(doc: Document, block: Block, sources: list[Source], names: list[str]) -> Document:
+    """A new document without that block, where each of the names has the settings itself that it got from there.
+
+    Only an attempt. Names that share a block or sit in an included file can come out wrong, so compare after.
+    """
+    ledger, blocks = Ledger(doc, sources), doc.blocks()
+    homes: dict[str, Block] = {}
+    for b in blocks:
+        for p in b.patterns if b.index != block.index else []:
+            homes.setdefault(p, b)
+    todo: dict[int, dict[int, Line]] = {}  # lines each block gets. By id(), several of its names can want the same
+    for name in names:
+        if name in homes:
+            for l in uses_from(ledger, block, name):
+                todo.setdefault(homes[name].index, {})[id(l)] = l
+    new = Document(list(doc.lines))
+    for index in sorted(todo, reverse=True):  # bottom up, so the rest stay where they are
+        b, indent = blocks[index], _indent(blocks[index])
+        lines = [l for l in block.options if id(l) in todo[index]]
+        for n, l in enumerate(lines):
+            _insert(new, b.end + n, indent + l.raw.strip(_WS + "\n"))
+    delete_block(new, new.blocks()[block.index])
+    return new
+
+
+def uses_from(ledger: Ledger, block: Block, name: str) -> list[Line]:
+    """The lines of one block that name really gets, so not the ones something earlier already sets."""
+    mine, seen, out = {id(l) for l in block.options}, set(), []
+    for _, line, when in ledger.lines(name):
+        if line.kind == "header" or line.key == "include":
+            continue
+        key = share_key(line)
+        if id(line) in mine and (key not in seen or adds_up(line.key)):
+            out.append(line)
+        if not when:
+            seen.add(key)
+    return out
+
+
+def name_lists(blocks: list[Block], more: Iterable[str] = ()) -> list[Block]:
+    """Blocks like Host web1 db1 where each has its own block further up, so this only holds what they share.
+
+    more is names that are hosts already, from included files.
+    """
+    seen, out = set(more), []
+    for b in blocks:
+        if len(b.patterns) > 1 and all(is_concrete(p) and p in seen for p in b.patterns):
+            out.append(b)
+        seen.update(b.patterns)
+    return out
+
+
+def listed_names(sources: list[Source]) -> set[str]:
+    """The hosts from included files that show up in the list."""
+    return {p for s in sources if s.listed for l in s.doc.lines if l.key == "host" for p in split_args(l.value)}
+
+
+def follow_names(doc: Document, sources: list[Source], change: Callable[[], object], new: dict[str, list[str]]) -> None:
+    """Run an edit that renames, copies or deletes hosts, and do the same to the lines that share settings by name.
+
+    new is what each name becomes: itself and a copy, another one, or nothing.
+    """
+    headers = [b.header for b in name_lists(doc.blocks(), listed_names(sources)) if set(new) & set(b.patterns)]
+    change()
+    for header in headers:
+        block = next((b for b in doc.blocks() if b.header is header), None)
+        if not block or not block.header or block.start is None:
+            continue
+        names = list(dict.fromkeys(n for p in block.patterns for n in new.get(p, [p])))
+        if names:
+            doc.lines[block.start] = block.header.with_value(" ".join(map(quote_arg, names)))
+        else:
+            delete_block(doc, block)
+        if len(names) == 1:  # nobody to share with, and it would look like a second host with that name
+            before, after = Ledger(doc, sources), write_into(doc, doc.blocks()[block.index], sources, names)
+            if not compare_gets(before, Ledger(after, sources), names):
+                doc.lines[:] = after.lines
+
+
+def suggest_pattern(names: list[str]) -> str | None:
+    """A wildcard these names have in common, None if there's no obvious one. It may well match others too."""
+    if len(names) < 2:
+        return None
+
+    def shared(names: list[str]) -> str:
+        """What they all start with. The first and last by name differ the most."""
+        a, b = min(names), max(names)
+        return a[:next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))]
+    start, end = shared(names), shared([n[::-1] for n in names])[::-1]
+    stem = start.rstrip("0123456789")
+    if stem and all(re.fullmatch(r"\d+", n[len(stem):]) for n in names):
+        return stem + "*"  # web1 and web12 are about web, not web1
+    # whole words only, web-front and web-forge aren't about web-f
+    start = re.match(r"(?:.*[-._:])?", start, re.S)[0]  # type: ignore[index]  # matches anything
+    end = re.search(r"(?:[-._:].*)?$", end, re.S)[0]  # type: ignore[index]
+    if not (start or end) or any(len(n) < len(start) + len(end) for n in names):
+        return None
+    return f"{start}*{end}"
+
+
+def in_plain(pattern: str) -> str:
+    """What a wildcard stands for, without the wildcard."""
+    start, star, end = pattern.partition("*")
+    if star and is_concrete(start + end):
+        both = [f"starts with {start}"] * bool(start) + [f"ends with {end}"] * bool(end)
+        return f"every name that {' and '.join(both)}" if both else "every name"
+    return f"every name that looks like {pattern}"
+
+
+def patterns_error(patterns: list[str], names: set[str]) -> str | None:
+    """What's wrong with who a new shared block is for, None if it's fine. names are the hosts there are."""
+    if all(p.startswith("!") for p in patterns):
+        return "! only leaves hosts out. Say who's in, too." if patterns else "Type at least one name or wildcard."
+    if "*" in patterns and len(patterns) == 1:
+        return "* alone is every host. That's what Defaults are for, G in the list opens them."
+    for p in patterns:
+        plain = re.sub("[*?]", "x", p[p.startswith("!"):])
+        error = alias_error(plain)
+        if error:
+            return "Put spaces between the names, not commas." if "," in p else error.replace("alias", p, 1)
+    lost = [p for p in patterns if is_concrete(p) and p not in names]
+    if lost:
+        return f"{lost[0]} isn't in your list. Add it first, with A."
+    if len(patterns) == 1 and is_concrete(patterns[0]):
+        return f"That's only {patterns[0]}. To change one host, press E on it."
+    return None
+
+
 # --- saving ---
 
 class ChangedOnDisk(Exception):
@@ -7462,11 +7832,13 @@ KEYS = [
     Bind("marked", "Several hosts at once", "D", "Delete all marked ones", "delete marked"),
     Bind("marked", "Several hosts at once", "M", "Move all marked ones, or put them in a group", "move marked"),
     Bind("marked", "Several hosts at once", "T", "Test if you can log in to the marked ones"),
+    Bind("marked", "Several hosts at once", "R", "Share the settings they have in common", "share"),
     Bind("marked", "Several hosts at once", "/", "Filter, the marks stay", "filter"),
     Bind("marked", "Several hosts at once", "Esc", "Unmark all", "unmark"),
     Bind("marked", "Undo and save", "U, Ctrl-Z", "Undo the last change", "undo", "changed"),
     Bind("marked", "Undo and save", "S", "Show what changed, then save", "save", "changed"),
     Bind("marked", "Undo and save", "Q", "Leave sshcfg, asks about unsaved changes", "quit"),
+    Bind("list", "Settings several hosts share", "R", "New ones for a group. On shared settings: who uses them"),
     Bind("list", "Undo and save", "U, Ctrl-Z", "Undo the last change", "undo", "changed"),
     Bind("list", "Undo and save", "Ctrl-R", "Redo what you undid"),
     Bind("list", "Undo and save", "H", "Changes since the last save, go back to any of them"),
@@ -9233,7 +9605,9 @@ class App:
             if not name:
                 return
             if not self.included(name) and self.apply(
-                    lambda: copy_host(self.doc, self.doc.blocks()[index], name), name, f"copying {row.alias}"):
+                    lambda: follow_names(self.doc, self.sources, lambda: copy_host(
+                        self.doc, self.doc.blocks()[index], name), {row.alias or "": [row.alias or "", name]}),
+                    name, f"copying {row.alias}"):
                 if row.note and not self.note:
                     self.message(f"The note came along. Change it if it isn't true for {name}.")
                 self.open_new(name)
@@ -9241,10 +9615,19 @@ class App:
 
     def dependents(self, aliases: list[str], block: Block, rest: list[str] = []) -> list[Block]:
         """Blocks that jump through an alias nobody else provides. rest is what block keeps."""
-        others = {p for b in self.doc.blocks() if b.index != block.index for p in b.patterns}
+        blocks = self.doc.blocks()
+        lists = {b.index for b in name_lists(blocks, listed_names(self.sources))}  # don't make it a host
+        others = {p for b in blocks if b.index != block.index and b.index not in lists for p in b.patterns}
         found = {b.index: b for a in aliases if a not in others and not host_matches(rest, a)
                  for b in jumpers(self.doc, a)}
         return [b for b in found.values() if b.index != block.index]
+
+    def leaving(self, aliases: list[str], doomed: Container[int]) -> dict[str, list[str]]:
+        """For follow_names: the aliases that are gone once these blocks don't have them anymore."""
+        blocks = self.doc.blocks()
+        lists = {b.index for b in name_lists(blocks, listed_names(self.sources))}
+        left = {p for b in blocks if b.index not in doomed and b.index not in lists for p in b.patterns}
+        return {a: [] for a in aliases if a not in left}
 
     def loosely(self, alias: str, block: Block) -> bool:
         """Whether a wildcard in another block covers alias. Might be enough to connect, can't tell."""
@@ -9277,10 +9660,12 @@ class App:
         warning: list[Text] = [[(f"{self.who_jumps(behind)} it and {will} stop working.", self.warn)],
                                ""] if behind else []
         gone = f"Deleted {row.label}. U brings it back."
+        gone_names = self.leaving([row.alias] if row.alias else [], {index})
         if row.alias and any(not n.startswith("!") for n in rest):
             if self.confirm(f"Remove {row.alias}?", warning + [f"Its settings stay for: {' '.join(rest)}"],
                             {"y": "remove", "n": "cancel"}) == "y" and self.apply(
-                    lambda: set_patterns(self.doc, self.doc.blocks()[index], rest), None, f"removing {row.alias}",
+                    lambda: follow_names(self.doc, self.sources, lambda: set_patterns(
+                        self.doc, self.doc.blocks()[index], rest), gone_names), None, f"removing {row.alias}",
                     row):
                 self.message(gone, good=True)
             return
@@ -9289,7 +9674,8 @@ class App:
             lines = ["This also removes an Include.", ""] + lines
         actions = {"y": "delete", "n": "cancel"}
         if self.confirm(f"Delete {row.label}?", warning + lines, actions) == "y" and self.apply(
-                lambda: delete_block(self.doc, self.doc.blocks()[index]), None, f"deleting {row.label}", row):
+                lambda: follow_names(self.doc, self.sources, lambda: delete_block(
+                    self.doc, self.doc.blocks()[index]), gone_names), None, f"deleting {row.label}", row):
             self.message(gone, good=True)
 
     # order and groups
@@ -10159,6 +10545,8 @@ class App:
         rest = {i: [p for p in blocks[i].patterns if p not in names] for i, names in doomed.items()}
         keep = {i for i, left in rest.items() if any(not p.startswith("!") for p in left)}
         left = {b.index: rest.get(b.index, b.patterns) for b in blocks if b.index not in doomed or b.index in keep}
+        for b in name_lists(blocks, listed_names(self.sources)):  # these follow, see leaving()
+            left[b.index] = [p for p in b.patterns if p not in {r.label for r in rows}]
         exact = {p for patterns in left.values() for p in patterns}
         gone = {r.label for r in rows if r.label not in exact
                 and not host_matches(left.get(r.block.index, []), r.label)}
@@ -10188,9 +10576,375 @@ class App:
                     delete_block(self.doc, blocks[i])
         was = row if row and self.is_marked(row) else None
         them = count_hosts(len(rows))
+        going = self.leaving(names, doomed)
         if self.confirm(f"Delete {them}?", lines, {"y": "delete", "n": "cancel"}) == "y" and self.apply(
-                change, None, f"deleting {them}", was):
+                lambda: follow_names(self.doc, self.sources, change, going), None, f"deleting {them}", was):
             self.message(f"Deleted {them}: {few(names)}. U brings them back.", good=True)
+
+    # settings several hosts share
+
+    def share_marked(self) -> None:
+        """What R does with marked hosts. Says so if there's nothing to share."""
+        rows = self.marked()
+        if len(rows) < 2:
+            self.message("Sharing takes at least two hosts. Mark another one with Space, then press R.")
+            return
+        self.share_settings(tuple((r.block.index, r.label) for r in rows))
+
+    def share_settings(self, targets: Targets) -> None:
+        """Let them pick what these hosts have in common, and move it to one block for all of them.
+
+        One undo step. Nothing happens unless every host in the file ends up with exactly what it has now.
+        """
+        blocks = self.doc.blocks()
+        mine = [blocks[i] for i in sorted({i for i, _ in targets})]
+        names = list(dict.fromkeys(p for b in mine for p in b.patterns))
+        odd = next((b for b in mine if any(p.startswith("!") for p in b.patterns)), None)
+        if len(mine) < 2:
+            self.message(f"{few(names)} already share everything, they're one entry in the file.")
+            return
+        if odd:
+            self.message(f"{_spot(odd)} leaves some hosts out with !, that can't be shared with others. Unmark it.")
+            return
+        found = common_settings(mine)
+        if not found:
+            self.message(f"{few(names)} have no setting in common that could be shared.")
+            return
+        everyone = every_name(self.doc, self.sources)
+        before = Ledger(self.doc, self.sources)
+        new, _ = self.place_shared(before, [c for c in found if not c.why], names, everyone)
+        after = Ledger(new, self.sources)
+        changed = compare_gets(before, after, everyone)
+        for i, c in enumerate(found):
+            about_what = share_key(c.lines[0]) if c.lines else c.key
+            who = next((n for n, keys in changed.items() if about_what in keys), None)
+            if who and not c.why:
+                found[i] = c._replace(why=why_changed(before, after, who, about_what))
+        same, some, stuck = "The same on all of them", "The same on some, the others keep theirs", "Can't be shared"
+        head = [stuck if c.why else some if c.keep else same for c in found]
+        order = sorted(range(len(found)), key=lambda i: [same, some, stuck].index(head[i]))
+        # an address is hardly ever meant to be shared, even if it's the same now
+        ticked = {i for i in order if head[i] == same and found[i].key != "hostname"}
+        extra = [n for n in names if n not in {a for _, a in targets}]
+        sub = f"{few(names, 8)}" + (f". {few(extra)} come{'s' * (len(extra) == 1)} along, same entry" if extra else "")
+
+        def about(i: int) -> str:
+            """What the bottom of the screen says about a setting."""
+            c = found[i]
+            text = c.why and f"{c.why} So this one stays where it is. "
+            if c.keep:
+                text = f"{few([_spot(b) for b in c.keep])} keep{'s' * (len(c.keep) == 1)} " \
+                    "a different one, and a host's own setting wins. "
+            return text + (FIELD[c.key].help if c.key in FIELD else describe(c.label))
+
+        def paint(item: Item | None) -> tuple[int, int, int, int]:
+            """The screen around the settings, with the selected one explained."""
+            assert item
+            w = self.scr.getmaxyx()[1]
+            y, height = self.frame(f"{tilde(self.store.target)} > share settings",
+                                   "Enter go on  Space tick or untick  Esc back", sub, item.caption, item.help,
+                                   max(len(wrap(about(i), w - 3)) for i in order))
+            return y, 1, height, w - 2
+
+        at = 0
+        with self.layer():
+            while True:
+                items = [Item([("    " if found[i].why else f"[{'*' if i in ticked else ' '}] ", 0),
+                               (pad(found[i].label, LABEL - 1) + " ", 0),
+                               (found[i].value, self.dim if found[i].why else curses.A_BOLD)],
+                              head[i], found[i].label, about(i)) for i in order]
+                at, key = self.menu(items, paint, at)
+                i = order[at]
+                if key == ESC:
+                    return
+                if key == " " and found[i].why:
+                    self.message("This one can't be shared, the bottom of the screen says why.")
+                elif key == " ":
+                    ticked ^= {i}
+                elif key in ENTER and not ticked:
+                    self.message("Nothing's ticked. Space ticks a setting." if any(not c.why for c in found) else
+                                 "None of these can be shared without changing a host. Esc goes back.")
+                elif key in ENTER and self.share_with(before, [found[i] for i in sorted(ticked)], names, everyone):
+                    return
+
+    def place_shared(self, before: Ledger, picks: list[Common], to: list[str] | int,
+                     everyone: list[str]) -> tuple[Document, Changed]:
+        """Try the places for a shared block. The first that changes nothing for anyone, or else the least bad one."""
+        blocks, best = self.doc.blocks(), None
+        gone = {id(l) for c in picks for l in c.lines}
+        last = max((b.index for b in blocks for l in b.options if id(l) in gone), default=len(blocks) - 1)
+        for place in share_places(blocks, last) if isinstance(to, list) else [None]:
+            new = move_shared(self.doc, picks, to, place)
+            changed = compare_gets(before, Ledger(new, self.sources), everyone)
+            if best is None or len(changed) < len(best[1]):
+                best = new, changed
+            if not changed:
+                break
+        assert best  # there's always the end of the file
+        return best
+
+    def share_with(self, before: Ledger, picks: list[Common], names: list[str], everyone: list[str]) -> bool:
+        """Ask how the shared block should name its hosts, prove it and do it. True if it's done."""
+        options: list[tuple[str, list[str] | int, Document | None]] = []
+        lists = {b.index for b in name_lists(self.doc.blocks(), listed_names(self.sources))}
+        gone = {id(l) for c in picks for l in c.lines}
+        for b in self.doc.blocks():
+            wild = any(not is_concrete(p) for p in b.patterns)
+            if (b.index in lists or wild) and not any(id(l) in gone for l in b.options) \
+                    and all(host_matches(b.patterns, n) for n in names if is_concrete(n)) and len(options) < 5:
+                new, changed = self.place_shared(before, picks, b.index, everyone)
+                added = len(new.lines) + len(gone) > len(self.doc.lines)
+                if not changed and not (added and b.patterns == ["*"]):  # that's for hosts nobody listed, too
+                    options.append((f"{_spot(b)}, {'add it there' if added else 'has the same already'}", b.index, new))
+        text = "A host's own settings always win over shared ones. "
+        pattern = suggest_pattern(names) if all(map(is_concrete, names)) else None
+        if pattern and not any(b.patterns == [pattern] for b in self.doc.blocks()):
+            others = [n for n in everyone if host_matches([pattern], n) and n not in names]
+            plain = in_plain(pattern)
+            if others:
+                text += f"{pattern} isn't offered: it's {plain}, so also {few(others)}."
+            else:
+                new, changed = self.place_shared(before, picks, [pattern], everyone)
+                if changed:
+                    text += f"{pattern} isn't offered, it would change {few(list(changed))}."
+                else:
+                    text += f"{pattern} is {plain}: now just these {len(names)}, later also new ones like that."
+                    options.append((f"{pattern}, also for new ones like that", [pattern], new))
+        options.append((f"Only {few(names, 4)}", names, None))
+        options.append(("Another wildcard...", [], None))
+        at = 0
+        while True:
+            picked = self.choose("Share with", [label for label, _, _ in options], at, "Who gets these settings", text)
+            if picked is None:
+                return False
+            _, to, ready = options[at := picked]
+            typed, own = "", to == []
+            while True:
+                if own:
+                    said = self.type_patterns("Share with", typed or pattern or "", "These get the settings.")
+                    if said is None:
+                        break
+                    typed, to = " ".join(map(quote_arg, said)), said
+                    missing = [n for n in names if is_concrete(n) and not host_matches(said, n)]
+                    if missing:
+                        self.message(f"That leaves out {few(missing)}, which you marked.")
+                        continue
+                new, changed = (ready, {}) if ready else self.place_shared(before, picks, to, everyone)
+                if self.share_now(before, new, changed, to, picks):
+                    return True
+                if not own:
+                    break
+
+    def share_now(self, before: Ledger, new: Document, changed: Changed, to: list[str] | int,
+                  picks: list[Common]) -> bool:
+        """The last step: refuse if someone would get something else, otherwise show the diff and apply it."""
+        after = Ledger(new, self.sources)
+        if changed:
+            name, keys = next(iter(changed.items()))
+            more = f" That's one of {len(changed)} hosts it would change." if len(changed) > 1 else ""
+            self.message(f"Not like that: {why_changed(before, after, name, keys[0])}{more}")
+            return False
+        where = " ".join(to) if isinstance(to, list) else _spot(self.doc.blocks()[to])
+        what = few([c.label for c in picks])
+        gone = {id(l) for c in picks for l in c.lines}
+        touched = [p for b in self.doc.blocks() if any(id(l) in gone for l in b.options) for p in b.patterns]
+        if not self.confirm_same(f"Share {what}?", new, touched, "share"):
+            return False
+        if not self.apply(lambda: self.replace_all(new.to_bytes()), next(filter(is_concrete, touched), None),
+                          f"sharing {what} with {where}", every=True):
+            return False
+        if not self.note:
+            self.message(f"Shared {what}. Look for {fit(where, 60)} under Shared settings. U undoes it.", good=True)
+        return True
+
+    def confirm_same(self, title: str, new: Document, touched: list[str], yes: str, also: str = "") -> bool:
+        """Show the diff to a config that sshcfg found to do the same, once ssh had a look at it too."""
+        try:
+            wrong, asked = self.ask_same(new, touched)
+        except NotChecked as e:
+            wrong, asked = [], 0
+            why = "" if self.agreed is False else f" ({e})"
+        if wrong:
+            self.message(f"Stopped, nothing changed: ssh says {few(wrong)} would get different settings.", bad=True)
+            return False
+        total = sum(1 for r in self.rows if r.alias)
+        said = f"All {count_hosts(total)} get exactly what they get now. " + (
+            f"ssh agrees{'' if asked >= len(set(touched)) else f' for the {asked} it was asked about'}."
+            if asked else f"That's by sshcfg's own count, ssh wasn't asked{why}.")
+        self.message(f"{said}{also and ' ' + also}", good=bool(asked) and not also)
+        return self.confirm(title, self.color_changes(new), {"y": yes, "n": "cancel"}) == "y"
+
+    def ask_same(self, new: Document, names: list[str]) -> tuple[list[str], int]:
+        """Have ssh print its settings for these hosts, with the config as it is and with new.
+
+        Returns the ones that differ and how many it was asked about. NotChecked if it can't say.
+        """
+        names = [n for n in dict.fromkeys(names) if is_concrete(n) and not alias_error(n)][:SHARE_ASK]
+        if not names:
+            raise NotChecked("there's no single host to ask about")
+        more = tuple(a for v in CANONICAL.values() for a in ("-o", v))  # or it asks DNS
+        try:
+            path = self.store._temp(new.to_bytes(), os.path.dirname(self.store.copy))
+        except OSError as e:
+            raise NotChecked(f"can't write a working copy: {e.strerror}") from None
+
+        def ask(job: tuple[str, str]) -> list[str]:
+            """All that ssh prints for one host with one of the two configs."""
+            out: list[str] = []
+            problems = _judge(*job, self.agreed, out, more)
+            if problems:
+                raise NotChecked(f"it rejects the config for {job[1]}")
+            return out
+        try:
+            for p in (self.store.copy, path):  # these look for commands first
+                if validate(p, names[0], self.agreed, None, more):
+                    raise NotChecked(f"it rejects the config for {names[0]}")
+            from concurrent.futures import ThreadPoolExecutor  # slow to import, like in check_config
+            with ThreadPoolExecutor(1 if self.agreed else min(8, os.cpu_count() or 1)) as pool:
+                was, now = (list(pool.map(ask, [(p, n) for n in names])) for p in (self.store.copy, path))
+        finally:
+            with suppress(OSError):
+                os.unlink(path)
+        return [n for n, a, b in zip(names, was, now) if a != b], len(names)
+
+    def share_row(self, row: Row | None) -> None:
+        """What R does without marks. On shared settings it's about those, anywhere else it starts new ones."""
+        if not row or row.alias or row.source or row.block.kind != "host":
+            self.new_shared()
+            return
+        name = _spot(row.block)
+        picked = self.choose("Shared settings", [f"Who uses {name}...", "New shared settings..."], 0, "Shared settings",
+                             f"See which hosts get their settings from {name}, and write them into those hosts if "
+                             "you'd rather not share them. Or make new ones for a group of hosts.")
+        if picked == 0:
+            self.unshare(row)
+        elif picked == 1:
+            self.new_shared()
+
+    def unshare(self, row: Row) -> None:
+        """Show who uses a shared block, and offer to write it into those hosts instead. One undo step."""
+        block, spot = row.block, _spot(row.block)
+        before, everyone = Ledger(self.doc, self.sources), every_name(self.doc, self.sources)
+        lines = {n: uses_from(before, block, n) for n in everyone if host_matches(block.patterns, n)}
+        users = [n for n, used in lines.items() if used]
+        spare = [n for n in lines if n not in users]
+        where = {n: self.home_of(n, block) for n in lines}
+        items = [Item([(pad(n, LABEL - 1) + " ", 0),
+                       (", ".join(map(_setting, lines[n])) or "nothing, it has its own", 0 if lines[n] else self.dim)], "", n,
+                      ("Gets " + ", ".join(map(_setting, lines[n])) + f" from {spot}. " if lines[n] else
+                       "Everything in here is also set earlier for this host, and the first one counts. ") + where[n])
+                 for n in users + spare] or [Item("Nobody", "", spot, "No host in your list gets anything from here. "
+                                                  "Press D in the list to delete it.")]
+        wild = any(not is_concrete(p) for p in block.patterns)
+        sub = f"{count_hosts(len(users))} use{'s' * (len(users) == 1)} it"
+        at = 0
+
+        def paint(item: Item | None) -> tuple[int, int, int, int]:
+            """The screen around the hosts, with what the selected one gets."""
+            assert item
+            y, height = self.frame(f"{tilde(self.store.target)} > {spot}",
+                                   ("Enter write it into them  " if users else "") + "Esc back", sub,
+                                   item.caption, item.help, 3)
+            return y, 1, height, self.scr.getmaxyx()[1] - 2
+
+        with self.layer():
+            while True:
+                at, key = self.menu(items, paint, at)
+                if key == ESC:
+                    return
+                if key not in ENTER or not users:
+                    continue
+                if any(l.key == "include" for l in block.options):
+                    self.message(f"{spot} includes another file, so it can't be moved into the hosts.")
+                    continue
+                lost = next((n for n in users if where[n]), None)
+                if lost:
+                    self.message(f"Can't do that: {where[lost]}")
+                    continue
+                new = write_into(self.doc, block, self.sources, users)
+                changed = compare_gets(before, Ledger(new, self.sources), everyone)
+                if changed:
+                    name, keys = next(iter(changed.items()))
+                    self.message(f"Can't do that without changing a host: "
+                                 f"{why_changed(before, Ledger(new, self.sources), name, keys[0])}")
+                    continue
+                also = "Names that aren't in your list won't get them anymore." if wild else ""
+                title = f"Write {spot} into {count_hosts(len(users))}?"
+                if self.confirm_same(title, new, users, "write and remove", also) and self.apply(
+                        lambda: self.replace_all(new.to_bytes()), users[0], f"unsharing {spot}", row, every=True):
+                    if not self.note:
+                        self.message(f"{few(users)} {'has' if len(users) == 1 else 'have'} the settings of {spot} now. "
+                                     "U brings it back.", good=True)
+                    return
+
+    def home_of(self, name: str, shared: Block) -> str:
+        """Why a host can't take over settings itself. Empty if it can, it needs an entry in this file."""
+        if any(name in b.patterns for b in self.doc.blocks() if b.index != shared.index):
+            return ""
+        row = next((r for r in self.rows if r.source and r.alias == name), None)
+        if row and row.source:
+            return f"{name} is in {tilde(row.source)}, which is read-only here."
+        return f"{name} has no entry of its own. Add it first, with A in the list."
+
+    def new_shared(self) -> None:
+        """Ask who it's for, then add an empty shared block and open its form."""
+        text = ""
+        while True:
+            said = self.type_patterns("New shared settings for", text,
+                                      "If hosts already have settings in common, mark them with Space and press R instead.")
+            if said is None:
+                return
+            text = " ".join(map(quote_arg, said))
+            there = next((r for r in self.rows if not r.source and not r.alias and r.block.patterns == said), None)
+            if there:
+                self.message(f"{there.label} is there already, these are its settings.")
+            elif not self.apply(lambda: self.add_shared(said), None, f"adding shared settings for {text}"):
+                continue
+            row = there or next(r for r in self.rows if not r.source and not r.alias and r.block.patterns == said)
+            self.focus, self.filter = row, ""
+            self.edit_block(self.doc, row.block.index, None, at=3)  # not on the address
+            return
+
+    def add_shared(self, patterns: list[str]) -> None:
+        """Add an empty block for these where shared settings go, behind the hosts."""
+        blocks = self.doc.blocks()
+        last = max((b.index for b in blocks if any(map(is_concrete, b.patterns))), default=0)
+        self.doc.lines[:] = move_shared(self.doc, [], patterns, share_places(blocks, last)[0]).lines
+
+    def type_patterns(self, title: str, text: str, tip: str) -> list[str] | None:
+        """Ask which hosts, by name or wildcard, and list the ones that match while they type. None if they back out."""
+        hosts = list({r.alias: r for r in self.rows if r.alias}.values())
+        names, at = {r.alias or "" for r in hosts}, 0
+
+        def paint(item: Item | None) -> tuple[int, int, int, int]:
+            """The text being typed, how many hosts it covers, and what the wildcards mean."""
+            w = self.scr.getmaxyx()[1]
+            help: list[Text] = [l for part in (
+                "* is any text, also none. ? is exactly one character. So web* covers web1 and web-new, web? only web1.",
+                "Put spaces between several. !name leaves one out.", tip) for l in wrap(part, w - 4)]
+            y, height = self.frame(title, "Enter go on  Ctrl-U clear  Esc cancel", "", "Names and wildcards", help, len(help))
+            x = self.put(1, "Hosts: ", self.accent, 1)
+            x = self.put(1, cut_start(text, w - x - 2), 0, x)
+            self.caret = 1, x
+            self.put(y, f"{len(items)} of {count_hosts(len(hosts))} match" if words else
+                     f"Type names or a wildcard, like web*. You have {count_hosts(len(hosts))}.", self.dim, 3)
+            return y + 1, 1, height - 1, w - 2
+
+        with self.layer():
+            while True:
+                words = split_args(text)
+                shown = [r for r in hosts if host_matches(words, r.alias or "")] if words else hosts
+                items = [Item(pad(r.label, LABEL - 1) + " " + r.hostname) for r in shown]
+                at, key = self.menu(items, paint, at, typing=True)
+                if key == ESC:
+                    return None
+                if key in ENTER:
+                    error = patterns_error(words, names)
+                    if not error:
+                        return words
+                    self.message(error)
+                elif self.typed(text, key) != text:
+                    text, at = self.typed(text, key), 0
 
     Names = set[str]  # further down set is our own method, so hints can't say it
 
@@ -10663,6 +11417,15 @@ class App:
             old = [n for n in block.patterns if is_concrete(n) and n not in names]
             new = [n for n in names if is_concrete(n) and n not in block.patterns]
             behind = self.dependents(old, block)
+            # a block's first name stands for the ones that are new to it
+            moves = dict(self.leaving(old, {index}))
+            stays = next((n for n in block.patterns if is_concrete(n) and n in names), None)
+            if new and (old or stays):
+                was = old[0] if old else stays or ""
+                moves[was] = ([] if was in moves else [was]) + new
+            wide = [b for b in self.doc.blocks() if b.options and b.patterns not in (["*"], block.patterns)
+                    and len(old) == len(new) == 1 and not all(map(is_concrete, b.patterns))
+                    and host_matches(b.patterns, old[0]) and not host_matches(b.patterns, new[0])]
             stuck = [b for b in behind if b.kind == "match"]
             behind = [b for b in behind if b.kind != "match"]
             follow = False
@@ -10678,7 +11441,8 @@ class App:
 
             def change() -> None:
                 """Rename the host, and in the Jump through of the ones behind it if they said so."""
-                set_patterns(self.doc, self.doc.blocks()[index], names)
+                follow_names(self.doc, self.sources, lambda: set_patterns(
+                    self.doc, self.doc.blocks()[index], names), moves)
                 blocks = self.doc.blocks()  # each one only changes its own line, so these stay good
                 for b in behind if follow else []:
                     b = blocks[b.index]
@@ -10696,11 +11460,14 @@ class App:
                     if left:
                         why = "only wildcards match" if self.loosely(name, block) else "is gone"
                         notes.append(f"{self.who_jumps(left)} {name}, which {why} now.")
+                if wide:
+                    notes.append(f"{new[0]} no longer gets the shared settings of {self.block_names(wide)}, "
+                                 "its new name doesn't match.")
                 if stuck and notes:
                     were = "wasn't" if len(stuck) == 1 else "weren't"
                     notes.append(f"{self.block_names(stuck)} {were} updated, Match blocks are read-only.")
                 if notes:
-                    self.message(" ".join(notes), good=follow and not stuck)
+                    self.message(" ".join(notes), good=follow and not stuck and not wide)
                 return
 
     def edit_field(self, index: Index, field: Field, alias: str | None) -> None:
@@ -13274,7 +14041,8 @@ class App:
             docs = [self.doc] + [s.doc for s in self.sources]
             linenos = {id(l): n for d in docs for n, l in enumerate(d.lines, 1)}
             captions = [f"{r.label}, line {linenos[id(r.block.header)]}" +
-                        (f" of {tilde(r.source)}, read-only" if r.source and head != self.section(r) else "")
+                        (f" of {tilde(r.source)}, read-only" if r.source and head != self.section(r) else "") +
+                        (". R shows who uses it" if not r.alias and not r.source and r.block.kind == "host" else "")
                         for r, head in zip(rows, heads)]
             # underlined, bold alone hardly shows on some terminals
             mark = self.accent | curses.A_UNDERLINE
@@ -13396,6 +14164,10 @@ class App:
             self.delete(next(iter(self.marked()), row))
         elif key == "o":
             self.pick_order()
+        elif key == "r" and self.marked():
+            self.share_marked()
+        elif key == "r":
+            self.share_row(row)
         elif key == "b":
             self.show_backups()
         elif key == "t":

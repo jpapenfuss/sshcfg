@@ -115,7 +115,7 @@ class CommandTests(WaysCase):
     def test_key_with_everything_else(self):
         _, got = self.result(CONFIG, m.Way(key=self.new, user="root", jump="a,x@b:23", port="1:h:2", debug=True))
         self.assertEqual((got["identityfile"], got["user"], got["localforward"]),
-                         ([self.new], ["root"], ["1 [h]:2", "8080 [localhost]:80"]))
+                         ([self.new], ["root"], ["[localhost]:1 [h]:2", "8080 [localhost]:80"]))
         self.assertEqual(got["proxycommand"], [f'ssh -v -F {self.config} -J a -l x -p 23 -W "[%h]:%p" -- b'])
 
     def test_keys_switched_off_in_the_config(self):
@@ -160,7 +160,7 @@ class CommandTests(WaysCase):
     def test_forwards_only(self):
         args, got = self.result(CONFIG + "  ClearAllForwardings yes\n", m.Way(do="forward", port="1:h:2", key=self.new))
         self.assertIn("-N", args)
-        self.assertEqual((got["sessiontype"], got["localforward"]), (["none"], ["1 [h]:2", "8080 [localhost]:80"]))
+        self.assertEqual((got["sessiontype"], got["localforward"]), (["none"], ["[localhost]:1 [h]:2", "8080 [localhost]:80"]))
 
     def test_a_forward_stays_on_this_machine(self):
         _, got = self.result("GatewayPorts yes\n", m.Way(port="5432:localhost:5432"))
@@ -339,7 +339,7 @@ class ScreenTests(EditCase):
         self.type(t, "99999")
         t.wait_for("Ports go from 1 to 65535")
         self.type(t, "5432")
-        t.wait_for("ssh -F ~/.ssh/config -N -L 5432:localhost:5432 -- bastion")
+        t.wait_for("ssh -F ~/.ssh/config -N -L localhost:5432:localhost:5432 -- bastion")
         t.send("\r", "stay open until you press Ctrl-C")
 
     def test_sftp(self):
