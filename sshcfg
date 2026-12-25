@@ -3234,7 +3234,7 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         if {"password", "keyboard-interactive"} & set(ways):
             tried = f" It didn't take {few(keys)}." if keys and not good else ""
             return Verdict("asks", f"{whose}needs a password",
-                           f"{by} answers, and asks for one when you connect.{tried}{cant}")
+                           f"{by} answers, and asks for a password when you connect.{tried}{cant}")
         if hop:
             return Verdict("fails", "jump host refused your key", f"{by} only takes keys, and yours isn't one it "
                            "knows. Test or edit it by itself.", "proxyjump")
