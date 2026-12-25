@@ -3334,6 +3334,35 @@ def move_shared(doc: Document, picks: list[Common], to: list[str] | int, place: 
     return new
 
 
+def moved_lines(old: Document, new: Document) -> list[str]:
+    """changes() for a document made from old by moving lines, going by which ones they are.
+
+    Hosts have lines in common here, and a plain diff would pair up one host's with another's.
+    """
+    was, now = {id(l) for l in old.lines}, {id(l) for l in new.lines}
+    out: list[str] = []
+    i = j = 0
+    head, shown = "", True  # the host we're in, and if it's in out yet. The top of the file has no name to show
+    while i < len(old.lines) or j < len(new.lines):
+        if i < len(old.lines) and id(old.lines[i]) not in now:
+            sign, line = "-", old.lines[i]
+            i += 1
+        elif j < len(new.lines) and id(new.lines[j]) not in was:
+            sign, line = "+", new.lines[j]
+            j += 1
+        else:  # what stays is in the same order in both
+            sign, line = "", new.lines[j]
+            i, j = i + 1, j + 1
+        if line.kind == "header":
+            head, shown = line.raw.strip(), bool(sign)
+        if sign and line.kind == "option" and not shown:
+            out.append(" " + head)
+            shown = True
+        if sign:
+            out.append(sign + line.raw.rstrip("\r\n"))
+    return out
+
+
 def write_into(doc: Document, block: Block, sources: list[Source], names: list[str]) -> Document:
     """A new document without that block, where each of the names has the settings itself that it got from there.
 
@@ -7408,7 +7437,9 @@ class App:
             f"ssh agrees{'' if asked >= len(set(touched)) else f' for the {asked} it was asked about'}."
             if asked else f"That's by sshcfg's own count, ssh wasn't asked{why}.")
         self.message(f"{said}{also and ' ' + also}", good=bool(asked) and not also)
-        return self.confirm(title, self.color_changes(new), {"y": yes, "n": "cancel"}) == "y"
+        colors = {"+": self.good, "-": self.bad}
+        lines: list[Text] = [[(l, colors.get(l[0], self.dim))] for l in moved_lines(self.doc, new)]
+        return self.confirm(title, lines, {"y": yes, "n": "cancel"}) == "y"
 
     def ask_same(self, new: Document, names: list[str]) -> tuple[list[str], int]:
         """Have ssh print its settings for these hosts, with the config as it is and with new.

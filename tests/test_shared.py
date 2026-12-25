@@ -178,6 +178,13 @@ Host *
         self.assertEqual(differ(text, moved(text, ["user"], ["web-*"])), {"web-1": ["user"], "web-2": ["user"]})
         self.assertEqual(differ(text, moved(text, ["user"], ["web-*"], 1)), {})
 
+    def test_diff_goes_by_host(self):
+        text = "Host a\n User x\nHost b\n User x\n"
+        new = m.move_shared(d := doc(text), commons(d, "a", "b"), ["a", "b"])
+        self.assertEqual(m.moved_lines(d, new), [" Host a", "- User x", " Host b", "- User x", "+", "+Host a b", "+ User x"])
+        back = m.write_into(new, new.blocks()[3], [], ["a", "b"])
+        self.assertEqual(m.moved_lines(new, back), [" Host a", "+ User x", " Host b", "+ User x", "-Host a b", "- User x"])
+
     def test_and_back(self):
         d = doc(HOSTS)
         shared = moved(HOSTS, ["user", "identityfile"], ["web-*"])
