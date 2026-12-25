@@ -1,11 +1,14 @@
+from __future__ import annotations
+
 import os
 import subprocess
 import sys
 import tempfile
 import unittest
+from typing import Any
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 
 m = load()
@@ -23,7 +26,7 @@ class SessionTests(EditCase):
         self.base = f"Include {self.home}/conf.d/*\nHost bastion\n  Port 1\n"
         write(self.inc, "Host inner\n")
 
-    def port(self, t, value):
+    def port(self, t: Tui, value: str) -> str:
         """From the list: change the port, stay in the form."""
         t.send("e", "Esc back")
         self.pick(t, "Port")
@@ -31,10 +34,11 @@ class SessionTests(EditCase):
         t.wait_for(f"> Port {value}")
         return t.redraw()
 
-    def back(self, t):
+    def back(self, t: Tui) -> None:
         t.send("\x1b", "Q quit")
 
-    def ran(self):
+    def ran(self) -> bool:
+        """Whether ssh ran the config's command."""
         return os.path.exists(self.marker)
 
     def test_include_gains_match_exec(self):
@@ -135,7 +139,7 @@ class SessionTests(EditCase):
 
 
 class QuestionTests(unittest.TestCase):
-    def answer(self, before, after):
+    def answer(self, before: bytes, after: bytes) -> bool:
         """What ask_match_exec() makes of keys typed before and after it asks."""
         ours, theirs = os.openpty()
         self.addCleanup(os.close, ours)
@@ -193,7 +197,7 @@ class GateTests(unittest.TestCase):
     def test_include_changes_after_the_scan(self):
         real = m.load_includes
 
-        def late(*args):
+        def late(*args: Any) -> Any:
             found = real(*args)
             write(self.inc, self.trap)
             return found

@@ -1,11 +1,14 @@
 """Settings several hosts share: moving them there and back must not change what any host gets."""
+from __future__ import annotations
+
 import os
 import random
 import subprocess
 import tempfile
 import unittest
+from typing import Container
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_bulk import BulkCase
 
 m = load()
@@ -33,18 +36,20 @@ Host *
 """
 
 
-def commons(d, *names):
+def commons(d: m.Document, *names: str) -> list[m.Common]:
     return m.common_settings([b for b in d.blocks() if set(b.patterns) & set(names)])
 
 
-def moved(text, picks, to, place=0):
+def moved(text: str, picks: Container[str], to: list[str] | int, place: int = 0) -> m.Document:
+    """The file after sharing some options of the first two hosts. See move_shared() and share_places()."""
     d = doc(text)
     blocks = d.blocks()
     found = [c for c in m.common_settings(blocks[1:3]) if c.key in picks]
     return m.move_shared(d, found, to, m.share_places(blocks, 2)[place])
 
 
-def differ(a, b):
+def differ(a: str | m.Document, b: str | m.Document) -> dict[str, list[str]]:
+    """Hosts that get something else in b than in a, and which options."""
     a, b = (doc(x) if isinstance(x, str) else x for x in (a, b))
     names = m.every_name(a, [])
     return m.compare_gets(m.Ledger(a, []), m.Ledger(b, []), names)
@@ -68,7 +73,7 @@ class LedgerTests(unittest.TestCase):
                          {"a": ["proxyjump"]})
 
     def test_past_a_match_that_asks_about_it(self):
-        def text(header, key):
+        def text(header: str, key: str) -> tuple[str, str]:
             return f"Host a\n {key} x\nMatch {header}\n Port 1\n", f"Host a\nMatch {header}\n Port 1\nHost a\n {key} x\n"
         self.assertEqual(differ(*text("user x", "User")), {"a": ["user"]})
         self.assertEqual(differ(*text("exec true", "User")), {"a": ["user"]})
@@ -214,7 +219,7 @@ class PatternTests(unittest.TestCase):
 class RowTests(unittest.TestCase):
     TEXT = "Host a\n User x\nHost b\n User y\nHost a b\n Port 1\n"
 
-    def rows(self, d):
+    def rows(self, d: m.Document) -> list[tuple[str | None, str]]:
         return [(r.alias, r.label) for r in m.host_rows(d, [])]
 
     def test_a_list_of_hosts_is_one_shared_row(self):
@@ -237,7 +242,8 @@ class RowTests(unittest.TestCase):
 class ProofTests(unittest.TestCase):
     """Random configs: whenever our comparison says a move is safe, ssh has to agree."""
 
-    def ssh(self, path, name):
+    def ssh(self, path: str, name: str) -> bytes:
+        """What ssh -G prints for name."""
         run = subprocess.run(["ssh", "-T", "-G", "-F", path, "--", name], stdin=subprocess.DEVNULL, capture_output=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         return run.stdout
@@ -250,7 +256,7 @@ class ProofTests(unittest.TestCase):
         safe = unsafe = 0
         with tempfile.TemporaryDirectory() as tmp:
             for n in range(80):
-                def body(k):
+                def body(k: int) -> str:
                     return "".join(f" {o}\n" for o in rnd.sample(options, k))
                 text = "".join(f"Host {h}\n HostName {h}.lan\n{body(5)}\n" for h in ("w1", "w2", "w3"))
                 text += rnd.choice(["", "Host w*\n" + body(2), "Match user x\n" + body(1), "Match host w1.lan\n" + body(2),
@@ -273,12 +279,13 @@ class ProofTests(unittest.TestCase):
 
 
 class SharedCase(BulkCase):
-    def marked(self, keys, text=HOSTS, **env):
+    def marked(self, keys: str, text: str = HOSTS, **env: str) -> Tui:
         return super().marked(keys, text, **env)
 
 
 class ShareTests(SharedCase):
-    def share(self, keys="  r", text=HOSTS, **env):
+    def share(self, keys: str = "  r", text: str = HOSTS, **env: str) -> Tui:
+        """At the list of what the marked hosts have in common."""
         t = self.marked(keys, text, **env)
         t.wait_for("The same on all of them")
         return t

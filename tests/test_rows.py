@@ -1,16 +1,19 @@
 """What fits on a line: narrow terminals, wide characters, popups next to their row."""
+from __future__ import annotations
+
 import os
 import re
 import unittest
 
-from helpers import Term, load, write
+from helpers import Term, Tui, load, write
 from test_edit import EditCase
 
 m = load()
 
 
 class EmulatorTests(unittest.TestCase):
-    def term(self, data):
+    def term(self, data: str) -> Term:
+        """A tiny terminal that got data."""
         t = Term(2, 10)
         t.feed(data.encode())
         return t
@@ -43,24 +46,25 @@ CJK = "\u6f22\u5b57\u30db\u30b9\u30c8"
 
 
 class RowCase(EditCase):
-    def size(self, t, cols, rows):
+    def size(self, t: Tui, cols: int, rows: int) -> None:
         t.resize(rows, cols)
         t.redraw()
 
-    def form(self, text, cols, rows=24, host="web1"):
+    def form(self, text: str, cols: int, rows: int = 24, host: str = "web1") -> Tui:
+        """In a host's form, in a window of that size."""
         t = self.edit(host, text)
         self.size(t, cols, rows)
         return t
 
-    def row(self, t, label):
+    def row(self, t: Tui, label: str) -> str:
         """The row's text from its label on, without the scroll mark."""
         line = next(l for l in t.term.grid if "".join(l[3:]).startswith(label))
         return "".join(line[3:-2]).rstrip()
 
-    def value(self, t, label):
+    def value(self, t: Tui, label: str) -> str:
         return self.row(t, label)[m.LABEL:]
 
-    def box(self, t):
+    def box(self, t: Tui) -> tuple[int, int]:
         """First and last row of the popup, its edges have to be straight."""
         grid = t.term.grid
         top = max(i for i, l in enumerate(grid) if "\u250c" in l)
@@ -70,7 +74,7 @@ class RowCase(EditCase):
             self.assertEqual((line[left], line[right]), ("\u2502", "\u2502"), "\n".join(t.lines()))
         return top, end
 
-    def selected(self, t):
+    def selected(self, t: Tui) -> int:
         return next(i for i, l in enumerate(t.term.grid) if l[1] == ">")
 
 
@@ -126,12 +130,13 @@ class StatusTests(RowCase):
 
 
 class FooterTests(RowCase):
-    def footer(self, t):
+    def footer(self, t: Tui) -> list[str]:
         """Lines from the one with the first hint on."""
         lines = [l.strip() for l in t.lines()]
         return lines[max(i for i, l in enumerate(lines) if l.startswith(("Enter ", "/ find"))):]
 
-    def check(self, t, *hints):
+    def check(self, t: Tui, *hints: str) -> None:
+        """The footer has these hints on one line, and splits evenly in a narrower window."""
         self.size(t, 80, 24)
         self.assertEqual(len(self.footer(t)), 1, self.footer(t))
         for hint in hints:
@@ -169,7 +174,8 @@ class FooterTests(RowCase):
 
 
 class PopupTests(RowCase):
-    def beside(self, t):
+    def beside(self, t: Tui) -> None:
+        """The popup is right above or below the selected row, not on it."""
         top, end = self.box(t)
         row = self.selected(t)
         self.assertFalse(top <= row <= end, "\n".join(t.lines()))
@@ -273,7 +279,8 @@ class ColorTests(RowCase):
     RED, GREEN, YELLOW, MAGENTA = "31", "32", "33", "35"
     TERM = {"TERM": "xterm-256color", "NO_COLOR": "", "COLORFGBG": ""}
 
-    def color(self, t, text):
+    def color(self, t: Tui, text: str) -> str:
+        """The color text is in, as the number the terminal gets."""
         t.redraw()
         screen = t.out[max(t.out.rfind(b"\x1b[H\x1b[J"), t.out.rfind(b"\x1b[H\x1b[2J")):].decode()
         self.assertIn(text, screen)

@@ -1,7 +1,10 @@
 """Where the features about keys, failures, groups and notes lead to each other."""
+from __future__ import annotations
+
 import os
 import stat
 import unittest
+from typing import Any
 
 from helpers import doc, load, write
 from test_focus import ListCase
@@ -33,7 +36,8 @@ class KeyScreenTests(InstallCase):
 
 
 class AdviceTests(unittest.TestCase):
-    def advice(self, *methods, **more):
+    def advice(self, *methods: str, **more: Any) -> list[m.Try]:
+        """What to try when the server only takes these methods. more goes to Failure."""
         f = m.Failure("denied", "web1", "web1", user="deploy", methods=methods, **more)
         return m.advise(f, lambda key: "", "")[2]
 

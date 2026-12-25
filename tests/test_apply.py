@@ -1,4 +1,6 @@
 """App.apply() when things go wrong halfway."""
+from __future__ import annotations
+
 import unittest
 from unittest import mock
 
@@ -8,7 +10,8 @@ m = load()
 
 
 class ApplyTests(unittest.TestCase):
-    def app(self):
+    def app(self) -> m.App:
+        """An App with just enough in it for apply()."""
         app = m.App.__new__(m.App)
         app.doc, app.store, app.note, app.focus = doc("Host a\n"), mock.Mock(), "", None
         app.problems, app.rows = [], []
@@ -17,7 +20,7 @@ class ApplyTests(unittest.TestCase):
     def test_unexpected_error_undoes_the_edit(self):
         app = self.app()
 
-        def change():
+        def change() -> None:
             app.doc.lines.clear()
             raise StopIteration
         self.assertFalse(app.apply(change, None))

@@ -1,8 +1,10 @@
 """Someone who only knows ssh user@ip."""
+from __future__ import annotations
+
 import os
 import unittest
 
-from helpers import load, write
+from helpers import Tui, load, write
 from test_edit import EditCase
 
 m = load()
@@ -52,7 +54,8 @@ class WordingTests(EditCase):
 
 
 class KeyTests(EditCase):
-    def open(self):
+    def open(self) -> Tui:
+        """In the key picker of a host that has nothing set."""
         t = self.edit("a", "Host a\n")
         self.pick(t, "Private keys")
         t.wait_for("Enter a path...")

@@ -1,4 +1,6 @@
 """The keys screen: what it knows about key files, and what it does with them."""
+from __future__ import annotations
+
 import os
 import shutil
 import signal
@@ -6,15 +8,17 @@ import subprocess
 import tempfile
 import time
 import unittest
+from typing import Any
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 
 m = load()
 
 
-def keygen(path, kind="ed25519", secret="", *more):
+def keygen(path: str, kind: str = "ed25519", secret: str = "", *more: str) -> str:
+    """Make a real key. secret is its passphrase. Returns path."""
     subprocess.run(["ssh-keygen", "-q", "-t", kind, "-N", secret, "-C", "me@home", "-f", path, *more], check=True,
                    stdin=subprocess.DEVNULL)
     return path
@@ -30,15 +34,18 @@ class Case(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def fake(self, name):
+    def fake(self, name: str) -> str:
+        """A file that looks like a private key, but isn't a valid one. Returns its path."""
         return write(f"{self.ssh}/{name}", "-----BEGIN OPENSSH PRIVATE KEY-----\nxx\n")
 
-    def scan(self, text="", *included, listed=True):
+    def scan(self, text: str = "", *included: str, listed: bool = True) -> dict[str, m.KeyFile]:
+        """The keys it finds, by how the config spells them. included are the texts of included files."""
         d = doc(text)
         sources = [m.Source(f"{self.home}/inc{n}", doc(t), listed) for n, t in enumerate(included)]
         return {k.value: k for k in m.scan_keys(self.ssh, d, sources, m.host_rows(d, sources))}
 
-    def uses(self, key):
+    def uses(self, key: m.KeyFile) -> list[tuple[str, str]]:
+        """Who uses it, and where they get it from."""
         return [(u.name, u.via) for u in key.uses.values()]
 
 
@@ -74,7 +81,7 @@ class ReadingTests(Case):
         self.assertEqual(len(m.key_head(path)), 100)
         real, opened = open, []
 
-        def spy(name, *args, **kw):
+        def spy(name: str, *args: Any, **kw: Any) -> Any:
             opened.append((name, kw.get("buffering")))
             return real(name, *args, **kw)
         with mock.patch("builtins.open", spy):
@@ -142,7 +149,8 @@ class UseTests(Case):
 
 
 class StateTests(Case):
-    def state(self, value):
+    def state(self, value: str) -> tuple[str, bool]:
+        """What's wrong with a key, and whether it can fix that."""
         key = next(iter(self.scan(f"Host a\n  IdentityFile {value}\n").values()))
         return key.state, key.fixable
 
@@ -187,16 +195,18 @@ class ScreenTests(EditCase):
         self.key = keygen(self.ssh_dir + "/id_work", "ed25519", "hunter22")
         keygen(self.ssh_dir + "/spare")
 
-    def keys(self, text=TEXT, before="", **env):
+    def keys(self, text: str = TEXT, before: str = "", **env: str) -> Tui:
+        """On the keys screen. before are keys to press in the list first."""
         t = self.start(text, **env)
         t.send(before + "K", "> Keys")
         return t
 
-    def agent(self):
+    def agent(self) -> str:
+        """Start an ssh-agent of our own. Returns its socket."""
         sock = self.home + "/agent"
         proc = subprocess.Popen(["ssh-agent", "-D", "-a", sock], stdout=subprocess.DEVNULL)
 
-        def stop():
+        def stop() -> None:
             proc.send_signal(signal.SIGTERM)
             proc.wait()
         self.addCleanup(stop)
@@ -205,7 +215,8 @@ class ScreenTests(EditCase):
             time.sleep(0.02)
         return sock
 
-    def held(self, sock):
+    def held(self, sock: str) -> str:
+        """The public keys in that agent."""
         return subprocess.run(["ssh-add", "-L"], env={**os.environ, "SSH_AUTH_SOCK": sock}, capture_output=True,
                               text=True).stdout
 

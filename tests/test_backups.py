@@ -1,10 +1,12 @@
+from __future__ import annotations
+
 import os
 import re
 import tempfile
 import time
 import unittest
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 
 m = load()
@@ -14,7 +16,8 @@ OLD = f"Host web1\n  HostName 10.0.0.5\n\n{WEB3}\nHost db\n  Port 2200\n\nHost *
 NOW = OLD.replace(WEB3 + "\n", "")
 
 
-def put_back(now, old, name):
+def put_back(now: str, old: str, name: str) -> str:
+    """The file after bringing one host back from old."""
     now, old = doc(now), doc(old)
     m.put_back(now, old, next(b.index for b in old.blocks() if name in b.patterns))
     return now.to_bytes().decode()
@@ -102,7 +105,8 @@ class PutBackTests(unittest.TestCase):
         self.assertEqual(m.what_changed(doc(old), doc(now))[0], "only spacing or comments")
         self.assertEqual(m.lost_hosts(doc(old), doc(now)), [])
 
-    def delete(self, text, name):
+    def delete(self, text: str, name: str) -> str:
+        """The file after deleting a host the way the UI does, so it leaves shared settings too."""
         d = doc(text)
         m.follow_names(d, [], lambda: m.delete_block(d, next(b for b in d.blocks() if b.patterns == [name])), {name: []})
         return d.to_bytes().decode()
@@ -137,18 +141,21 @@ class FileTests(unittest.TestCase):
         self.dir = os.path.realpath(tmp.name)
         self.path = write(os.path.join(self.dir, "config"), NOW)
 
-    def store(self, path=None):
+    def store(self, path: str | None = None) -> m.Store:
+        """A Store for the config, or for another file."""
         s = m.Store(path or self.path)
         self.addCleanup(s.close)
         return s
 
-    def add(self, name, text="x", mtime=None, where=None):
+    def add(self, name: str, text: str = "x", mtime: float | None = None, where: str | None = None) -> str:
+        """Write a file next to the config, or in the folder where. Returns its path."""
         path = write(os.path.join(where or self.dir, name), text)
         if mtime:
             os.utime(path, (mtime, mtime))
         return path
 
-    def names(self, store=None):
+    def names(self, store: m.Store | None = None) -> list[str]:
+        """The backups it finds, newest first."""
         return [b.name for b in (store or self.store()).backups()]
 
     def test_only_exact_names_and_regular_files(self):
@@ -173,7 +180,7 @@ class FileTests(unittest.TestCase):
     def test_clocks_going_back(self):
         old = os.environ.get("TZ")
 
-        def restore():
+        def restore() -> None:
             os.environ.pop("TZ") if old is None else os.environ.update(TZ=old)
             time.tzset()
         self.addCleanup(restore)
@@ -236,15 +243,18 @@ class FileTests(unittest.TestCase):
 
 
 class ScreenTests(EditCase):
-    def backup(self, stamp, text):
+    def backup(self, stamp: str, text: str | bytes) -> str:
+        """Add a backup. stamp is the time in its name."""
         return write(os.path.join(self.ssh_dir, ".config.bak-" + stamp), text)
 
-    def open(self, text=NOW, **env):
+    def open(self, text: str = NOW, **env: str) -> Tui:
+        """On the backups screen."""
         t = self.start(text, **env)
         t.send("b", "What changed next")
         return t
 
-    def three(self):
+    def three(self) -> None:
+        """Three backups, each different from the next."""
         self.backup("20260101-100000", OLD.replace("2200", "1"))
         self.backup("20260201-100000", OLD)
         self.backup("20260301-100000", NOW)

@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import unittest
 
@@ -10,17 +12,18 @@ LONG = ("billing server, ask Sam before rebooting because the nightly export hol
         "ledger and nobody has fixed that since the move")
 
 
-def host(d, alias="web"):
+def host(d: m.Document, alias: str = "web") -> m.Block:
     return next(b for b in d.blocks() if alias in b.patterns)
 
 
-def note(text, alias="web"):
+def note(text: str, alias: str = "web") -> list[str]:
     d = doc(text)
     return m.get_note(d, host(d, alias))
 
 
 class ReadTests(unittest.TestCase):
-    def above(self, *lines):
+    def above(self, *lines: str) -> list[str]:
+        """The note of a host with these lines above it."""
         return note("Port 1\n\n" + "".join(l + "\n" for l in lines) + "Host web\n  User x\n")
 
     def test_comment_above_the_host(self):
@@ -88,7 +91,8 @@ class ReadTests(unittest.TestCase):
 
 
 class WriteTests(unittest.TestCase):
-    def set(self, old, text, want, alias="web"):
+    def set(self, old: str, text: str, want: str, alias: str = "web") -> None:
+        """Replace a host's note, compare the whole file and read the note back."""
         d = m.Document.from_bytes(old.encode("utf-8", "surrogateescape"))
         m.set_note(d, host(d, alias), text)
         self.assertEqual(d.to_bytes().decode("utf-8", "surrogateescape"), want)

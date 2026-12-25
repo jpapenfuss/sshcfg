@@ -1,4 +1,6 @@
 """Other people's machines: old ssh, odd locales, cut-down curses."""
+from __future__ import annotations
+
 import os
 import shutil
 import unittest
@@ -43,7 +45,8 @@ curses.initscr = lambda: window(real())
 
 
 class ChoiceTests(EditCase):
-    def choices(self):
+    def choices(self) -> str:
+        """The screen with what an option can be."""
         t = self.edit("web1")
         self.pick(t, "Public key login")
         t.wait_for("(unset)")

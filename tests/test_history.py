@@ -1,7 +1,9 @@
+from __future__ import annotations
+
 import os
 import unittest
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_focus import ABC, ListCase
 
 m = load()
@@ -11,7 +13,8 @@ WILD = "Host web*\n  User top\n  LocalForward 1 a:1\n\nHost web1\n  User deploy\
        "Host *\n  Compression yes\n  LocalForward 2 b:2\n"
 
 
-def words(what, before, after):
+def words(what: str, before: str, after: str) -> str:
+    """How the history puts an edit called what."""
     return m.in_words(what, *m.line_diff(doc(before).lines, doc(after).lines))
 
 
@@ -53,7 +56,8 @@ class WordsTests(unittest.TestCase):
 
 
 class HistoryCase(ListCase):
-    def port(self, t, host, value):
+    def port(self, t: Tui, host: str, value: str) -> None:
+        """From the list: change a host's port, and go back there."""
         self.pick(t, host, "e")
         self.pick(t, "Port")
         self.type(t, value)
@@ -164,10 +168,11 @@ class RedoTests(HistoryCase):
 
 
 class HistoryTests(HistoryCase):
-    def rows(self, t):
+    def rows(self, t: Tui) -> list[str]:
         return [l.strip(" >") for l in t.lines()[2:12]]
 
-    def three(self):
+    def three(self) -> Tui:
+        """On the history screen after three edits."""
         t = self.start(ABC)
         self.port(t, "a", "11")
         self.port(t, "b", "22")
@@ -247,7 +252,8 @@ class HistoryTests(HistoryCase):
 
 
 class JumpTests(ListCase):
-    def form(self, host="web1", text=WILD):
+    def form(self, host: str = "web1", text: str = WILD) -> Tui:
+        """In a host's form."""
         t = self.start(text)
         self.pick(t, host, "e")
         t.wait_for("Esc back")

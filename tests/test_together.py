@@ -1,4 +1,6 @@
 """Where one feature meets another."""
+from __future__ import annotations
+
 import os
 import unittest
 
@@ -9,7 +11,8 @@ m = load()
 
 
 class HeadingTests(unittest.TestCase):
-    def delete(self, text, name):
+    def delete(self, text: str, name: str) -> str:
+        """The file after deleting a host."""
         d = doc(text)
         m.delete_block(d, next(b for b in d.blocks() if name in b.patterns))
         return d.to_bytes().decode()

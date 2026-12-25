@@ -1,10 +1,12 @@
 """Every option has a description, and a way to find it without knowing its name."""
+from __future__ import annotations
+
 import re
 import subprocess
 import textwrap
 import unittest
 
-from helpers import load
+from helpers import Tui, load
 from test_edit import EditCase
 
 m = load()
@@ -66,7 +68,8 @@ class DescriptionTests(unittest.TestCase):
 
 
 class AddTests(EditCase):
-    def open(self, text="Host a\n  Port 1\n"):
+    def open(self, text: str = "Host a\n  Port 1\n") -> Tui:
+        """In the prompt of Add an option."""
         t = self.edit("a", text)
         self.pick(t, "Add an option")
         t.wait_for("Esc cancel")

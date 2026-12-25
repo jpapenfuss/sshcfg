@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 import os
 import subprocess
 import unittest
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 
 m = load()
@@ -14,7 +16,8 @@ NOT_UPDATED = "Match user git wasn't updated, Match blocks are read-only"
 
 
 class ParseTests(EditCase):
-    def ssh_says(self, value):
+    def ssh_says(self, value: str) -> str:
+        """What ssh makes of a ProxyJump."""
         path = write(self.config, f"Host t\n  ProxyJump {value}\n")
         out = subprocess.run(["ssh", "-G", "-F", path, "t"], capture_output=True, text=True,
                              env={**os.environ, "HOME": self.home})
@@ -54,7 +57,8 @@ class ParseTests(EditCase):
 
 
 class DeleteTests(EditCase):
-    def delete(self, text, expect="Delete gate?"):
+    def delete(self, text: str, expect: str = "Delete gate?") -> str:
+        """The screen that asks before deleting gate."""
         t = self.start(text)
         self.pick(t, "gate", "d")
         t.wait_for(expect)
@@ -82,7 +86,8 @@ class DeleteTests(EditCase):
 
 
 class RenameTests(EditCase):
-    def rename(self, text, new="bast", expect=None):
+    def rename(self, text: str, new: str = "bast", expect: str | None = None) -> Tui:
+        """Give gate another name. expect is what shows up if that asks something."""
         t = self.edit("gate", text)
         self.pick(t, "Alias")
         self.type(t, new)

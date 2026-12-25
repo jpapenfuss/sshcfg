@@ -289,7 +289,8 @@ Host c
 Host *
 """
 
-    def forward(self, answer):
+    def forward(self, answer: str) -> Tui:
+        """Add a forward to marked hosts that have different ones, and answer the question that brings up."""
         t = self.marked("*e", self.TEXT)
         t.wait_for("3 marked hosts")
         self.pick(t, "Local forwards")

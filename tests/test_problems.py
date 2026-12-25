@@ -1,9 +1,12 @@
+from __future__ import annotations
+
 import os
 import random
 import subprocess
 import tempfile
 import time
 import unittest
+from typing import Any, Iterable
 from unittest import mock
 
 from helpers import doc, load, write
@@ -23,23 +26,26 @@ class Case(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def key(self, name, mode=0o600):
+    def key(self, name: str, mode: int = 0o600) -> str:
         return write(f"{self.home}/.ssh/{name}", "x", mode)
 
-    def find(self, text, *included, outdated=()):
+    def find(self, text: str, *included: str, outdated: Iterable[str] = ()) -> list[m.Finding]:
+        """All problems with a config. included are the texts of included files."""
         self.doc = doc(text)
         sources = [m.Source(f"/inc{n}", doc(t), True) for n, t in enumerate(included)]
         return m.find_mistakes(self.doc, sources, set(outdated))
 
-    def one(self, text, *included, **kw):
+    def one(self, text: str, *included: str, **kw: Any) -> m.Finding:
+        """The only problem with it."""
         found = self.find(text, *included, **kw)
         self.assertEqual(len(found), 1, [(f.where, f.what) for f in found])
         return found[0]
 
-    def none(self, text, *included, **kw):
+    def none(self, text: str, *included: str, **kw: Any) -> None:
+        """There's nothing wrong with it."""
         self.assertEqual([(f.where, f.what) for f in self.find(text, *included, **kw)], [])
 
-    def fixed(self, text, *included, **kw):
+    def fixed(self, text: str, *included: str, **kw: Any) -> str:
         """The file after the only fix, which has to take the problem away."""
         f = self.one(text, *included, **kw)
         self.assertTrue(f.fix, f)
@@ -275,7 +281,8 @@ class AgreesWithSsh(Case):
                "ProxyJump q@ab", "ProxyCommand x", "ServerAliveCountMax 5", "ServerAliveInterval 7", "Compression yes",
                "Compression no", "SetEnv A=1", "SetEnv B=1", "ControlMaster auto", "ControlPath ~/%C"]
 
-    def ssh(self, lines, name):
+    def ssh(self, lines: list[str], name: str) -> dict[str, list[str]]:
+        """What ssh does for name, by lowercase option. Just "loop" if its jumps go in a circle."""
         path = write(self.home + "/config", "".join(l + "\n" for l in lines))
         run = subprocess.run(["ssh", "-T", "-G", "-F", path, "--", name], stdin=subprocess.DEVNULL,
                              capture_output=True, text=True)
@@ -288,7 +295,8 @@ class AgreesWithSsh(Case):
             out.setdefault(key, []).append(value)
         return out
 
-    def compare(self, R):
+    def compare(self, R: random.Random) -> None:
+        """Make a random config, and check with ssh what we say about it."""
         lines = [R.choice(self.OPTIONS) for _ in range(R.choice([0, 0, 1]))]
         for _ in range(R.randint(1, 5)):
             lines.append("Host " + " ".join(R.sample(self.PATTERNS, R.choice([1, 1, 1, 2, 3]))))
@@ -309,7 +317,7 @@ class AgreesWithSsh(Case):
                 for name in self.NAMES:
                     self.assertEqual(self.ssh(without, name), real[name], f"line {n} isn't ignored\n{text}")
 
-        def leads(name):
+        def leads(name: str) -> bool:
             seen = []
             while name not in seen:
                 seen.append(name)
@@ -457,7 +465,8 @@ class ScreenTests(EditCase):
 
 
 class MoveDefaultsTests(unittest.TestCase):
-    def moved(self, text):
+    def moved(self, text: str) -> str:
+        """The file after moving its first block to the end."""
         d = doc(text)
         m.move_defaults(d, 1)
         return d.to_bytes().decode()

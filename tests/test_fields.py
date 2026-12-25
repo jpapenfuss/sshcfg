@@ -1,8 +1,11 @@
+from __future__ import annotations
+
 import os
 import subprocess
 import tempfile
 import textwrap
 import unittest
+from typing import Iterable
 
 from helpers import doc, load
 from test_edit import EditCase
@@ -11,7 +14,8 @@ m = load()
 
 
 class EditTests(unittest.TestCase):
-    def edit(self, text, key, values, want):
+    def edit(self, text: str, key: str, values: list[str], want: str) -> None:
+        """Set an option of the first host and compare the whole file."""
         d = doc(text); m.set_values(d, d.blocks()[1], key, values)
         self.assertEqual(d.to_bytes().decode(), want)
 
@@ -112,7 +116,7 @@ class TableTests(unittest.TestCase):
                 if "Bad configuration option" not in r.stderr:
                     self.assertEqual(r.returncode, 0, (f.name, c, r.stderr))
 
-    def ssh(self, *args):
+    def ssh(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["ssh", "-T", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
     def test_ssh_accepts_every_probe(self):
@@ -160,7 +164,8 @@ class TableTests(unittest.TestCase):
 class ProxyTests(unittest.TestCase):
     """ssh takes ProxyJump or ProxyCommand, whichever it reads first."""
 
-    def check(self, text, key, shadow, others=()):
+    def check(self, text: str, key: str, shadow: int | None, others: Iterable[str] = ()) -> None:
+        """For host a: the line number that beats its own value, and what it gets from others."""
         d = doc(text)
         b = next(b for b in d.blocks() if b.patterns == ["a"])
         line = m.find_shadow(d, b, key, "a")

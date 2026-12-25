@@ -1,12 +1,15 @@
 """Hosts from ssh commands: pasted ones and the ones in shell history."""
+from __future__ import annotations
+
 import os
 import subprocess
 import tempfile
 import time
 import unittest
+from typing import Iterable
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 from test_ui import CONFIG
 
@@ -17,7 +20,7 @@ KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\n"
 PASTE = "\x1b[200~{}\x1b[201~"
 
 
-def options(text):
+def options(text: str) -> dict[str, list[str]]:
     return m.read_command(text).options
 
 
@@ -131,7 +134,8 @@ class ReadTests(unittest.TestCase):
 
 
 class AliasTests(unittest.TestCase):
-    def suggest(self, host, taken=(), config=""):
+    def suggest(self, host: str, taken: Iterable[str] = (), config: str = "") -> str:
+        """The alias a new host gets, which has to be a valid one."""
         alias = m.suggest_alias(doc(config), m.read_command(f"ssh '{host}'"), set(taken))
         self.assertIsNone(m.alias_error(alias))
         return alias
@@ -159,7 +163,8 @@ class FindTests(unittest.TestCase):
     CONFIG = ("Host web1\n  HostName 10.0.0.5\n  User deploy\n  Port 2222\n"
               "Host db.x\nHost git\n  HostName %h.x\nHost me\n  HostName me.x\nHost *\n  User top\n")
 
-    def find(self, text):
+    def find(self, text: str) -> str | None:
+        """The host that a command already leads to, None if there's none."""
         d = doc(self.CONFIG)
         row = m.find_login(m.host_rows(d, []), m.read_command(text))
         return row and row.alias
@@ -181,10 +186,12 @@ class HistoryTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def put(self, name, text):
+    def put(self, name: str, text: str | bytes) -> str:
+        """Write a file in the home folder. Returns its path."""
         return write(os.path.join(self.home, name), text)
 
-    def texts(self):
+    def texts(self) -> list[str]:
+        """The commands it finds in the shell history, best first."""
         return [f.login.text for f in m.read_history(m.history_files())[0]]
 
     def test_files(self):
@@ -250,7 +257,8 @@ class HistoryTests(unittest.TestCase):
 
 
 class PasteTests(EditCase):
-    def paste(self, t, text):
+    def paste(self, t: Tui, text: str) -> None:
+        """Paste text as the name of a new host."""
         t.send("a", "New host")
         t.send("\x15" + PASTE.format(text))
         t.send("\r")
@@ -372,7 +380,8 @@ class ImportTests(EditCase):
     HISTORY = ("ssh jo@nas.lan\nssh deploy@10.0.0.5\nssh bastion\nssh -v -p 23 root@10.1.1.1 cat hunter2\n"
                "ssh -C jo@nas.lan\nssh -C jo@nas.lan\necho private\n")
 
-    def open(self, text=HISTORY, config=CONFIG):
+    def open(self, text: str = HISTORY, config: str = CONFIG) -> Tui:
+        """At the question before it reads the shell history. text is what's in there."""
         write(os.path.join(self.home, ".zsh_history"), text)
         t = self.start(config)
         t.send("i", "Read this to find hosts?")

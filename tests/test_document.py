@@ -1,18 +1,22 @@
+from __future__ import annotations
+
 import dataclasses
 import os
 import random
 import subprocess
 import tempfile
 import unittest
+from typing import Any, Callable, Iterable
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 
 m = load()
 
 
 class CopyTests(unittest.TestCase):
-    def copy(self, text, alias="a", new="b"):
+    def copy(self, text: str, alias: str = "a", new: str = "b") -> str:
+        """The file after copying a host."""
         d = doc(text)
         m.copy_host(d, next(b for b in d.blocks() if alias in b.patterns), new)
         return d.to_bytes().decode()
@@ -96,7 +100,8 @@ class ProxyTests(unittest.TestCase):
 
 
 class AddOptionTests(EditCase):
-    def add_other(self, t, name, value, expect=""):
+    def add_other(self, t: Tui, name: str, value: str, expect: str = "") -> None:
+        """Set an option that has no row. expect is what it says when it asks for the value."""
         self.pick(t, "Add an option")
         self.type(t, name)
         t.wait_for(expect)
@@ -115,8 +120,8 @@ class AddOptionTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host a\n  CertificateFile /1\n  CertificateFile /2\n")
 
-    def without_keychain(self):
-        # an ssh that isn't Apple's
+    def without_keychain(self) -> None:
+        """Make ssh turn down UseKeychain, as any but Apple's does."""
         ssh = os.path.join(self.bin, "ssh.sh")
         with open(ssh) as f:
             script = f.read()
@@ -160,14 +165,17 @@ IN_G = {"hostname", "user", "port", "compression", "loglevel", "identityfile", "
 class Fuzz:
     """One random config, one random edit, then compare."""
 
-    def __init__(self, seed, include):
+    def __init__(self, seed: int, include: str) -> None:
+        """Everything random comes from seed. include is a file for the config to include."""
         self.rng = random.Random(seed)
         self.include = include
 
-    def some(self, *choices):
+    def some(self, *choices: Any) -> Any:
+        """One of these."""
         return self.rng.choice(choices)
 
-    def option(self):
+    def option(self) -> str:
+        """A line with an option, in all kinds of spelling."""
         name = self.rng.choice(list(VALUES))
         value = self.rng.choice(VALUES[name])
         if name == "UserKnownHostsFile" and self.some(0, 0, 1):
@@ -177,11 +185,12 @@ class Fuzz:
         trail = self.some("", "", "", " ", " # note", "\t# caf\udce9 \"")
         return self.some(name, name, name.lower(), name.upper()) + self.some(" ", " ", "=", " = ", "\t") + value + trail
 
-    def config(self):
+    def config(self) -> bytes:
+        """A whole file, as messy as people write them."""
         rng, lines, names = self.rng, [], ["a", "bb", "c1", "d"]
         rng.shuffle(names)
 
-        def body(most):
+        def body(most: int) -> None:
             indent = self.some("", "  ", "    ", "\t")
             for _ in range(rng.randrange(most)):
                 kind = rng.random()
@@ -222,7 +231,7 @@ class Fuzz:
         text += self.some(eol, eol, eol + eol, "", "\r")
         return text.encode("utf-8", "surrogateescape")
 
-    def edit(self, d, block):
+    def edit(self, d: m.Document, block: m.Block) -> tuple[str, set[m.Line], str | None, dict[str, Any]]:
         """Do something to d. Returns what, the lines it may touch, and what ssh should say for which alias."""
         rng = self.rng
         alias = next((p for p in block.patterns if m.is_concrete(p)), None)
@@ -294,11 +303,12 @@ class Fuzz:
         return op, {self.before[d.lines.index(after)]}, None, {}
 
     @staticmethod
-    def owned(d, skip):
+    def owned(d: m.Document, skip: set[m.Line]) -> list[list[str]]:
         """Every block's lines, minus some, with line endings only where a line follows."""
         return [[l.raw.rstrip("\r\n") for l in d.lines[b.first:b.end] if l not in skip] for b in d.blocks()]
 
-    def run(self):
+    def run(self) -> None:
+        """Make a file, do one edit and check that nothing else changed."""
         self.data, self.out = data, _ = self.config(), b""
         d = m.Document.from_bytes(data)
         assert d.to_bytes() == data
@@ -367,8 +377,9 @@ class Fuzz:
                     (key, values, m.get_values(again.blocks()[block.index], key))
         self.check = d, block, alias, want
 
-    def ask_ssh(self, path):
-        def ask(data, alias):
+    def ask_ssh(self, path: str) -> None:
+        """Check the edit from run() with ssh. path is a file to use for that."""
+        def ask(data: bytes, alias: str) -> list[str]:
             write(path, data)
             r = subprocess.run(["ssh", "-G", "-F", path, "--", alias], stdin=subprocess.DEVNULL,
                                capture_output=True)
@@ -404,7 +415,7 @@ class Fuzz:
                 assert said == values[:1], (key, values, said)
 
 
-    def markers(self, ask):
+    def markers(self, ask: Callable[[bytes, str], list[str]]) -> None:
         """What the form says about where a value comes from, against what ssh does."""
         d = self.check[0]
         if any(b.kind == "match" or any(l.key == "include" for l in b.options) for b in d.blocks()):
@@ -427,7 +438,8 @@ class Fuzz:
                         assert said == other[:1], (alias, key, other, said)
 
 
-def fuzz(seeds, ssh_every):
+def fuzz(seeds: Iterable[int], ssh_every: int) -> dict[str, int]:
+    """One Fuzz per seed, asking ssh for every ssh_every-th. Returns how often each edit came up."""
     ops = {}
     with tempfile.TemporaryDirectory() as tmp:
         include = write(os.path.join(tmp, "inc luded"), "Port 77\nHost c1\n  User included\n")

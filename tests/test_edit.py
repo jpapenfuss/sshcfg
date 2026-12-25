@@ -181,7 +181,7 @@ class FieldTests(EditCase):
         self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
 
-        def top():
+        def top() -> int:
             t.redraw()
             return next(i for i, l in enumerate(t.lines()) if "\u250c" in l)
         before = top()
@@ -463,7 +463,8 @@ class BlockTests(EditCase):
 
 
 class OtherTests(EditCase):
-    def add_other(self, t, name, value=None):
+    def add_other(self, t: Tui, name: str, value: str | None = None) -> None:
+        """Pick an option that has no row, and with value also set it."""
         self.pick(t, "Add an option")
         self.type(t, name)
         if value is not None:
@@ -507,7 +508,8 @@ class OtherTests(EditCase):
 
 
 class SaveTests(EditCase):
-    def change(self, t):
+    def change(self, t: Tui) -> None:
+        """From a form: change the port and go back to the list, without saving."""
         self.pick(t, "Port")
         self.type(t, "2222")
         t.wait_for("2222")

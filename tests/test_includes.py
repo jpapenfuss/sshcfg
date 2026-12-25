@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import tempfile
 import unittest
@@ -14,10 +16,12 @@ class IncludeTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
 
-    def file(self, name, text="", mode=0o600):
+    def file(self, name: str, text: str = "", mode: int = 0o600) -> str:
+        """Write a file in the ssh folder. Returns its path."""
         return write(os.path.join(self.dir, name), text, mode)
 
-    def names(self, text):
+    def names(self, text: str) -> list[str]:
+        """The files a config with that text includes, in order. Without any complaints."""
         sources, errors, notes = m.load_includes(doc(text), self.dir)
         self.assertEqual((errors, notes), ([], []))
         return [os.path.relpath(s.path, self.dir) for s in sources]

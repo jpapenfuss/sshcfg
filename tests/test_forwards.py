@@ -1,11 +1,14 @@
 """Port forwards: taking them apart, saying what they do, and the form."""
+from __future__ import annotations
+
 import os
 import tempfile
 import time
 import unittest
+from typing import Any
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase, needs_trailing_comments
 
 m = load()
@@ -14,13 +17,16 @@ ESC = "\x1b"
 WEB = "Host web1\n  LocalForward 8080 10.0.0.9:80\n"
 
 
-def scene(**given):
+def scene(**given: Any) -> m.Scene:
+    """A Scene for web1 where nothing is special, except what's given."""
     base = dict(name="web1", uses=[], marked=False, shared=False, gateway=False, required=False, root=False,
                 tunnel=False, unlink=False)
     return m.Scene(**{**base, **given})
 
 
-def use(value, key="localforward", host="web2", counts=False, edited=False, nth=0):
+def use(value: str, key: str = "localforward", host: str = "web2", counts: bool = False, edited: bool = False,
+        nth: int = 0) -> m.Use:
+    """A forward that host has."""
     block = doc(f"Host {host}\n  {key} {value}\n").blocks()[1]
     return m.Use(m.read_forward(key, value), value, key, nth, block, counts, edited)
 
@@ -83,7 +89,8 @@ class SaysTests(unittest.TestCase):
 
 
 class TroubleTests(unittest.TestCase):
-    def trouble(self, value, key="localforward", skip=None, **given):
+    def trouble(self, value: str, key: str = "localforward", skip: tuple[str, int] | None = None, **given: Any) -> str:
+        """All the warnings about a forward in one string. given is for scene()."""
         return " ".join(m.forward_trouble(m.read_forward(key, value), scene(**given), skip))
 
     def test_nothing(self):
@@ -131,7 +138,8 @@ class SceneTests(unittest.TestCase):
         self.addCleanup(folder.cleanup)
         self.folder = folder.name
 
-    def scene(self, text, config="x"):
+    def scene(self, text: str, config: str | None = "x") -> m.Scene:
+        """What the app makes of host a."""
         app = m.App.__new__(m.App)
         app.doc, app.config_arg = doc(text), config
         app.sources = m.load_includes(app.doc, self.folder)[0]
@@ -176,13 +184,15 @@ class SceneTests(unittest.TestCase):
 
 
 class FormTests(EditCase):
-    def list(self, row="Local forwards", text=WEB, host="web1"):
+    def list(self, row: str = "Local forwards", text: str = WEB, host: str = "web1") -> Tui:
+        """In the popup with a host's forwards."""
         t = self.edit(host, text)
         self.pick(t, row)
         t.wait_for("Esc done")
         return t
 
-    def fill(self, t, row, value):
+    def fill(self, t: Tui, row: str, value: str) -> None:
+        """Fill in one field of the form."""
         self.pick(t, row)
         t.wait_for("Enter accept")
         self.type(t, value)
@@ -257,7 +267,7 @@ class FormTests(EditCase):
                     t.send(ESC, "Esc done")
                     self.assertNotIn("unsaved", t.redraw())
 
-    def unsure(self, text, says="Maybe your network too"):
+    def unsure(self, text: str, says: str = "Maybe your network too") -> None:
         """Never claims it's private, and picking that makes it so."""
         t = self.list(text=text)
         self.assertNotIn("localhost:8080 here", t.redraw())
@@ -400,7 +410,8 @@ class FormTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host a\n\nHost *\n    LocalForward 8080 h:80\n")
 
-    def marked(self, text):
+    def marked(self, text: str) -> Tui:
+        """In the popup with the local forwards of all hosts, marked."""
         t = self.start(text)
         t.send("*e", "marked hosts")
         self.pick(t, "Local forwards")

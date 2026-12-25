@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import os
 import re
 import stat
@@ -11,12 +13,12 @@ m = load()
 OLD, NEW = b"Host a\n", b"Host b\n"
 
 
-def read(path):
+def read(path: str) -> bytes:
     with open(path, "rb") as f:
         return f.read()
 
 
-def mode(path):
+def mode(path: str) -> int:
     return stat.S_IMODE(os.stat(path).st_mode)
 
 
@@ -27,12 +29,13 @@ class StoreTests(unittest.TestCase):
         self.dir = os.path.realpath(tmp.name)
         self.path = os.path.join(self.dir, "config")
 
-    def store(self, path=None):
+    def store(self, path: str | None = None) -> m.Store:
+        """A Store for the config, or for another file."""
         s = m.Store(path or self.path)
         self.addCleanup(s.close)
         return s
 
-    def temps(self):
+    def temps(self) -> list[str]:
         return [n for n in os.listdir(self.dir) if n.startswith(".config.sshcfg-")]
 
     def test_save(self):

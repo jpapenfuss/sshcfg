@@ -1,4 +1,6 @@
 """T: does a host let you in, without opening a session."""
+from __future__ import annotations
+
 import curses
 import os
 import shutil
@@ -7,9 +9,10 @@ import subprocess
 import tempfile
 import time
 import unittest
+from typing import Iterable
 from unittest import mock
 
-from helpers import fake_ssh, load, write
+from helpers import Tui, fake_ssh, load, write
 from test_edit import EditCase
 
 m = load()
@@ -38,7 +41,7 @@ esac
 """
 
 
-def alive(pid):
+def alive(pid: int) -> bool:
     """Zombies don't count."""
     out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     return bool(out) and out[0] != "Z"
@@ -47,7 +50,8 @@ def alive(pid):
 class VerdictTests(unittest.TestCase):
     MET = "debug1: Remote protocol version 2.0, remote software version x\r\n"
 
-    def judge(self, log, err="", hops=(), late=False, **values):
+    def judge(self, log: str, err: str = "", hops: Iterable[str] = (), late: bool = False, **values: str) -> m.Verdict:
+        """What judge_test() says. hops are names of jump hosts, values what ssh -G says."""
         have = {"hostname": ["x"], "port": ["22"], "user": ["u"], **{k: [v] for k, v in values.items()}}
         hops = [m.Hop(h, "u", h + ".example.com", "22", "a", "", False) for h in hops]
         return m.judge_test(log, err, m.TestPlan(have, hops, "x", 10), late)
@@ -145,11 +149,13 @@ class RealTests(unittest.TestCase):
             write(f"{d}/{name}.conf", f"HostKey {d}/host\nAuthorizedKeysFile {d}/allowed\nStrictModes no\nUsePAM no\n"
                   f"PasswordAuthentication {passwords}\nKbdInteractiveAuthentication no\nPidFile none\n")
 
-    def host(self, name, key="good", conf="sshd", more=""):
+    def host(self, name: str, key: str = "good", conf: str = "sshd", more: str = "") -> str:
+        """Config for a host that starts a real sshd. key is the one to log in with, conf the sshd's config."""
         return (f"Host {name}\n  ProxyCommand {SSHD} -i -f {self.dir}/{conf}.conf\n  IdentityFile {self.dir}/{key}\n"
                 f"{more}")
 
-    def run_tests(self, text):
+    def run_tests(self, text: str) -> dict[str, str | None]:
+        """Test all hosts in a config. Returns the verdicts by alias, None if it never got to one."""
         # without UserKnownHostsFile ssh reads the real one, it doesn't go by HOME
         text += f"Host *\n  IdentitiesOnly yes\n  IdentityAgent none\n  UserKnownHostsFile {self.dir}/known\n"
         with open(f"{self.dir}/known", "rb") as f:
@@ -225,32 +231,37 @@ class ScreenTests(EditCase):
         os.mkdir(self.tmp)
         self.addCleanup(self.kill_leftovers)
 
-    def kill_leftovers(self):
+    def kill_leftovers(self) -> None:
+        """In case a test failed before sshcfg could stop them."""
         for _, pid in self.started():
             if alive(pid):
                 os.kill(pid, signal.SIGKILL)
 
-    def started(self):
+    def started(self) -> list[tuple[str, int]]:
+        """Every fake ssh that ran, with its process id."""
         try:
             with open(os.path.join(self.home, "started")) as f:
                 return [(name, int(pid)) for name, pid in map(str.split, f)]
         except FileNotFoundError:
             return []
 
-    def seen(self, name):
+    def seen(self, name: str) -> str:
+        """A file in the home folder."""
         with open(os.path.join(self.home, name)) as f:
             return f.read()
 
-    def open(self, text, **env):
+    def open(self, text: str, **env: str) -> Tui:
         return self.start(text, TMPDIR=self.tmp, **env)
 
-    def mark_and_test(self, names, text=None, **env):
+    def mark_and_test(self, names: Iterable[str], text: str | None = None, **env: str) -> Tui:
+        """Mark every host and press T. Without text the config just has these names."""
         t = self.open(text or "".join(f"Host {n}\n  HostName {n}.invalid\n" for n in names), **env)
         t.send("*", "marked")
         t.send("t")
         return t
 
-    def nothing_left(self):
+    def nothing_left(self) -> None:
+        """No process of ours is still running, and no file is left. It gets 3 seconds for that."""
         end = time.time() + 3
         while time.time() < end and any(alive(p) for _, p in self.started()):
             time.sleep(0.05)

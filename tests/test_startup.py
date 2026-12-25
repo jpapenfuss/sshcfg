@@ -1,8 +1,11 @@
+from __future__ import annotations
+
 import os
 import shutil
 import tempfile
 import time
 import unittest
+from typing import Any
 from unittest import mock
 
 from helpers import STUB, doc, fake_ssh, load, write
@@ -33,13 +36,14 @@ class StartupCase(unittest.TestCase):
         self.dir = tmp.name
         self.bin = os.path.join(self.dir, "bin")
 
-    def ssh(self, script):
+    def ssh(self, script: str) -> None:
+        """Put an ssh running script first in PATH for this test."""
         fake_ssh(self.bin, script)
         patch = mock.patch.dict(os.environ, PATH=self.bin + ":/usr/bin:/bin")
         patch.start()
         self.addCleanup(patch.stop)
 
-    def calls(self):
+    def calls(self) -> list[str]:
         with open(os.path.join(self.bin, "ssh.calls")) as f:
             return f.read().splitlines()
 
@@ -92,7 +96,7 @@ class UnsupportedTests(StartupCase):
 class CheckConfigTests(StartupCase):
     TEXT = "".join(f"Host h{i}\n  ControlPath ~/%C\n" for i in range(24))
 
-    def check(self):
+    def check(self) -> list[m.Problem]:
         return m.check_config(write(os.path.join(self.dir, "c"), self.TEXT), doc(self.TEXT))
 
     def test_every_host_gets_checked(self):
@@ -134,7 +138,7 @@ class BigConfigTests(AppCase):
     TEXT = "Port 1\nTag t\n\nHost gate\n\n" + "".join(
         f"Host h{i}\n  ProxyJump gate\n  Ciphers a\n  MACs b\n\n" for i in range(N)) + "Host *\n  User u\n"
 
-    def counted(self, owner, name):
+    def counted(self, owner: Any, name: str) -> Any:
         return mock.patch.object(owner, name, autospec=True, side_effect=getattr(owner, name))
 
     def test_opening_a_form_reads_the_config_a_few_times_not_per_option(self):

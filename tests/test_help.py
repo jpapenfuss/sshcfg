@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import curses
 import os
 import re
@@ -7,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from typing import Any, Callable, Iterable
 from unittest import mock
 
 from helpers import fake_ssh, load, write
@@ -27,53 +30,55 @@ class Screen:
     """What App needs of a curses window. hook hands out the keys."""
     encoding = "utf-8"
 
-    def __init__(self, hook, rows=24, cols=80):
+    def __init__(self, hook: Callable[[], str | int], rows: int = 24, cols: int = 80) -> None:
         self.hook, self.rows, self.cols = hook, rows, cols
         self.clears = 0
         self.wait = -1
         self.pushed = []
         self.erase()
 
-    def erase(self):
+    def erase(self) -> None:
         self.grid = [[" "] * self.cols for _ in range(self.rows)]
 
-    def clear(self):
+    def clear(self) -> None:
         self.clears += 1
         self.erase()
 
-    def getmaxyx(self):
+    def getmaxyx(self) -> tuple[int, int]:
         return self.rows, self.cols
 
-    def addstr(self, y, x, text, attr=0):
+    def addstr(self, y: int, x: int, text: str, attr: int = 0) -> None:
+        """Like the real one, it raises when text doesn't fit. Ignores attr."""
         for c in text:
             if y >= self.rows or x >= self.cols:
                 raise curses.error("off screen")
             self.grid[y][x] = c
             x += 1
 
-    def instr(self, y, x):
+    def instr(self, y: int, x: int) -> bytes:
         return "".join(self.grid[y][x:]).encode()
 
-    def move(self, y, x):
+    def move(self, y: int, x: int) -> None:
         pass
 
-    def refresh(self):
+    def refresh(self) -> None:
         pass
 
-    def timeout(self, wait):
+    def timeout(self, wait: int) -> None:
         self.wait = wait
 
-    def getch(self):
+    def getch(self) -> int:
         return -1
 
-    def get_wch(self):
+    def get_wch(self) -> str | int:
+        """The next key. One that was pushed back goes first."""
         if self.pushed:
             return self.pushed.pop()
         if self.wait == 0:
             raise curses.error("nothing there")
         return self.hook()
 
-    def lines(self):
+    def lines(self) -> list[str]:
         return ["".join(row).rstrip() for row in self.grid]
 
 
@@ -98,7 +103,8 @@ class KeyCase(unittest.TestCase):
             patch.start()
             self.addCleanup(patch.stop)
 
-    def session(self, keys, text=MANY, size=(24, 80), find="", then=()):
+    def session(self, keys: Iterable[str | int], text: str = MANY, size: tuple[int, int] = (24, 80),
+                find: str = "", then: Iterable[str | int] = ()) -> list[tuple[list[str], int] | None]:
         """Send the keys, then more until one changes the screen.
 
         Returns the screens from the last key on, None if that quit.
@@ -108,7 +114,7 @@ class KeyCase(unittest.TestCase):
         keys, shots = list(keys), []
         then = iter(then)
 
-        def hook():
+        def hook() -> str | int:
             if len(keys) < 2:
                 shots.append((screen.lines(), screen.clears))
             if not keys:
@@ -134,7 +140,7 @@ class KeyCase(unittest.TestCase):
         store.close()
         return shots[-2:]
 
-    def working(self, *states, **kwargs):
+    def working(self, *states: Iterable[str | int], **kwargs: Any) -> set[str | int]:
         """Every key that changes the screen in one of the states."""
         works = set()
         for before in states:
@@ -157,7 +163,7 @@ EVERY_KEY = [chr(n) for n in range(1, 128)] + sorted(
     {v for k, v in vars(curses).items() if k.startswith("KEY_")} - {curses.KEY_RESIZE, curses.KEY_MOUSE})
 
 
-def codes(name):
+def codes(name: str) -> set[str | int]:
     """What the terminal sends for a key as the table writes it."""
     if name in NAMES:
         return set(NAMES[name])
@@ -167,7 +173,8 @@ def codes(name):
     return {name, name.lower()}  # a capital means either case
 
 
-def listed(*screens):
+def listed(*screens: str) -> set[str | int]:
+    """What the terminal sends for every key KEYS has for these screens."""
     return {c for b in m.KEYS if b.screen in screens for name in b.keys.split(", ") for c in codes(name)}
 
 
@@ -179,7 +186,7 @@ class TableTests(KeyCase):
     MIDDLE = "j" * 15
     FORM = MIDDLE + "e" + "j" * 6
 
-    def same(self, works, table):
+    def same(self, works: set[str | int], table: set[str | int]) -> None:
         self.assertEqual(sorted(map(repr, works - table)), [], "these work but aren't in KEYS")
         self.assertEqual(sorted(map(repr, table - works)), [], "these are in KEYS but do nothing")
 
@@ -229,7 +236,8 @@ class TableTests(KeyCase):
 class FooterTests(KeyCase):
     LIST = "Enter connect  E edit  A add  C copy  D delete  G defaults  / filter  Q quit"
 
-    def foot(self, keys, rows=1, **kwargs):
+    def foot(self, keys: Iterable[str | int], rows: int = 1, **kwargs: Any) -> str:
+        """The bottom rows of the screen after these keys."""
         lines = self.session(["j", *keys], **kwargs)[-1][0]
         return "  ".join(l.strip() for l in lines[-rows:])
 
@@ -390,14 +398,16 @@ class CliCase(UiCase):
         fake_ssh(self.bin, f'echo "$@" >> {self.calls}\nexec {shutil.which("ssh")} "$@"\n')
         self.marker = os.path.join(self.home, "marker")
 
-    def argv(self, *args):
+    def argv(self, *args: str) -> list[str]:
+        """The command line for sshcfg with args, going by our home instead of the real one."""
         tests = os.path.dirname(os.path.abspath(__file__))
         return [sys.executable, "-B", "-c", RUN.format(tests=tests, home=self.home), *args]
 
-    def env(self, **env):
+    def env(self, **env: str) -> dict[str, str]:
         return {"HOME": self.home, "PATH": self.bin + ":/usr/bin:/bin:/usr/sbin:/sbin", **env}
 
-    def run_(self, *args, text=None, **env):
+    def run_(self, *args: str, text: str | None = None, **env: str) -> tuple[int, str]:
+        """Run sshcfg without a terminal. Returns the exit code and what it printed, errors are in self.err."""
         if text is not None:
             write(self.config, text)
         done = subprocess.run(self.argv(*args), stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
@@ -407,7 +417,7 @@ class CliCase(UiCase):
         self.assertEqual(self.temps(), [])
         return done.returncode, done.stdout.decode()
 
-    def ssh_ran(self):
+    def ssh_ran(self) -> bool:
         return os.path.exists(self.calls)
 
 

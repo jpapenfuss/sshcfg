@@ -4,6 +4,7 @@ import os
 import signal
 import tempfile
 import unittest
+from typing import Any
 
 from helpers import Tui, fake_ssh, load, write
 
@@ -42,8 +43,8 @@ class UiCase(unittest.TestCase):
         self.bin = os.path.join(self.home, "bin")
         fake_ssh(self.bin)
 
-    def start(self, text: str | None = CONFIG, expect: str = "Enter", **env: str) -> Tui:
-        """Open sshcfg on a config with that text, None leaves the file as it is. Waits until expect shows up."""
+    def start(self, text: str | None = CONFIG, expect: str | None = "Enter", **env: Any) -> Tui:
+        """Open sshcfg on a config with that text, None leaves the file as it is. Waits for expect. env is for Tui()."""
         if text is not None:
             write(self.config, text)
         tui = Tui(self.config, self.home, self.bin, **env)
@@ -215,7 +216,8 @@ class ListTests(UiCase):
 
 
 class StartupTests(UiCase):
-    def refused(self, t):
+    def refused(self, t: Tui) -> None:
+        """It quit without ever showing the UI, and cleaned up."""
         self.assertEqual(t.wait_exit(), 1)
         self.assertNotIn(Tui.CLEAR, t.out)
         self.assertEqual(self.temps(), [])
@@ -238,7 +240,8 @@ class StartupTests(UiCase):
         self.assertEqual(run.returncode, 1)
         self.assertIn("ssh not found", run.stderr)
 
-    def exec_config(self):
+    def exec_config(self) -> str:
+        """A config with a command in it, which leaves self.marker if it runs."""
         self.marker = os.path.join(self.home, "marker")
         return f'Match exec "touch {self.marker}"\n  User x\n'
 

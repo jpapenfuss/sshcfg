@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import contextlib
 import io
 import os
@@ -47,7 +49,7 @@ class FileCase(unittest.TestCase):
         self.dir = os.path.realpath(tmp.name)
         self.path = os.path.join(self.dir, ".ssh", "config")
 
-    def store(self):
+    def store(self) -> m.Store:
         s = m.Store(self.path)
         self.addCleanup(s.close)
         return s
@@ -75,7 +77,8 @@ class OddFileTests(FileCase):
 class PermissionTests(FileCase):
     """ssh won't read a default config somebody else could have written, and saving would hide that."""
 
-    def main(self, *args):
+    def main(self, *args: str) -> str:
+        """What it prints when it refuses to start."""
         err = io.StringIO()
         old = {s: signal.getsignal(s) for s in (signal.SIGHUP, signal.SIGTERM)}
         try:
@@ -110,7 +113,8 @@ class PermissionTests(FileCase):
 class RootTests(FileCase):
     """sudo sshcfg -F /etc/ssh/ssh_config, or on somebody's own."""
 
-    def save(self, mode, euid):
+    def save(self, mode: int, euid: int) -> list[int]:
+        """Save a config with that mode as user euid. Returns the modes of the config and the backup."""
         write(self.path, "Host a\n", mode)
         s = self.store()
         with mock.patch.object(m.os, "geteuid", return_value=euid):

@@ -11,9 +11,11 @@ import tempfile
 import time
 import unittest
 import warnings
+from types import FrameType
+from typing import Any, Callable
 from unittest import mock
 
-from helpers import SCRIPT, doc, fake_ssh, load, write
+from helpers import SCRIPT, Tui, doc, fake_ssh, load, write
 from test_edit import EditCase
 from test_rejected import AppCase
 
@@ -73,8 +75,8 @@ class FailingTests(SaveCase):
             self.fresh()
             s, calls = self.store(), []
 
-            def wrap(name, real):
-                def call(*args, **kwargs):
+            def wrap(name: str, real: Callable[..., Any]) -> Any:
+                def call(*args: Any, **kwargs: Any) -> Any:
                     calls.append(name)
                     if len(calls) == n + 1:
                         raise OSError(errno.ENOSPC, "No space left on device")
@@ -115,7 +117,7 @@ class FailingTests(SaveCase):
 
     def test_swap_that_worked_but_said_it_didnt(self):
         # network filesystems do this. The backup is all that's left of the old one
-        def replace(a, b, real=os.replace):
+        def replace(a: str, b: str, real: Callable[[str, str], None] = os.replace) -> None:
             real(a, b)
             raise OSError(errno.EIO, "Input/output error")
         with mock.patch.object(m.os, "replace", replace), self.assertRaises(OSError) as e:
@@ -125,7 +127,7 @@ class FailingTests(SaveCase):
 
 
 class SignalTests(SaveCase):
-    def signalled(self, n, *sigs):
+    def signalled(self, n: int, *sigs: int) -> int | None:
         """Open, save and close in a child that gets sigs at the nth line. Returns its status, None if it was done."""
         pid = os.fork()
         if not pid:
@@ -136,7 +138,7 @@ class SignalTests(SaveCase):
                     signal.signal(sig, m._terminate)
                 left, seen, s = list(sigs), 0, None
 
-                def trace(frame, event, _arg):
+                def trace(frame: FrameType, event: str, _arg: Any) -> Any:
                     nonlocal seen
                     if frame.f_code.co_filename != SCRIPT or frame.f_code is m._terminate.__code__:
                         return None
@@ -146,7 +148,7 @@ class SignalTests(SaveCase):
                             os.kill(os.getpid(), left.pop(0))
                     return trace
 
-                def again(*args):
+                def again(*args: Any) -> None:
                     # raising dropped the trace, put it back so the next signal hits the cleanup
                     if 0 < len(left) < len(sigs):
                         sys.settrace(trace)
@@ -169,7 +171,8 @@ class SignalTests(SaveCase):
             return -os.WTERMSIG(status)
         return os.WEXITSTATUS(status)
 
-    def every_line(self, want, temps, *sigs):
+    def every_line(self, want: int, temps: int | None, *sigs: int) -> None:
+        """Send sigs at each line in turn. Every time it has to exit with want and leave the file intact()."""
         seen = set()
         for n in range(1, 400):
             self.fresh()
@@ -263,12 +266,13 @@ class StuckTests(unittest.TestCase):
 
 
 class AppSaveTests(AppCase):
-    def edited(self, *answers):
+    def edited(self, *answers: Any) -> m.App:
+        """An App with an unsaved change. It gives these answers when it asks, and calls those that are functions."""
         app = self.app(OLD)
         app.good = app.bad = app.dim = app.warn = 0
         app.answers, app.titles = list(answers), []
 
-        def confirm(title, lines, actions):
+        def confirm(title: str, lines: Any, actions: Any) -> Any:
             app.titles.append(title)
             app.asked.append(lines)
             answer = app.answers.pop(0)
@@ -278,14 +282,14 @@ class AppSaveTests(AppCase):
         app.path = app.store.path if hasattr(app.store, "path") else app.store.target
         return app
 
-    def backups(self):
+    def backups(self) -> list[str]:
         return [read(os.path.join(self.dir, n)) for n in os.listdir(self.dir) if ".bak-" in n]
 
     def test_write_right_after_the_backup(self):
         app = self.edited("y", "o", "y")
         real = m.Store._backup
 
-        def backup(store, *args):
+        def backup(store: m.Store, *args: Any) -> Any:
             out = real(store, *args)
             write(app.path, THEIRS)
             return out
@@ -338,7 +342,8 @@ class AppSaveTests(AppCase):
 
 @no_root
 class ScreenTests(EditCase):
-    def locked(self):
+    def locked(self) -> Tui:
+        """In the list with an unsaved change, and a folder it can't write to."""
         t = self.edit("web1")
         self.pick(t, "Address")
         self.type(t, "10.9.9.9")
@@ -349,7 +354,8 @@ class ScreenTests(EditCase):
         self.addCleanup(os.chmod, self.ssh_dir, 0o700)
         return t
 
-    def refused(self, t):
+    def refused(self, t: Tui) -> None:
+        """It says why it can't save, and nothing changed."""
         t.wait_for("Can't save")
         screen = t.redraw()
         self.assertIn("Permission denied", screen)

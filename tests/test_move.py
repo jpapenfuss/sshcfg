@@ -1,10 +1,13 @@
 """Moving hosts around in the file, and groups made of heading comments."""
+from __future__ import annotations
+
 import os
 import random
 import unittest
 from collections import Counter
+from typing import Iterable
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_bulk import BulkCase
 
 m = load()
@@ -40,16 +43,19 @@ Host *
 """
 
 
-def plan(text, *names):
+def plan(text: str, *names: str) -> m.MovePlan:
+    """For moving the hosts with these names."""
     d = doc(text)
     return m.MovePlan(d, {b.index for b in d.blocks() if set(names) & set(b.patterns)})
 
 
-def moved(text, names, at, title=""):
+def moved(text: str, names: str, at: int, title: str = "") -> str:
+    """The file after moving hosts to place at. title is a new group for them."""
     return "".join(l.raw for l in plan(text, *names.split()).take(at, title))
 
 
-def changes(text, name, at, sources=()):
+def changes(text: str, name: str, at: int, sources: Iterable[m.Source] = ()) -> tuple[dict[str, list[str]], list[str]]:
+    """What moving a host to place at does to what ssh does, see OrderCheck.changes()."""
     p = plan(text, name)
     return m.OrderCheck(p.doc, list(sources)).changes(p.order(at), {b.block.index for b in p.moving})
 
@@ -196,7 +202,8 @@ class OrderTests(unittest.TestCase):
 
 
 class ScreenTests(BulkCase):
-    def titles(self, t):
+    def titles(self, t: Tui) -> list[str]:
+        """The group titles on screen."""
         t.redraw()
         return [l.strip() for l in t.lines() if l.strip() in ("PROD", "LAB", "work", "No group", "Shared settings")]
 

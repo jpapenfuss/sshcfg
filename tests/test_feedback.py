@@ -1,8 +1,11 @@
 """What it says after an edit, and undo inside popups."""
+from __future__ import annotations
+
 import os
 import unittest
+from typing import Iterable
 
-from helpers import write
+from helpers import Tui, write
 from test_edit import EditCase
 
 FORWARDS = "Host a\n  LocalForward 8080 localhost:80\n  LocalForward 9090 localhost:90\n  LocalForward 7070 localhost:70\n"
@@ -10,7 +13,8 @@ SWAP = "Host w*\n  User early\nHost web\n  Port 1\nHost *\n  User late\n  Compre
 
 
 class ListPopupTests(EditCase):
-    def open(self, text=FORWARDS, row="Local forwards"):
+    def open(self, text: str = FORWARDS, row: str = "Local forwards") -> Tui:
+        """In the popup of an option that can have several values."""
         t = self.edit("a", text)
         self.pick(t, row)
         t.wait_for("Esc done")
@@ -80,7 +84,8 @@ class ListPopupTests(EditCase):
 
 
 class UnsetTests(EditCase):
-    def unset(self, row, message, text, host="web"):
+    def unset(self, row: str, message: str, text: str, host: str = "web") -> Tui:
+        """Press X on a row that has nothing to unset. message says why."""
         t = self.edit(host, text)
         self.pick(t, row, "x")
         t.wait_for(message)
@@ -151,7 +156,8 @@ class KeyPickerTests(EditCase):
         for name in ("id_a", "id_b", "id_c", "id_work"):
             write(os.path.join(self.ssh_dir, name), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
 
-    def enter(self, names, row, after=""):
+    def enter(self, names: Iterable[str], row: str, after: str = "") -> Tui:
+        """Press Enter on a row of the key picker, for a host with these keys. after is more config."""
         t = self.edit("a", "Host a\n" + "".join(f"  IdentityFile ~/.ssh/{n}\n" for n in names) + after)
         self.pick(t, "Private keys")
         t.wait_for("Esc cancel")

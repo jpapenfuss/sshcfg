@@ -1,13 +1,16 @@
 """Making a key from the Private keys picker. The real ssh-keygen in a temp home, or a stub where it has to fail."""
+from __future__ import annotations
+
 import os
 import shutil
 import stat
 import subprocess
 import tempfile
 import unittest
+from typing import Any, Callable
 from unittest import mock
 
-from helpers import STUB, load, write
+from helpers import STUB, Tui, load, write
 from test_edit import EditCase
 
 m = load()
@@ -57,8 +60,9 @@ class NameTests(unittest.TestCase):
 
 
 class TypeTests(unittest.TestCase):
-    def types(self, complaint, provider="internal", **env):
-        def run(args, **_):
+    def types(self, complaint: Callable[[str], str], provider: str = "internal", **env: str) -> list[str]:
+        """The key types on offer when ssh-keygen says complaint(type) about each."""
+        def run(args: list[str], **_: Any) -> subprocess.CompletedProcess[str]:
             return subprocess.CompletedProcess(args, 255, "", complaint(args[args.index("-t") + 1]))
         said = subprocess.CompletedProcess([], 0, f"securitykeyprovider {provider}\n", "")
         with mock.patch.object(m.subprocess, "run", run), mock.patch.object(m, "_ssh_g", return_value=said), \
@@ -67,7 +71,7 @@ class TypeTests(unittest.TestCase):
             return [k.args[1] for k in m.key_types()]
 
     @staticmethod
-    def all(kind):
+    def all(kind: str) -> str:
         return "Invalid ECDSA key length" if kind == "ecdsa" else 'Unsupported option "x" for FIDO enrollment'
 
     def test_everything(self):
@@ -87,21 +91,24 @@ class TypeTests(unittest.TestCase):
 
 
 class NewKeyCase(EditCase):
-    def stub(self, do):
+    def stub(self, do: str) -> None:
+        """Run do, in sh, instead of ssh-keygen when it would make a key."""
         write(os.path.join(self.bin, "ssh-keygen.sh"), STUB_KEYGEN.format(real=REAL, do=do))
         os.symlink(os.path.join(os.path.dirname(STUB), "ssh-keygen"), os.path.join(self.bin, "ssh-keygen"))
 
-    def picker(self, text="Host a\n  User x\n", host="a", **env):
+    def picker(self, text: str = "Host a\n  User x\n", host: str = "a", **env: str) -> Tui:
+        """In the key picker of a host."""
         t = self.edit(host, text, **env)
         self.pick(t, "Private keys")
         t.wait_for("New key...")
         return t
 
-    def ask(self, t):
+    def ask(self, t: Tui) -> None:
+        """From the picker to the first question."""
         self.pick(t, "New key...")
         t.wait_for("File name for the new key")
 
-    def answer(self, t, name="", kind="Ed25519"):
+    def answer(self, t: Tui, name: str = "", kind: str = "Ed25519") -> None:
         """Everything up to where ssh-keygen starts."""
         self.ask(t)
         if name:
@@ -111,14 +118,15 @@ class NewKeyCase(EditCase):
         t.wait_for("A label at the end of the public key")
         t.send("\r")
 
-    def finish(self, t, words="long words"):
+    def finish(self, t: Tui, words: str = "long words") -> None:
+        """Type a passphrase twice, and wait until the key is there."""
         t.wait_for("Enter passphrase")
         t.send(words + "\r", "same passphrase again")
         t.send(words + "\r")
         # it encrypts the key now, which takes a while on a busy machine
         t.until(lambda: "same passphrase again" not in t.screen(), "ssh-keygen never finished", 30)
 
-    def path(self, name):
+    def path(self, name: str) -> str:
         return os.path.join(self.ssh_dir, name)
 
 

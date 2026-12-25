@@ -44,7 +44,8 @@ def make_key(path: str, comment: str = "me@here", *more: str) -> str:
 class PublicKeyTests(unittest.TestCase):
     GOOD = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE" + "A" * 42 + " me@here"
 
-    def bad(self, text, says):
+    def bad(self, text: str, says: str) -> None:
+        """It isn't a public key, and the error says why."""
         with self.assertRaises(ValueError) as e:
             m.parse_public_key(text.encode())
         self.assertIn(says, str(e.exception))
@@ -106,7 +107,8 @@ class ScriptTests(unittest.TestCase):
         self.home = tmp.name
         self.file = os.path.join(self.home, ".ssh/authorized_keys")
 
-    def run_it(self, line="ssh-ed25519 AAAAnew me@here", shell="sh"):
+    def run_it(self, line: str = "ssh-ed25519 AAAAnew me@here", shell: str = "sh") -> subprocess.CompletedProcess[str]:
+        """Run what the server runs, in that shell. line is the key it gets."""
         return subprocess.run([shell, "-c", m.ADD_KEY], input=line + "\n", text=True, capture_output=True,
                               env={**os.environ, "HOME": self.home})
 
@@ -260,7 +262,8 @@ class DirectTests(InstallCase):
                 if name not in ("ssh", "ssh-copy-id") and not os.path.lexists(os.path.join(self.bin, name)):
                     os.symlink(os.path.join(folder, name), os.path.join(self.bin, name))
 
-    def begin(self, text=HOSTS, do=ADDED, **env):
+    def begin(self, text: str = HOSTS, do: str = ADDED, **env: str) -> Tui:
+        """Without an ssh-copy-id."""
         return super().begin(text, do, PATH=self.bin, **env)
 
     def test_no_ssh_copy_id(self):

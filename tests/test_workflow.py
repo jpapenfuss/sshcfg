@@ -1,8 +1,10 @@
 """Whole tasks in the real program: undo, copy, pickers, find, filter, pasted logins."""
+from __future__ import annotations
+
 import os
 import unittest
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 from test_ui import CONFIG
 
@@ -12,7 +14,8 @@ JUMPS = "Host gate\n  HostName 1.2.3.4\n\nHost db\n  ProxyJump gate\n\nHost *\n 
 
 
 class CopyTests(unittest.TestCase):
-    def copy(self, text, alias="a", new="b"):
+    def copy(self, text: str, alias: str = "a", new: str = "b") -> str:
+        """The file after copying a host."""
         d = doc(text)
         m.copy_host(d, next(b for b in d.blocks() if alias in b.patterns), new)
         return d.to_bytes().decode()
@@ -95,7 +98,8 @@ class PickerTests(EditCase):
         for name in ("id_a", "id_b"):
             write(os.path.join(self.ssh_dir, name), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
 
-    def keys(self, text, keys):
+    def keys(self, text: str, keys: str) -> str:
+        """Press keys in the key picker of host a and save. Returns the config."""
         t = self.edit("a", text)
         self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
@@ -355,7 +359,8 @@ class InputTests(EditCase):
         t.send("\x0b\r", "Remote command abcX")
         self.assertNotIn("de", self.lines_with(t, "Remote command"))
 
-    def lines_with(self, t, text):
+    def lines_with(self, t: Tui, text: str) -> str:
+        """The first line on screen that has text in it."""
         t.redraw()
         return next(l for l in t.lines() if text in l)
 

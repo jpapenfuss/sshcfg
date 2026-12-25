@@ -1,10 +1,12 @@
 """Every option gets a widget that fits, and none of them disagrees with the real ssh."""
+from __future__ import annotations
+
 import os
 import shutil
 import tempfile
 import unittest
 
-from helpers import fake_ssh, load, write
+from helpers import Tui, fake_ssh, load, write
 from test_edit import EditCase
 
 m = load()
@@ -38,14 +40,16 @@ BAD = {
 }
 
 
-def temp(data, where):
+def temp(data: bytes, where: str | None) -> str:
+    """Stands in for Store.temp(). Ignores where."""
     fd, path = tempfile.mkstemp()
     with os.fdopen(fd, "wb") as f:
         f.write(data)
     return path
 
 
-def judge(lines):
+def judge(lines: list[str]) -> list[str]:
+    """What the real ssh has against each line."""
     return m.ssh_complaints(lines, temp)
 
 
@@ -139,12 +143,14 @@ class WidgetCase(EditCase):
         fake_ssh(self.bin, f'case " $* " in *" -G "*|"  -Q "*|" -Q "*) exec {real} "$@";; esac\n'
                  'echo "$@" >> "$FAKE_LOG"\n')
 
-    def add(self, t, name, expect):
+    def add(self, t: Tui, name: str, expect: str) -> None:
+        """Pick an option that has no row, expect is what's on screen then."""
         self.pick(t, "Add an option")
         t.wait_for("Type to find")
         t.send(name + "\r", expect)
 
-    def result(self, t):
+    def result(self, t: Tui) -> str:
+        """Save, and return what's in the config then."""
         self.save(t)
         return self.text()
 

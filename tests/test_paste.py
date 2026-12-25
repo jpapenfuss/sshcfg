@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import curses
 import os
 import signal
@@ -5,7 +7,7 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import load
+from helpers import Tui, load
 from test_edit import EditCase
 
 m = load()
@@ -14,13 +16,14 @@ START, END = "\x1b[200~", "\x1b[201~"
 
 
 class PasteCase(EditCase):
-    def pieces(self, t, *pieces, wait=0.15):
+    def pieces(self, t: Tui, *pieces: str | bytes, wait: float = 0.15) -> None:
+        """Send pieces with a pause of wait seconds after each, like a slow connection."""
         for piece in pieces:
             os.write(t.fd, piece if isinstance(piece, bytes) else piece.encode())
             time.sleep(wait)
         t.pump()
 
-    def untouched(self, t):
+    def untouched(self, t: Tui) -> None:
         """Still on the list with nothing opened or changed."""
         screen = t.redraw()
         for word in ("Delete web1", "unsaved", "U undo", "New host"):
@@ -94,7 +97,7 @@ class ListPasteTests(PasteCase):
         t = self.start()
         self.pieces(t, START + "foo")
 
-        def gave_up():
+        def gave_up() -> bool:
             # only counts with a gap before it, which a busy machine can swallow. they'd press it again too
             t.send("\x03")
             t.pump(1)
@@ -183,7 +186,7 @@ class EscTests(PasteCase):
 
 
 class LimitTests(unittest.TestCase):
-    def app(self, *keys):
+    def app(self, *keys: str | int) -> m.App:
         """An App with a keyboard that goes quiet after keys."""
         left = list(keys)
         app = m.App.__new__(m.App)
@@ -192,7 +195,7 @@ class LimitTests(unittest.TestCase):
         waits = app.waits = []
         app.scr.timeout = waits.append
 
-        def getch():
+        def getch() -> str | int:
             if left:
                 return left.pop(0)
             time.sleep(max(0, waits[-1]) / 1000)

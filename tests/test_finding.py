@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import json
 import os
 import stat
@@ -5,9 +7,10 @@ import tempfile
 import threading
 import time
 import unittest
+from typing import Any
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 
 m = load()
@@ -36,11 +39,11 @@ Host *
 """
 
 
-def finder(text):
+def finder(text: str) -> m.Finder:
     return m.Finder(m.host_rows(doc(text), []))
 
 
-def find(text, filter):
+def find(text: str, filter: str) -> list[str]:
     """Aliases in the order they'd be listed."""
     f = finder(text)
     words = f.words(filter)
@@ -107,7 +110,8 @@ class TermTests(unittest.TestCase):
 
 
 class MarkTests(unittest.TestCase):
-    def marked(self, text, filter, width=70):
+    def marked(self, text: str, filter: str, width: int = 70) -> list[list[str]]:
+        """The highlighted pieces of each row that has any."""
         f = finder(text)
         widths, lines = f.layout(("Alias", "Address", "User", "Key"), width)
         out = []
@@ -144,7 +148,7 @@ class HistoryTests(unittest.TestCase):
         self.addCleanup(env.stop)
         self.file = self.dir + "/state/sshcfg/state.json"
 
-    def history(self, config="/c"):
+    def history(self, config: str = "/c") -> m.History:
         return m.History(config)
 
     def test_private_and_only_what_it_says(self):
@@ -198,7 +202,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual((a.order, self.history().order), ("file", "name"))
 
     def test_many_at_once(self):
-        def use(n):
+        def use(n: str) -> None:
             h = self.history()
             for _ in range(10):
                 h.used(n)
@@ -239,30 +243,34 @@ class HistoryTests(unittest.TestCase):
 
 
 class ListCase(EditCase):
-    def names(self, t):
+    def names(self, t: Tui) -> list[str]:
         """First word of every row, section titles included."""
         t.redraw()
         lines = t.lines()
         end = next(i for i, l in enumerate(lines) if l.startswith(" \u2500\u2500"))
         return [l.replace(">", " ").split()[0] for l in lines[3:end] if l.strip()]
 
-    def state(self):
+    def state(self) -> dict[str, Any] | None:
+        """What's in the history file, None if there's none."""
         path = os.path.join(self.home, "state/sshcfg/state.json")
         if not os.path.exists(path):
             return None
         with open(path) as f:
             return json.load(f)
 
-    def counts(self):
+    def counts(self) -> dict[str, int]:
+        """How often each host was used, by alias."""
         return {k: v[1] for k, v in self.state()["hosts"].get(self.config, {}).items()}
 
-    def connect(self, t, host):
+    def connect(self, t: Tui, host: str) -> None:
+        """Press Enter, and make sure it went to host."""
         n = len(t.connects())
         t.send("\r")
         t.until(lambda: t.connects()[n:] == [f"-F {self.config} -- {host}"], f"not connected to {host}")
         t.wait_for("Enter connect")
 
-    def order(self, t, keys, says):
+    def order(self, t: Tui, keys: str, says: str) -> None:
+        """Pick another order for the list. says is what's on screen after."""
         t.send("o", "Order")
         t.send(keys + "\r", says)
 

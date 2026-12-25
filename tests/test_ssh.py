@@ -1,7 +1,10 @@
+from __future__ import annotations
+
 import os
 import subprocess
 import tempfile
 import unittest
+from typing import Any
 from unittest import mock
 
 from helpers import doc, fake_ssh, load, write
@@ -15,10 +18,11 @@ class SshTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
 
-    def write(self, text):
+    def write(self, text: str | bytes) -> str:
         return write(os.path.join(self.dir, "c"), text)
 
-    def fake_ssh(self, script):
+    def fake_ssh(self, script: str) -> Any:
+        """A patch that puts an ssh running script first in PATH."""
         fake_ssh(os.path.join(self.dir, "bin"), script)
         return mock.patch.dict(os.environ, PATH=os.path.join(self.dir, "bin") + ":/bin:/usr/bin")
 
@@ -53,7 +57,7 @@ class SshTests(unittest.TestCase):
             self.assertIn("ssh not found", m.validate(self.write(""), None)[0].text)
 
     def test_check_config(self):
-        def check(text):
+        def check(text: str) -> list[m.Problem]:
             return m.check_config(self.write(text), doc(text))
         self.assertEqual(check(""), [])
         self.assertEqual(check("Host a\n  HostName %h.x\nHost b\n"), [])

@@ -1,13 +1,17 @@
 """Edits that outlive the program, and a config that changes while it's open."""
+from __future__ import annotations
+
 import itertools
 import os
 import random
 import signal
 import tempfile
 import unittest
+from types import FrameType
+from typing import Any
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 from test_rejected import AppCase
 from test_saving import SaveCase, no_root, read
@@ -18,18 +22,19 @@ A, B, C = "Host a\n  Port 1\n", "Host b\n  Port 2\n", "Host c\n  Port 3\n"
 ABC = "\n".join((A, B, C))
 
 
-def merge(base, mine, theirs):
+def merge(base: str, mine: str, theirs: str) -> str:
     return m.merge(base.encode(), mine.encode(), theirs.encode()).decode()
 
 
 class MergeTests(unittest.TestCase):
-    def clash(self, base, mine, theirs, what):
+    def clash(self, base: str, mine: str, theirs: str, what: str) -> None:
+        """It can't combine them, whichever is ours. what is in the reason."""
         for one, two in ((mine, theirs), (theirs, mine)):
             with self.assertRaises(m.Clash) as e:
                 merge(base, one, two)
             self.assertIn(what, str(e.exception))
 
-    def both(self, base, mine, theirs, want):
+    def both(self, base: str, mine: str, theirs: str, want: str) -> None:
         self.assertEqual(merge(base, mine, theirs), want)
 
     def test_different_hosts(self):
@@ -106,7 +111,8 @@ class MergeTests(unittest.TestCase):
 class LeftoverTests(SaveCase):
     """Dying is closing the lock without cleaning up, that's all the kernel does too."""
 
-    def die(self, text="Host b\n", live=None):
+    def die(self, text: str = "Host b\n", live: str | None = None) -> m.Store:
+        """A session that ended without closing. live is what somebody else wrote to the config since."""
         s = m.Store(self.path)
         s.write(doc(text))
         s._unlock()
@@ -114,13 +120,14 @@ class LeftoverTests(SaveCase):
             write(self.path, live)
         return s
 
-    def look(self):
+    def look(self) -> tuple[m.Store, list[m.Leftover], bool, list[str]]:
+        """A new session, and what its leftovers() finds."""
         s = self.store()
         found, busy, unsure = s.leftovers()
         self.addCleanup(lambda: [os.close(f.lock) for f in found])
         return s, found, busy, unsure
 
-    def everything(self):
+    def everything(self) -> list[str]:
         return sorted(os.listdir(self.dir))
 
     def test_found_with_its_base(self):
@@ -272,7 +279,7 @@ class LeftoverTests(SaveCase):
                 import sys
                 s, count = m.Store(self.path), 0
 
-                def trace(frame, event, _arg):
+                def trace(frame: FrameType, event: str, _arg: Any) -> Any:
                     nonlocal count
                     if event == "line" and frame.f_code.co_filename == m.__file__:
                         count += 1
@@ -297,21 +304,24 @@ class LeftoverTests(SaveCase):
 class ScreenTests(EditCase):
     """The real program, killed."""
 
-    def edited(self, value="10.9.9.9", host="web1", text=CONFIG):
+    def edited(self, value: str = "10.9.9.9", host: str = "web1", text: str = CONFIG) -> Tui:
+        """In a form with an unsaved change."""
         t = self.edit(host, text)
         self.pick(t, "Address")
         self.type(t, value)
         t.wait_for("unsaved changes")
         return t
 
-    def kill(self, t, sig=signal.SIGKILL):
+    def kill(self, t: Tui, sig: int = signal.SIGKILL) -> None:
         os.kill(t.pid, sig)
         t.wait_exit()
 
-    def litter(self):
+    def litter(self) -> list[str]:
+        """Everything of ours that's still in the ssh folder."""
         return [n for n in os.listdir(self.ssh_dir) if ".sshcfg" in n]
 
-    def quit(self, t):
+    def quit(self, t: Tui) -> None:
+        """Quit without a question, and leave nothing behind."""
         t.send("q")
         self.assertEqual(t.wait_exit(), 0)
         self.assertEqual(self.litter(), [])
@@ -441,7 +451,7 @@ class ScreenTests(EditCase):
         self.quit_quietly(two)
         self.assertEqual(len(self.temps()), 1)
 
-    def quit_quietly(self, t):
+    def quit_quietly(self, t: Tui) -> None:
         t.send("q")
         self.assertEqual(t.wait_exit(), 0)
 
@@ -595,7 +605,8 @@ class OtherFeaturesTests(EditCase):
     """Loading replaces every line, so whatever holds on to old ones has to let go."""
     TWO = "Host a\n  Port 1\n\nHost b\n  Port 1\n"
 
-    def outside(self, t, press):
+    def outside(self, t: Tui, press: str) -> None:
+        """Somebody else adds a host. press answers the question about that."""
         t.wait_for("Q quit")
         write(self.config, self.TWO + "\nHost theirs\n  Port 9\n")
         t.send("j", "changed on disk")

@@ -292,7 +292,7 @@ class Tui:
         """All of it, with whitespace squeezed."""
         return " ".join(" ".join(self.lines()).split())
 
-    def until(self, check: Callable[[], bool], what: str, timeout: float = 5) -> None:
+    def until(self, check: Callable[[], object], what: str, timeout: float = 5) -> None:
         """Wait until check() is true. If that never happens it fails, with what and the screen as the message."""
         end = time.time() + timeout
         while time.time() < end:

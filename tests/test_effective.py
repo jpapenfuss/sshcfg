@@ -1,10 +1,13 @@
+from __future__ import annotations
+
 import os
 import re
 import tempfile
 import unittest
+from typing import Any
 from unittest import mock
 
-from helpers import doc, fake_ssh, load, write
+from helpers import Tui, doc, fake_ssh, load, write
 from test_edit import EditCase
 
 m = load()
@@ -19,13 +22,15 @@ class EffectiveTests(unittest.TestCase):
         self.dir = os.path.realpath(tmp.name)
         self.marker = os.path.join(self.dir, "marker")
 
-    def file(self, name, text):
+    def file(self, name: str, text: str | bytes) -> str:
+        """Write a file next to the config. Returns its path."""
         return write(os.path.join(self.dir, name), text)
 
-    def ask(self, text, name="a", agreed=None):
+    def ask(self, text: str, name: str = "a", agreed: bool | None = None) -> m.Effective:
+        """What ssh would do with name, given a config with that text."""
         return m.effective(self.file("c", text), doc(text), name, agreed)
 
-    def origin(self, found, key, value=None):
+    def origin(self, found: m.Effective, key: str, value: str | None = None) -> tuple[str | None, int] | None:
         """(file, line) that gets the credit, None without a claim."""
         o = next(s for s in found.settings if s.key == key and value in (None, s.value)).origin
         return o and (o.path and os.path.basename(o.path), o.lineno)
@@ -133,7 +138,8 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual(found.values["port"], ["2"])
         self.assertFalse([s for s in found.settings if s.origin])
 
-    def chain(self, text, name="a"):
+    def chain(self, text: str, name: str = "a") -> list[tuple[str, str, bool]]:
+        """The jump hosts, nearest first: name, whose settings add it, whether it's a circle."""
         return [(h.name, h.owner, h.circle) for h in self.ask(text, name).hops]
 
     def test_jump_chain(self):
@@ -164,10 +170,10 @@ class EffectiveTests(unittest.TestCase):
     def test_hung_hop_costs_one_timeout(self):
         asked = []
 
-        def ask(text, agreed=None):
+        def ask(text: str, agreed: bool | None = None) -> m.Effective:
             real = m._judge
 
-            def judge(path, alias, *args):
+            def judge(path: str, alias: str, *args: Any) -> Any:
                 if alias == "a":
                     return real(path, alias, *args)
                 asked.append(alias)
@@ -241,12 +247,14 @@ Host *
 class ViewTests(EditCase):
     SEEN = "what ssh will do"
 
-    def open(self, text=BASE, host="web1", **env):
+    def open(self, text: str = BASE, host: str = "web1", **env: str) -> Tui:
+        """On the screen with what ssh will do for host."""
         t = self.start(text, **env)
         self.pick(t, host, "V")
         return t
 
-    def row(self, t, label):
+    def row(self, t: Tui, label: str) -> str | None:
+        """The row that starts with label, None if it isn't on screen."""
         t.redraw()
         return next((" ".join(l[2:].split()) for l in t.lines() if l[3:].startswith(label)), None)
 

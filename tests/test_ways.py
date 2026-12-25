@@ -1,4 +1,6 @@
 """Connecting another way: what the menu says against what ssh -G makes of the command."""
+from __future__ import annotations
+
 import base64
 import os
 import re
@@ -7,9 +9,10 @@ import subprocess
 import tempfile
 import time
 import unittest
+from typing import Iterable
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 
 m = load()
@@ -48,21 +51,23 @@ class WaysCase(unittest.TestCase):
         self.config = os.path.join(self.dir, "c")
         self.new = self.file("id_new")
 
-    def file(self, name, text=""):
+    def file(self, name: str, text: str = "") -> str:
         return write(os.path.join(self.dir, name), text)
 
-    def ways(self, text, alias="web1", agreed=None):
+    def ways(self, text: str, alias: str = "web1", agreed: bool | None = None) -> m.Ways:
         write(self.config, text)
         return m.Ways(doc(text), self.config, alias, agreed)
 
-    def said(self, args):
+    def said(self, args: list[str]) -> dict[str, list[str]]:
         """What ssh itself says it would do with a command from the menu."""
         self.assertEqual(args[0], "ssh")
         run = subprocess.run(["ssh", "-G", *args[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         return m._read_g(run.stdout)
 
-    def result(self, text, way, alias="web1", notes=()):
+    def result(self, text: str, way: m.Way, alias: str = "web1", notes: Iterable[str] = ()) -> tuple[list[str],
+               dict[str, list[str]]]:
+        """The command for way and what ssh makes of it. notes are what it has to warn about."""
         plan = self.ways(text, alias).plan(way)
         self.assertEqual((plan.error, plan.notes), ("", list(notes)))
         return plan.args, self.said(plan.args)
@@ -182,7 +187,7 @@ class CommandTests(WaysCase):
         with mock.patch.dict(os.environ, PATH=self.dir):
             self.assertIn("can't run ssh", self.ways(CONFIG).plan(m.Way(user="root")).notes[0])
 
-    def sftp(self, args):
+    def sftp(self, args: list[str]) -> list[str]:
         """The ssh command sftp makes of it."""
         stub = write(os.path.join(self.dir, "stub"), '#!/bin/sh\nprintf "%s\\0" "$@" >&2\n', 0o700)
         run = subprocess.run([args[0], "-S", stub, *args[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -258,7 +263,8 @@ class OfferedTests(WaysCase):
 
 
 class ScreenTests(EditCase):
-    def open(self, text=CONFIG, host="web1", **env):
+    def open(self, text: str = CONFIG, host: str = "web1", **env: str) -> Tui:
+        """In the menu for connecting another way."""
         for name in ("id_work", "id_other"):
             write(os.path.join(self.ssh_dir, name), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
         t = self.start(text, **env)
@@ -266,7 +272,8 @@ class ScreenTests(EditCase):
         t.wait_for("another way")
         return t
 
-    def choose(self, t, row, option):
+    def choose(self, t: Tui, row: str, option: str) -> None:
+        """Pick an option for one row of the menu."""
         self.pick(t, row)
         t.wait_for("Enter select")
         self.pick(t, option)

@@ -153,7 +153,8 @@ class MarkTests(AppCase):
 
 
 class SaveMessageTests(AppCase):
-    def rejected(self, text, edit=""):
+    def rejected(self, text: str, edit: str = "") -> tuple[str, str | None]:
+        """Save something ssh rejects. Returns the message, and the row it selects."""
         app = self.app(text)
         app.doc.lines += doc(edit or "# x\n").lines
         self.assertFalse(app.save())

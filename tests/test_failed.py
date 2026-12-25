@@ -1,11 +1,14 @@
 """Why it didn't connect. The -v output is what OpenSSH 10.2 says, minus what nobody looks at."""
+from __future__ import annotations
+
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
+from typing import Any
 
-from helpers import fake_ssh, load, write
+from helpers import Tui, fake_ssh, load, write
 from test_ui import UiCase
 
 m = load()
@@ -23,35 +26,42 @@ IN = 'Authenticated to {} ([10.0.0.1]:22) using "publickey".\r\n'
 HUNG_UP = "kex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535\n"
 
 
-def hello(host="10.0.0.5", port=22, user="deploy"):
+def hello(host: str = "10.0.0.5", port: int = 22, user: str = "deploy") -> str:
+    """What ssh -v prints up to where the server talks back."""
     return START + HELLO.format(host, port, user)
 
 
-def offer(path, more=" explicit"):
+def offer(path: str, more: str = " explicit") -> str:
+    """ssh -v offering a key."""
     return f"debug1: Offering public key: {path} ED25519 {OLD}{more}\n" + AUTH
 
 
-def changed(file, line=1, name="10.0.0.5"):
+def changed(file: str, line: int = 1, name: str = "10.0.0.5") -> str:
+    """ssh finding another host key than the one in file."""
     return ("@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n"
             f"Offending ED25519 key in {file}:{line}\n"
             f"Host key for {name} has changed and you have requested strict checking.\nHost key verification failed.\n")
 
 
-def denied(user="deploy", host="10.0.0.5", methods="publickey"):
+def denied(user: str = "deploy", host: str = "10.0.0.5", methods: str = "publickey") -> str:
+    """ssh -v giving up, with what the server would still have taken."""
     return f"debug1: No more authentication methods to try.\n{user}@{host}: Permission denied ({methods}).\n"
 
 
-def read(text, **more):
+def read(text: str, **more: Any) -> m.Failure:
+    """read_failure() for a connection to web1."""
     return m.read_failure(text.replace("\r", ""), "web1", **more)
 
 
-def words(f, algorithm="", **config):
+def words(f: m.Failure, algorithm: str = "", **config: str) -> tuple[str, list[m.Try]]:
+    """What advise() says about it, in one string, and what to try. config are the host's settings."""
     title, why, tries = m.advise(f, lambda key: config.get(key, ""), algorithm)
     return " ".join([title, *why]), tries
 
 
 class ReadTests(unittest.TestCase):
-    def connect_error(self, reason):
+    def connect_error(self, reason: str) -> m.Failure:
+        """What we make of ssh not getting through, for that reason."""
         return read(START + "debug1: Connecting to 10.0.0.5 [10.0.0.5] port 2222.\n"
                     f"ssh: connect to host 10.0.0.5 port 2222: {reason}\n")
 
@@ -217,7 +227,8 @@ class ReadTests(unittest.TestCase):
 
 
 class ConfigTests(unittest.TestCase):
-    def ssh(self, text, *args):
+    def ssh(self, text: str | bytes, *args: str) -> list[str]:
+        """What ssh -G prints for a config with that text, in lowercase."""
         path = write(os.path.join(self.dir, "c"), text)
         run = subprocess.run(["ssh", "-T", "-G", "-F", path, *args], stdin=subprocess.DEVNULL, capture_output=True,
                              text=True)
@@ -263,7 +274,8 @@ class FailedCase(UiCase):
         super().setUp()
         fake_ssh(self.bin, SCRIPT.format(real=shutil.which("ssh")))
 
-    def explain(self, says, expect, text=WEB, **env):
+    def explain(self, says: str, expect: str, text: str = WEB, **env: str) -> Tui:
+        """Connect, fail with ssh -v printing says, and ask why. expect is in the answer."""
         write(os.path.join(self.home, "says"), says)
         before = 0 if not os.path.exists(os.path.join(self.home, "ssh.log")) else self.read("ssh.log").count("\n")
         t = self.start(text, SSH_ASKPASS="/x", **env)
@@ -274,7 +286,8 @@ class FailedCase(UiCase):
         t.send("y", expect)
         return t
 
-    def read(self, name):
+    def read(self, name: str) -> str:
+        """A file in the home folder."""
         with open(os.path.join(self.home, name)) as f:
             return f.read()
 
@@ -358,7 +371,8 @@ class HostKeyTests(FailedCase):
         self.before = self.keep + f"[10.0.0.5]:2222,friend {old}\n"
         write(self.known, self.before)
 
-    def open(self, file=None):
+    def open(self, file: str | None = None) -> Tui:
+        """In the first thing to try after the host key changed. file is where ssh found the old one."""
         t = self.explain(hello(port=2222) + changed(file or self.known, 2, "[10.0.0.5]:2222"), "different key")
         t.send("j\r")
         return t

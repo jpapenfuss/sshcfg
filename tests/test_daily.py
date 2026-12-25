@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import unittest
 
 from test_edit import EditCase
@@ -65,7 +67,8 @@ class FilterTests(ListCase):
 
 
 class PickerTests(EditCase):
-    def picker(self, keys):
+    def picker(self, keys: str) -> str:
+        """The jump host picker after pressing keys."""
         t = self.edit("inner", MESSY)
         self.pick(t, "Jump through")
         t.wait_for("> (*) nas")
@@ -103,7 +106,7 @@ class DiffTests(EditCase):
         t.send("s", "Save these changes?")
         t.redraw()
 
-        def top():
+        def top() -> int:
             return int(t.redraw().split(" of ")[0].split()[-1].split("-")[0])
         start = top()
         t.send("\x04")
