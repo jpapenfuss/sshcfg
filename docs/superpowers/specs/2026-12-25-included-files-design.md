@@ -61,13 +61,13 @@ If the comments at the top say the file is generated or not to be edited, ask be
 ssh has to read an edited file by way of the main config, or it judges it without its context. So:
 
 1. Each edited file has a working copy next to it, as the main config does. It gets one with its first edit
-2. A stand-in for the main config goes next to that, the same except for its `Include` lines. Each has its files spelled out in ssh's order, with the copies in place of the originals. One line stays one line, so line numbers fit
+2. A stand-in for the main config goes in a private temp folder, with a copy of every edited file. It's the same except for its `Include` lines. Each has its files spelled out in ssh's order, with the copies in place of the originals. One line stays one line, so line numbers fit
 3. If the file is included by another included file, that one gets a stand-in too, all the way up
 4. `ssh -G -F` runs on the stand-in. Paths in its errors get mapped back to the real ones
 
 Tried with OpenSSH 10.2: same result for every host as with the glob, edits count, errors have the right file and line.
 
-A stand-in never becomes live config, and lives in a private temp folder.
+A stand-in never becomes live config.
 
 ## Saving several files
 

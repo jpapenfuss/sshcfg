@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import random
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -117,6 +119,106 @@ class IncludeTests(unittest.TestCase):
         self.assertEqual((rows[0].hostname, rows[0].user, rows[0].key), ("h", "u", "k"))
         self.assertIsNone(rows[0].source)
         self.assertEqual(rows[-1].source, os.path.join(self.dir, "x"))
+
+
+class StandInTests(unittest.TestCase):
+    """Edited files get checked by way of the main config, before any of them is saved."""
+
+    def setUp(self):
+        tmp, folder = tempfile.TemporaryDirectory(), tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(folder.cleanup)
+        self.dir, self.folder = os.path.realpath(tmp.name), os.path.realpath(folder.name)
+        self.config = os.path.join(self.dir, "config")
+
+    def file(self, name: str, text: str) -> str:
+        """Write a file in the ssh folder. Returns its path."""
+        return write(os.path.join(self.dir, name), text)
+
+    def stand_in(self, text: str, edited: dict[str, str]) -> tuple[str, dict[str, str]]:
+        """Path of the stand-in for a config with that text, and what each file in the folder stands for."""
+        new, stands = m.stand_in(doc(text), {p: t.encode() for p, t in edited.items()}, self.dir, self.folder)
+        return write(os.path.join(self.folder, "config"), new.to_bytes().decode()), stands
+
+    def said(self, config: str, name: str) -> tuple[int, list[str]]:
+        """The exit code and settings, or complaints, ssh has for name."""
+        run = subprocess.run(["ssh", "-G", "-F", config, "--", name], capture_output=True, text=True)
+        return run.returncode, (run.stdout or run.stderr).splitlines()
+
+    def test_nothing_edited_changes_nothing(self):
+        self.file("d/a", "Host a\n")
+        text = "Include  d/* # mine\n"
+        self.assertEqual(m.stand_in(doc(text), {}, self.dir, self.folder)[0].to_bytes().decode(), text)
+        self.assertEqual(os.listdir(self.folder), [])
+
+    def test_edit_counts_and_the_order_stays(self):
+        a, b = self.file("d/a", "Host x\n  User a\n"), self.file("d/b", "Host x\n  User b\n  Port 1\n")
+        config, stands = self.stand_in("Include d/*\n", {b: "Host x\n  User new\n  Port 2\n"})
+        said = self.said(config, "x")[1]
+        self.assertIn("user a", said)
+        self.assertIn("port 2", said)
+        self.assertEqual(list(stands.values()), [b])
+        config, _ = self.stand_in("Include d/*\n", {a: ""})
+        self.assertIn("user b", self.said(config, "x")[1])
+
+    def test_file_inside_an_included_one(self):
+        inner = self.file("inner", "Host x\n  Port 1\n")
+        outer = self.file("outer", "# top\nInclude inner\n")
+        config, stands = self.stand_in("Include outer\n", {inner: "Host x\n  Port 2\n"})
+        self.assertIn("port 2", self.said(config, "x")[1])
+        self.assertEqual(set(stands.values()), {inner, outer})
+
+    def test_errors_keep_their_line(self):
+        a = self.file("a", "Host x\n")
+        config, stands = self.stand_in("# top\nInclude a\nHost y\n", {a: "Host x\n  Port 1\n  Port nope\n"})
+        self.assertIn("line 3: Bad port", self.said(config, "x")[1][0])
+        self.assertTrue(self.said(config, "x")[1][0].startswith(next(iter(stands))))
+
+    def test_linked_file(self):
+        a = self.file("real", "Host x\n  Port 1\n")
+        os.symlink(a, os.path.join(self.dir, "link"))
+        self.assertIn("port 2", self.said(self.stand_in("Include link\n", {a: "Host x\n  Port 2\n"})[0], "x")[1])
+
+    def test_two_links_to_an_unedited_file(self):
+        a, other = self.file("a", "Host x\n"), self.file("other", "")
+        for name in ("l1", "l2"):
+            os.symlink(a, os.path.join(self.dir, name))
+        text = "Include l1 l2\nInclude other\n"
+        self.assertEqual(m.stand_in(doc(text), {other: b"Host y\n"}, self.dir, self.folder)[0].lines[0].raw,
+                         "Include l1 l2\n")
+
+    def test_paths_ssh_would_read_differently(self):
+        a = self.file("a", "")
+        self.file("b[1]", "")
+        with self.assertRaises(m._BadInclude):  # spelled out it would be a pattern
+            self.stand_in("Include a b*\n", {a: "Host x\n"})
+        self.stand_in("Include b*\nInclude a\n", {a: "Host x\n"})  # that line stays as it is
+
+    def test_includes_itself(self):
+        a = self.file("a", "Include a\n")
+        with self.assertRaises(m._BadInclude):
+            self.stand_in("Include a\n", {a: "Include a\nHost x\n"})
+
+    def test_ssh_says_the_same_as_after_saving(self):
+        for seed in range(25):
+            rnd = random.Random(seed)
+
+            def some(rnd: random.Random = rnd) -> str:
+                """A few random blocks."""
+                return "".join(f"Host {rnd.choice(['x', 'y', 'x y', '*', '!x *'])}\n  {rnd.choice(['User', 'Tag'])} "
+                               f"u{rnd.random()}\n  Port {rnd.randint(1, 9)}\n" for _ in range(rnd.randint(0, 3)))
+            files = {n: some() for n in ("d/a", "d/b", "d/c", "e f")}
+            d, ef = self.dir + "/d", self.dir + "/e f"  # ssh starts relative ones from the real ~/.ssh
+            files["d/b"] = some() * rnd.randint(0, 1) + f"Include '{ef}'\n" + files["d/b"]
+            text = some() + rnd.choice([f"Include {d}/*\n", f"Include {d}/c {d}/a '{ef}'\nInclude {d}/b\n"]) + some()
+            paths = {n: self.file(n, t) for n, t in files.items()}
+            edited = {n: some() for n in rnd.sample(sorted(files), rnd.randint(1, 3))}
+            config = self.stand_in(text, {paths[n]: t for n, t in edited.items()})[0]
+            before = [self.said(config, n) for n in "xyz"]
+            for n, t in edited.items():
+                self.file(n, t)
+            self.file("config", text)
+            self.assertEqual(before, [self.said(self.config, n) for n in "xyz"], seed)
 
 
 if __name__ == "__main__":
