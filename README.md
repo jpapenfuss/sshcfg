@@ -537,7 +537,7 @@ Your real session isn't touched by any of this. ssh has the terminal to itself, 
 `B` in the host list shows the version from before each save, newest first, with what changed next. The bottom shows what restoring the highlighted one would do to what you have now, unsaved edits included.
 
 - `Enter` restores all of it, after showing the whole diff.
-- `H` brings back a single host and leaves the rest alone. Deleted `web3` last week? Go to the line that says `removed web3`, press `H` and pick it. If one of its names is in use by another host by now, it takes the name back.
+- `H` brings back a single host and leaves the rest alone. Deleted `web3` last week? Go to the line that says `removed web3`, press `H` and pick it. If one of its names is in use by another host by now, it takes the name back. It returns to its group and to the settings it shared with others. If something it got from elsewhere, like the defaults, was different then, sshcfg says so.
 - `/` finds the backups where a host changed next.
 - `D` deletes the highlighted one, or all but the newest few. It lists what goes and asks first. There's no undo for this.
 
