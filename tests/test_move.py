@@ -1,6 +1,7 @@
 """Moving hosts around in the file, and groups made of heading comments."""
 from __future__ import annotations
 
+import fnmatch
 import os
 import random
 import unittest
@@ -178,6 +179,12 @@ class OrderTests(unittest.TestCase):
     def test_names_nobody_wrote_down(self):
         found, _ = changes("Host *.lab\n  User x\nHost web*\n  User y\n", "web*", 0)
         self.assertEqual(found, {"User y, was x": ["other names that match both web* and *.lab"]})
+
+    def test_very_long_wildcards(self):
+        a, b = "x*" * 300, "*x" * 300
+        name = m._common_name(a, b)
+        self.assertTrue(fnmatch.fnmatchcase(name, a) and fnmatch.fnmatchcase(name, b))
+        self.assertIsNone(m._common_name("a" * 1200 + "*b", "a" * 1200 + "*c"))
 
     def test_order_of_keys(self):
         found, _ = changes("Host a\n  IdentityFile x\nHost *\n  IdentityFile y\n", "a", 1)

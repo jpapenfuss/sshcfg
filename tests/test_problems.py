@@ -76,13 +76,16 @@ class IgnoredTests(Case):
         f = self.one("Host *.example.com\n  User x\nHost *.prod.example.com\n  User y\n")
         self.assertEqual(f.where, "*.prod.example.com")
         # these only overlap
-        self.none("Host ?.com\n  User x\nHost *.com\n  User y\nHost a*\n  User z\nHost *.org !b.org\n  User p\n"
+        self.none("Host ?.com\n  User x\nHost *.com\n  User y\nHost a*\n  User z\nHost *.org !a.b.org\n  User p\n"
                   "Host *.b.org\n  User q\n")
 
     def test_exclusions(self):
         self.none("Host * !b\n  User x\nHost *\n  User y\n")
         self.none("Host * !b\n  User x\nHost * !c\n  User y\n")
         self.assertEqual(self.one("Host *\n  User x\nHost * !c\n  User y\n").where, "* !c")
+        # one that takes out nothing the wildcard stands for doesn't save it
+        self.assertEqual(self.one("Host * !github.com\n  User x\nHost *.lan\n  User y\n").where, "*.lan")
+        self.assertEqual(self.one("Host *.org !b.org\n  User x\nHost *.b.org\n  User y\n").where, "*.b.org")
 
     def test_proxy_command_and_jump_compete(self):
         self.assertEqual(self.one("Host a\n  ProxyCommand nc %h %p\nHost b\nHost a\n  ProxyJump b\n").what,

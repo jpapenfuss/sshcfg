@@ -2330,16 +2330,22 @@ def join_group(doc: Document, alias: str, group: int) -> bool:
 
 def _common_name(a: str, b: str) -> str | None:
     """A name that two wildcards both match, with a character nobody uses where anything goes. None if there's none."""
-    seen: set[tuple[int, int]] = set()
-
-    def walk(i: int, j: int) -> str | None:
-        """The rest of the name, from there on in both patterns."""
-        if (i, j) in seen:
-            return None  # been here, and it led nowhere
-        seen.add((i, j))
+    # how we got to each pair of places in the two: from where, and with what character
+    came: dict[tuple[int, int], tuple[tuple[int, int], str]] = {}
+    todo = [((-1, -1), "", 0, 0)]  # not recursive, long patterns would run into Python's limit
+    while todo:
+        before, c, i, j = todo.pop()
+        here = i, j
+        if here in came:
+            continue  # it led nowhere
+        came[here] = before, c
         p, q = a[i:i + 1], b[j:j + 1]
         if not p and not q:
-            return ""
+            name = []
+            while here in came:
+                here, c = came[here]
+                name.append(c)
+            return "".join(reversed(name))
         steps = []
         if p == q == "*":
             steps = [("\ue000", i + 1, j), ("\ue000", i, j + 1)]
@@ -2349,12 +2355,8 @@ def _common_name(a: str, b: str) -> str | None:
             steps = [(p.replace("?", "\ue000"), i + 1, j)] * bool(p) + [("", i, j + 1)]
         elif p and q and (p == q or "?" in (p, q)):
             steps = [((q if p == "?" else p).replace("?", "\ue000"), i + 1, j + 1)]
-        for c, x, y in steps:
-            rest = walk(x, y)
-            if rest is not None:
-                return c + rest
-        return None
-    return walk(0, 0)
+        todo += [(here, c, x, y) for c, x, y in reversed(steps)]
+    return None
 
 
 Said = Tuple[str, Tuple[str, ...]]  # an option's name for the user, and its values
@@ -4670,8 +4672,8 @@ class Reach:
         # characters nobody uses, so only a wildcard can match them. Once for * as nothing, once as a lot
         short, long = (pattern.replace("?", "\ue000").replace("*", star) for star in ("", "\ue001" * 64))
         both = {b.index for b in self.blocks(short)}
-        return [b for b in self.blocks(long)
-                if b.index in both and not any(p.startswith("!") for p in b.patterns)]
+        return [b for b in self.blocks(long) if b.index in both and not any(
+            p.startswith("!") and _common_name(pattern, p[1:]) is not None for p in b.patterns)]
 
 
 class Survey:
