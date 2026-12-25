@@ -35,7 +35,8 @@ from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from itertools import chain, count
-from typing import Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Callable, Container, Dict, Hashable, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, \
+    TypedDict, Union
 
 VERSION = "0.1.0"
 
@@ -2326,6 +2327,9 @@ def _common_name(a: str, b: str) -> str | None:
     return walk(0, 0)
 
 
+Said = Tuple[str, Tuple[str, ...]]  # an option's name for the user, and its values
+
+
 class OrderCheck:
     """Tells what another order of the blocks means to ssh, which takes the first value it finds.
 
@@ -2343,7 +2347,7 @@ class OrderCheck:
         every = self.blocks + [b for s in sources for b in self.within(s.doc)]
         self.names = list(dict.fromkeys(p for b in every for p in b.patterns if is_concrete(p)))
         self.near: dict[str, list[Block]] = {}  # name to the blocks that apply to it
-        self.all_said: dict[int, tuple[dict[str, set[tuple]], dict[str, set[tuple]]]] = {}  # says() by index
+        self.all_said: dict[int, tuple[dict[str, set[Said]], dict[str, set[Said]]]] = {}  # says() by index
 
     def within(self, doc: Document) -> list[Block]:
         """The blocks of an included file, cut up only once."""
@@ -2358,8 +2362,8 @@ class OrderCheck:
         return min(key, RIVAL.get(key, key))
 
     @staticmethod
-    def value(lines: list[Line]) -> tuple:
-        """What lines come down to: the option's name for the user and its values, to compare and to show."""
+    def value(lines: list[Line]) -> Said:
+        """What lines of the same option come down to, to compare and to show."""
         key = lines[0].key
         values = [_decode(l, _rules(key)[0]) for l in lines]
         if adds_up(key) and key not in ("identityfile", "certificatefile"):
@@ -2384,12 +2388,12 @@ class OrderCheck:
             walk(block)
         return out
 
-    def says(self, block: Block) -> tuple[dict[str, set[tuple]], dict[str, set[tuple]]]:
+    def says(self, block: Block) -> tuple[dict[str, set[Said]], dict[str, set[Said]]]:
         """What a block may set: everything, and only what a Match decides on. "include" is one we can't follow."""
         if block.index in self.all_said:
             return self.all_said[block.index]
-        every: dict[str, set[tuple]] = {}
-        maybe: dict[str, set[tuple]] = {}
+        every: dict[str, set[Said]] = {}
+        maybe: dict[str, set[Said]] = {}
 
         def walk(b: Block, sure: bool) -> None:
             """Collect one block, and the files it includes."""
@@ -4999,7 +5003,7 @@ def _find_risks(s: Survey) -> Iterator[Finding]:
 
 def _find_copies(s: Survey) -> Iterator[Finding]:
     """Hosts that differ in nothing but the name, probably copied and never finished."""
-    alike: dict[tuple, list[Block]] = {}
+    alike: dict[Hashable, list[Block]] = {}  # by their own options and the other blocks that apply
     for b in s.blocks:
         address = get_values(b, "hostname") if b.kind == "host" and all(map(is_concrete, b.patterns)) else []
         if address and "%" not in address[0]:
@@ -6009,7 +6013,8 @@ class Tester:
 # here argues about whether a move is safe. We make the new config and compare what every host gets before and after.
 
 SHARE_ASK = 64  # hosts ssh gets asked about before a move, twice each. Our own comparison covers all of them
-GETS = Dict[str, Tuple[tuple, ...]]  # what counts for a name, by option, in the order ssh comes across it
+Got = Tuple[Tuple[str, ...], str, Union[str, Tuple[str, ...]]]  # the Match lines it depends on, option and value
+GETS = Dict[str, Tuple[Got, ...]]  # what counts for a name, by option, in the order ssh comes across it
 
 
 def share_key(line: Line) -> str:
@@ -6083,7 +6088,7 @@ class Ledger:
 
     def gets(self, name: str) -> GETS:
         """What counts for name. Two configs where this is the same do the same for it."""
-        out: dict[str, list[tuple]] = {}
+        out: dict[str, list[Got]] = {}
         done = set()
         for _, line, when in self.lines(name):
             if line.kind == "header":  # what it asks about has to be the same at this point
@@ -6904,12 +6909,12 @@ def pieces(doc: Document) -> list[Piece]:
     return [p for p in out + [Piece("".join(raws[at:]), None)] if p.text]
 
 
-def keys(some: list[Piece]) -> list[tuple]:
+def keys(some: list[Piece]) -> list[tuple[str, int, bool]]:
     """What makes it the same piece in another version: a block's name, or the block it comes after.
 
-    The number tells blocks with the same name apart.
+    The number tells blocks with the same name apart. The last one is False for what's between blocks.
     """
-    out: list[tuple] = []
+    out: list[tuple[str, int, bool]] = []
     seen: Counter[str] = Counter()
     for p in some:
         if p.block:
@@ -7077,15 +7082,15 @@ def _block_text(doc: Document, block: Block) -> list[str]:
 
 def pair_blocks(old: Document, new: Document) -> dict[int, int]:
     """Which block of new each one of old became, by index. The same names can be in there twice."""
-    def unpaired(doc: Document, taken: set[int], key: Callable[[Document, Block], tuple]) -> dict[tuple, list[int]]:
+    def unpaired(doc: Document, taken: set[int], key: Callable[[Document, Block], Hashable]) -> dict[Hashable, list[int]]:
         """Blocks that don't have a partner yet, by whatever key says about them."""
-        out: dict[tuple, list[int]] = {}
+        out: dict[Hashable, list[int]] = {}
         for b in doc.blocks():
             if b.index not in taken:
                 out.setdefault(key(doc, b), []).append(b.index)
         return out
 
-    def name(doc: Document, b: Block) -> tuple:
+    def name(doc: Document, b: Block) -> Hashable:
         return b.kind, tuple(b.patterns) or (b.header.value if b.header else "")
 
     pairs: dict[int, int] = {}
@@ -7484,6 +7489,13 @@ def ago(seconds: float) -> str:
     return "just now"
 
 
+class State(TypedDict):
+    """What's in the history file."""
+    order: str  # one of History.ORDERS
+    history: bool  # off means nothing gets counted
+    hosts: dict[str, dict[str, tuple[float, int]]]  # by config, then alias: when last used and how often
+
+
 class History:
     """When each host was last used and how often, plus the order of the list.
 
@@ -7519,12 +7531,8 @@ class History:
         """This config's hosts by alias: when last used, in epoch seconds, and how often."""
         return self.data["hosts"].get(self.config, {})
 
-    def _read(self) -> dict:
-        """What's in the file, minus anything that doesn't look right.
-
-        Always has order, one of ORDERS, history, a bool, and hosts: by config, then what the hosts property says.
-
-        """
+    def _read(self) -> State:
+        """What's in the file, minus anything that doesn't look right. Always has all of it."""
         data = None
         try:
             if os.path.isfile(self.path):  # a fifo would hang
@@ -7547,7 +7555,7 @@ class History:
         return {"order": order if order in self.ORDERS else "file", "history": data.get("history") is not False,
                 "hosts": hosts}
 
-    def _update(self, change: Callable[[dict], None]) -> str:
+    def _update(self, change: Callable[[State], None]) -> str:
         """Apply change to what's in the file now, another sshcfg may have written it. Returns what went wrong.
 
         change edits the dict from _read() in place. It still counts for this session if writing fails.
@@ -7605,7 +7613,7 @@ class History:
 
     def used(self, alias: str) -> None:
         """Count a connection to alias, now."""
-        def change(data: dict) -> None:
+        def change(data: State) -> None:
             """Count one more, unless another window switched the history off meanwhile."""
             if data["history"]:
                 hosts = data["hosts"].setdefault(self.config, {})
@@ -7615,7 +7623,7 @@ class History:
 
     def move(self, names: dict[str, str | None]) -> None:
         """After a save, old alias to new one. None forgets it. If the new one has a history they add up."""
-        def change(data: dict) -> None:
+        def change(data: State) -> None:
             """Carry the counts over to the new names. None as a new name forgets the host."""
             hosts = data["hosts"].get(self.config, {})
             taken = {new: hosts.pop(old) for old, new in names.items() if old in hosts}
@@ -7631,7 +7639,7 @@ class History:
     def sort(self, order: str) -> str:
         """Use this order from now on, here and in the next sshcfg. One of ORDERS."""
         self.chosen = order
-        return self._update(lambda data: data.update(order=order))
+        return self._update(lambda data: data.update({"order": order}))
 
     def clear(self) -> str:
         """Forget every host, other configs' too."""
@@ -7639,7 +7647,7 @@ class History:
 
     def turn(self, on: bool) -> str:
         """Off forgets everything too."""
-        def change(data: dict) -> None:
+        def change(data: State) -> None:
             """Off also forgets every host, for all configs."""
             data["history"] = on
             if not on:
@@ -10068,8 +10076,8 @@ class App:
         """Look through the old versions, bring back one or a single host from it, or delete some."""
         at, current, find = 0, "", ""
         # by file, so a second look is free
-        texts: dict[tuple[tuple, tuple | bytes | None], tuple[str, str]] = {}
-        diffs: dict[tuple, list[Text]] = {}
+        texts: dict[tuple[tuple[int, ...], tuple[int, ...] | bytes | None], tuple[str, str]] = {}
+        diffs: dict[tuple[int, ...], list[Text]] = {}
         with self.layer():
             while True:
                 # read again every time, another sshcfg can add one
