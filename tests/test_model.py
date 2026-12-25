@@ -19,6 +19,26 @@ class LineTests(unittest.TestCase):
     def test_raw_keys_keep_hash_and_quotes(self):
         self.assertEqual(m.parse_line('RemoteCommand "a b" # c\n').value, '"a b" # c')
 
+    def test_whitespace_the_way_ssh_sees_it(self):
+        # only spaces and tabs split arguments, and ssh trims the line before it looks at a backslash
+        for raw, want in (("SendEnv a\fb\vc d\n", ["a\fb\vc", "d"]), ("SendEnv a \f\n", ["a"]),
+                          ("SendEnv a \r\n", ["a"]), ("SendEnv a\\ \n", ["a\\"]), ("SendEnv a\\ b\n", ["a b"])):
+            self.assertEqual(m.split_args(m.parse_line(raw).value), want, raw)
+        self.assertEqual(m.parse_line("User\u00a0x\n").key, "user\u00a0x")
+        self.assertEqual(m.parse_line("\f\n").kind, "blank")
+
+    def test_unclosed_quote_in_the_keyword(self):
+        # ssh skips the whole line, so it can't start a block
+        for raw in ('Host"web\n', 'User"x y\n', '"User x\n'):
+            line = m.parse_line(raw)
+            self.assertEqual((line.kind, line.key, line.raw), ("option", "", raw))
+        self.assertEqual(m.parse_line('Us"er"x\n').value, "x")
+
+    def test_quotes_whitespace_ssh_would_trim(self):
+        for arg in ("a\f", "a\r", "\fa", "a\\ "):
+            line = m.parse_line(f"SendEnv {m.quote_arg(arg)}\n")
+            self.assertEqual(m.split_args(line.value), [arg])
+
     def test_hash_inside_word_is_not_a_comment(self):
         self.assertEqual(m.parse_line("HostName foo#bar\n").value, "foo#bar")
         self.assertEqual(m.parse_line('User "a # b" # c\n').value, '"a # b"')

@@ -50,9 +50,10 @@ VERSION = "0.1.0"
 # ssh hands these the rest of the line untouched, quotes and # included
 RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand"}
 
-_WS = " \t\r\f\v"
-# ssh skips one stray = or "" before the keyword
-_LINE = re.compile(r'([ \t\r\f\v]*(?:(?:=|"")[ \t\r\f\v]*)?)("[^"\n]*"|[^\s="]+(?:"[^"\n]*")?)([ \t\r\f\v]*=?[ \t\r\f\v]*)(.*)', re.S)
+# what ssh takes for whitespace depends on where: around the keyword, between arguments, and at the end of a line
+_WS, _GAP, _TAIL = " \t\r", " \t", " \t\r\f"
+# ssh skips one stray = or "" before the keyword, and all of a line whose keyword has a quote that never closes
+_LINE = re.compile(r'([ \t\r]*(?:(?:=|"")[ \t\r]*)?)("[^"\n]*"|[^ \t\r\n="]+(?:"[^"\n]*"|(?=[ \t\r=]|\Z)))([ \t\r]*=?[ \t\r]*)(.*)', re.S)
 
 
 @dataclass(eq=False)  # identical lines are still different lines
@@ -86,7 +87,7 @@ def _scan(text: str) -> tuple[list[str], int]:
     """Tokenize like OpenSSH's argv_split. Returns args and where the last one ends."""
     args, i, end = [], 0, 0
     while i < len(text):
-        if text[i] in _WS:
+        if text[i] in _GAP:
             i += 1
             continue
         if text[i] == "#":
@@ -104,7 +105,7 @@ def _scan(text: str) -> tuple[list[str], int]:
                     arg.append(c)
             elif c in "'\"":
                 quote = c
-            elif c in _WS:
+            elif c in _GAP:
                 break
             else:
                 arg.append(c)
@@ -121,8 +122,8 @@ def split_args(value: str) -> list[str]:
 
 def quote_arg(arg: str) -> str:
     """Spell arg so split_args() gives it back as one piece. Only adds quotes if it needs them."""
-    # a leading = would vanish into the separator
-    if arg and arg[0] != "=" and split_args(arg) == [arg]:
+    # a leading = would vanish into the separator, and ssh trims more than it splits at
+    if arg and arg[0] != "=" and arg == arg.strip(_TAIL) and split_args(arg) == [arg]:
         return arg
     # leave backslashes alone unless they'd be eaten, old ssh has no escapes
     body = re.sub(r"\\(?=[\\'\"]|$)", r"\\\\", arg).replace('"', '\\"')
@@ -133,7 +134,7 @@ def parse_line(raw: str) -> Line:
     """Take one line apart, line ending included. Never fails: what ssh couldn't read is an option without a key."""
     body = raw.rstrip("\r\n")
     eol = raw[len(body):]
-    stripped = body.strip(_WS)
+    stripped = body.rstrip(_TAIL).lstrip(_WS)
     if not stripped:
         return Line(raw, "blank", eol=eol)
     indent = body[:len(body) - len(body.lstrip(_WS))]
@@ -142,9 +143,10 @@ def parse_line(raw: str) -> Line:
         return Line(raw, "comment" if stripped.startswith("#") else "option", indent, eol=eol)
     indent, keyword, sep, rest = match.groups()
     key = keyword.replace('"', "").lower()
-    end = len(rest.rstrip(_WS)) if key in RAW_KEYS else _scan(rest)[1]
+    rest = rest.rstrip(_TAIL)  # first, a backslash at the end doesn't save the space behind it
+    end = len(rest) if key in RAW_KEYS else _scan(rest)[1]
     kind = "header" if key in ("host", "match") else "option"
-    return Line(raw, kind, indent, keyword, sep, rest[:end], rest[end:], eol)
+    return Line(raw, kind, indent, keyword, sep, rest[:end], match[4][end:], eol)
 
 
 @dataclass(eq=False)
