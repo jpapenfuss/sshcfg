@@ -25,6 +25,10 @@ class HeadingTests(unittest.TestCase):
         self.assertEqual(self.delete("#### A ####\nHost a\n\n#### B ####\nHost b\n", "a"),
                          "#### A ####\n\n#### B ####\nHost b\n")
 
+    def test_headings_right_below_each_other_stay_apart_too(self):
+        box = "####\n# B\n####\nHost b\n"
+        self.assertEqual(self.delete("#### A ####\nHost a\n" + box, "a"), "#### A ####\n\n" + box)
+
     def test_notes_still_go(self):
         self.assertEqual(self.delete("# ask Sam\nHost a\n\nHost b\n", "a"), "Host b\n")
 
@@ -32,6 +36,35 @@ class HeadingTests(unittest.TestCase):
         d = doc("#### PROD ####\nHost a\n")
         m.copy_host(d, d.blocks()[1], "b")
         self.assertEqual(d.to_bytes().decode().count("PROD"), 1)
+
+
+class SharedTests(unittest.TestCase):
+    A, B, BOTH = "Host a\n  Port 1\n\n", "Host b\n  Port 2\n\n", "Host a b\n  User x\n\n"
+
+    def test_shared_wherever_the_hosts_are(self):
+        for text in (self.A + self.B + self.BOTH, self.A + self.BOTH + self.B, self.BOTH + self.A + self.B):
+            with self.subTest(text):
+                rows = [(r.alias, r.label) for r in m.host_rows(doc(text), [])]
+                self.assertEqual(sorted(rows, key=str), [("a", "a"), ("b", "b"), (None, "a b")])
+
+    def test_one_host_with_two_names_shares_nothing(self):
+        for text in ("Host a b\n  User x\n\nHost a\n  Port 1\n", "Host a b\n\nHost a b c\n", "Host a b\n\nHost b a\n"):
+            self.assertIn("a", [r.alias for r in m.host_rows(doc(text), []) if r.block.index == 1], text)
+
+    def test_moved_below_what_it_shares_and_renamed(self):
+        d = doc(self.A + self.B + self.BOTH)
+        plan = m.MovePlan(d, {2})
+        self.assertEqual(m.OrderCheck(d, []).changes(plan.order(2), {2}), ({}, []))
+        d.lines[:] = plan.take(2)
+        self.assertEqual(d.to_bytes().decode(), self.A + self.BOTH + self.B)
+        m.follow_names(d, [], lambda: m.set_patterns(d, d.blocks()[3], ["bb"]), {"b": ["bb"]})
+        self.assertIn("Host a bb\n  User x\n", d.to_bytes().decode())
+
+
+class MoveTests(unittest.TestCase):
+    def test_a_key_thats_there_twice_only_counts_once(self):
+        d = doc("Host a\n  IdentityFile x\n  IdentityFile y\n\nHost *\n  IdentityFile x\n")
+        self.assertEqual(m.OrderCheck(d, []).changes(m.MovePlan(d, {1}).order(1), {1}), ({}, []))
 
 
 class CommandTests(unittest.TestCase):

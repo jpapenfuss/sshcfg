@@ -1715,6 +1715,9 @@ def delete_block(doc: Document, block: Block) -> None:
     gone = delete_lines(doc, block)
     at = doc.lineno(gone[0]) - 1
     del doc.lines[at:at + len(gone)]
+    around = doc.lines[max(0, at - 1):at + 1]
+    if len(around) == 2 and all(ln.kind == "comment" and not ln.indent for ln in around):
+        doc.lines.insert(at, parse_line(doc.eol))  # or two headings become one
 
 
 def defaults_block(doc: Document) -> Block:
@@ -2408,7 +2411,10 @@ class OrderCheck:
                             if b.kind == "preamble" or b.kind == "host" and host_matches(b.patterns, name):
                                 walk(b)
                 elif adds_up(line.key) or self.slot(line) not in out:
-                    out.setdefault(self.slot(line), []).append(line)
+                    lines = out.setdefault(self.slot(line), [])
+                    if line.key not in ("identityfile", "certificatefile") or not any(
+                            share_value(ln) == share_value(line) for ln in lines):  # ssh skips a key it already has
+                        lines.append(line)
         for block in blocks:
             walk(block)
         return out
@@ -6408,11 +6414,12 @@ def uses_from(ledger: Ledger, block: Block, name: str) -> list[Line]:
 
 
 def name_lists(blocks: list[Block], more: Iterable[str] = ()) -> list[Block]:
-    """Blocks like Host web1 db1 where each has its own block further up, so this only holds what they share.
+    """Blocks like Host web1 db1 where each has its own block too, so this only holds what they share.
 
     more is names that are hosts already, from included files.
     """
-    seen, out = set(more), []
+    # further down only one with a single name counts, or Host a b and Host b a would share with each other
+    seen, out = {p for b in blocks if len(b.patterns) == 1 for p in b.patterns}.union(more), []
     for b in blocks:
         if len(b.patterns) > 1 and all(is_concrete(p) and p in seen for p in b.patterns):
             out.append(b)
