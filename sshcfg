@@ -935,7 +935,7 @@ class Algorithms(NamedTuple):
 _OLD_RSA = (("ssh-rsa", "OpenSSH before 7.2, old devices"), ("ssh-dss", "really ancient ones"))
 ALGORITHMS = {
     "ciphers": Algorithms(("cipher",), "cipher", (
-        ("aes128-cbc", "most old servers and routers"), ("aes256-cbc", "the same ones, if they want 256"),
+        ("aes128-cbc", "most old servers and routers"), ("aes256-cbc", "some old servers want this one"),
         ("3des-cbc", "very old routers and switches"))),
     "macs": Algorithms(("mac",), "MAC", (
         ("hmac-sha1", "most old servers and routers"), ("hmac-sha1-96", "very old routers"),
