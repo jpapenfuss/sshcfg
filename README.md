@@ -69,8 +69,9 @@ Developed and tested on macOS with OpenSSH 10.2. It's written to run on Linux to
 
 1. Press `A` and make up a short name, the alias. `web1`, say.
 2. Press `Enter` on `Address` and type or paste what you give ssh now, like `deploy@10.0.0.5` or `ssh -p 2222 deploy@10.0.0.5`. It offers to split that into address, user and port.
-3. If you log in with a key, press `Enter` on `Private keys` and pick it. Keys in `~/.ssh` are listed, for others enter the path.
-4. `Esc` goes back to the list. `S` shows what will change and `Y` saves it. `Enter` connects, and you're back in the list when you log out.
+3. If you log in with a key, press `Enter` on `Private keys` and pick it. Keys in `~/.ssh` are listed, for others enter the path. `New key...` makes one.
+4. `Esc` goes back to the list. `S` shows what will change and `Y` saves it. `Enter` connects, and you're back in the list when you log out. If it doesn't connect, `W` finds out why.
+5. With a new key, press `Y` to put it on the server. After that it won't ask for your password anymore.
 
 Already have a command that works? Press `A` and paste all of it, see below.
 
@@ -92,9 +93,9 @@ A key without a folder, like `-i work.pem`, is looked for in the current folder 
 
 Press `I` to find hosts in your shell history (zsh, bash, fish) that aren't in the config yet. It names the files and asks before reading them. Recent and often used ones come first. `Enter` adds one, `Space` picks several, which get the suggested aliases. Only lines that start with one of those commands count. Lines that may have a password in them are skipped, and so are ones with variables or wildcards, since only your shell knows what those meant. Nothing from your history is stored or sent, except the hosts you add.
 
-## Keys
+## Keyboard
 
-The footer shows the main ones, `?` shows all of them and what the marks mean. Letters work in either case, and arrows or `j`/`k` move.
+The footer shows the main ones, `?` shows all of them and what the marks mean. Letters work in either case, except `K`, and arrows or `j`/`k` move.
 
 | Host list | |
 |---|---|
@@ -110,6 +111,11 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `Esc` | Unmark everything, then clear the filter |
 | `G` | Edit the defaults (`Host *`) |
 | `V` | See what ssh will really do for this host |
+| `T` | Test if you can log in, on the marked hosts if there are any |
+| `W` | Connect another way: other user or key, one command, sftp, a forward |
+| `K` | Your keys: who uses them, and what's in your agent. Capital only, `k` moves up |
+| `Y` | Install your public key on the server, to log in without a password |
+| `M` | Move it, or the marked ones, up or down in the file or to a group |
 | `P` | Problems: what doesn't work or may not be what you meant |
 | `/` | Filter, see below |
 | `O` | Order: as in the file, by name or recently used first |
@@ -140,6 +146,54 @@ The form has rows for the settings people use most. `Add an option...` at the en
 
 Until you save, the next host you edit opens at the setting you changed last. Handy for making the same change to several.
 
+### Options without a row
+
+`Add an option...` has everything else ssh can do. Each one asks in the way that fits it: choices say what they do, lists open as a list, and numbers, times and paths say what they mean while you type:
+
+```
+ ┌─ RekeyLimit ───────────────────────────────────────┐
+ │ 1G 1h                                              │
+ │ new key after 1 GB or 1 hour                       │
+ │                                                    │
+ │ Enter accept  Ctrl-U clear  Esc cancel             │
+ └────────────────────────────────────────────────────┘
+```
+
+Times can be `90`, `90s`, `10m` or `1h30m`. If a value looks wrong but your ssh takes it, sshcfg asks instead of refusing. A value you don't change stays exactly as it was.
+
+`Ciphers`, `MACs`, `KexAlgorithms`, `Host key types`, `Key signatures` and the other algorithm lists show what your ssh supports, with old, weak and broken ones marked. You add to ssh's own list, take out of it, put some first, or replace it.
+
+If an old server fails with `no matching ... found`, pick `Add what an old server needs...` and paste the error. sshcfg adds the best algorithm both sides have, and nothing else.
+
+## Port forwards
+
+`Local forwards`, `Remote forwards` and `SOCKS proxies` in the form list what a host has, each with what it does. `Add...` starts from a common one like PostgreSQL or VNC, or from an empty form:
+
+```
+   Direction               Open something on web1's side from here
+ > Port here               8080
+   Address there           10.0.0.9
+   Port there              80
+   Who may use it          Only this machine
+   Require forwards        [ ] no
+   As text                 localhost:8080 10.0.0.9:80
+   Use this forward
+
+ ── Port here ─────────────────────────────────────────────────────────────────
+ localhost:8080 here opens 10.0.0.9:80 as web1 sees it
+```
+
+- `Direction` is one of four: reach something on the server's side, let the server reach something here, or use either one as a SOCKS proxy.
+- `localhost` under `Address there` is the server itself, not your machine.
+- For a socket file, enter its full path instead of a port or an address.
+- Know the syntax? Type it right into `Add...`, `8080 localhost:80` or the `ssh -L` spelling, or change it under `As text`.
+
+It warns about ports below 1024, ports another forward of the host has, and ones another host uses, since those can't be open at the same time. ssh connects anyway when a forward fails. `Require forwards` makes it stop instead.
+
+`Anyone on your network` really means that: whoever can reach your machine can use the forward, without a password. `Only this machine` writes `localhost:` in front of the port, so `GatewayPorts` can't open it. A line without an address says `Maybe your network too` if that option is on anywhere in your config, for whichever host.
+
+Nothing changes until you pick the last row, and a line you only looked at stays exactly as it was. What the form can't show, like a `RemoteForward` proxy on a socket file, stays text. With several hosts marked, `Require forwards` isn't in this form, set it in the main one.
+
 ## Finding a host
 
 Press `/`, type part of the name and press `Enter`. The best match is on top and selected: the exact alias first, then aliases that start with what you typed, then ones with a word that does (after `-`, `.` or `_`), then ones that have it anywhere, then matches in the address, user, key or note.
@@ -148,12 +202,34 @@ With several words all of them have to match, and the first one decides the orde
 
 - `via:bastion` finds the hosts you reach through `bastion`, also when the jump comes from your defaults or from another jump host. `via:` alone finds everything behind a jump host.
 - `user:root` and `key:id_work` look only at the user or the keys, all of a host's keys and not just the one in the list.
+- `group:prod` finds the hosts in a [group](#order-and-groups). `group:` alone finds every host that's in one.
 
 ### Recently used
 
 sshcfg remembers which hosts you connect to from its list, so `O` can put those on top and the preview can say when you last used one. It's in `~/.local/state/sshcfg/state.json`, or under `$XDG_STATE_HOME`, and only you can read it. It holds the alias, last use and number of uses per config, plus the order you picked. Nothing goes in your ssh config.
 
 `O` also has `Forget recent hosts` and `Turn history off`, which forgets them too. Deleting the file is fine as well, but turns history back on.
+
+## Order and groups
+
+`M` moves the highlighted host, or the marked ones, to another place in the file. The arrows move it through the list so you see where it lands, `Enter` keeps it there and `Esc` puts it back. Its note, switched-off settings and blank lines go with it. `U` undoes the whole move.
+
+For ssh the first value it finds wins, so the order can matter. The bottom of the screen says what the new place changes, like `web1: User www, was deploy`, and `Enter` asks before it makes a move like that. If a `Match` block sets the same thing, only ssh knows whether it applies, and sshcfg says that instead.
+
+A comment that looks like a heading starts a group, and everything up to the next heading is in it:
+
+```
+#### PROD ####
+
+Host web1
+  HostName 10.0.0.1
+```
+
+The host list shows groups as sections, and `Tab` jumps between them. Sorted by name, hosts are sorted within their group. With recently used first, those are on top and the rest stays in its groups. `A` adds a new host to the group you're in.
+
+While moving, `G` puts the hosts in another group or a new one, and `R` renames the group they're in. A new heading looks like the last one in your file, or like the one above if there's none.
+
+Lines of four or more `#`, titles between dashes like `# --- work ---` and boxed titles count. A plain `# work` is a note. A heading that only repeats the alias below it belongs to that host. Long ones, and boxes with several lines of text, are left alone. `#### end of work ####` ends a group.
 
 ## Undo and changes
 
@@ -173,6 +249,77 @@ sshcfg remembers which hosts you connect to from its list, so `O` can put those 
 Restoring is an edit like any other: `U` undoes it, and the real file stays as it is until you save.
 
 Dates come from the file names. If your clock was wrong when you saved, so is the order.
+
+## Making a key
+
+No key yet, or want a separate one for this server? Press `Enter` on `Private keys` and pick `New key...`. It asks for three things:
+
+1. A file name. It suggests one from the host, like `id_web1`, and never takes a name that's in use. The key goes in `~/.ssh` unless you type another folder.
+2. The type. `Ed25519` is right nearly always, `RSA 4096` is for old servers that refuse it. Others are only listed if your `ssh-keygen` can make them, and so are hardware keys. The bottom of the screen explains each.
+3. A comment, so you can tell later whose key it is. `you@machine` to start with.
+
+Then `ssh-keygen` takes over the terminal and asks for a passphrase itself, sshcfg never sees it. `Ctrl-C` cancels.
+
+Back in the form the new key is added to the ones the host has. `U` takes it out of the config again, but the key files stay. If you marked several hosts, they all get the same key, as one step.
+
+The server doesn't know the new key yet. The next step is getting the `.pub` file onto it. Until then keep the old way in: if the host had no key set, ssh now only tries your standard ones like `id_rsa` there if your agent has them, and sshcfg says so.
+
+If `~/.ssh` doesn't exist, sshcfg makes it. If you can't write to the folder, or others can, it offers to fix that first.
+
+## Logging in without a password
+
+Press `Y` on a host to install your public key there. After that ssh logs in with the key and the server doesn't ask for your password anymore.
+
+```
+ ┌─ Install a key on web1 ────────────────────────────────────────────────────┐
+ │ Key     id_work.pub  ED25519                                               │
+ │ Server  deploy@10.0.0.5, port 2222                                         │
+ │                                                                            │
+ │ Adds the public key to ~/.ssh/authorized_keys on the server, the keys that │
+ │ may log in as deploy. The private key stays here.                          │
+ │ ...                                                                        │
+ │ I install it  O other key  N cancel                                        │
+ └────────────────────────────────────────────────────────────────────────────┘
+```
+
+It takes the key the host is set to use, or the only one you have, and asks if there are several. Nothing connects before you press `I`. Then `ssh-copy-id` runs in the plain terminal and asks for the password itself. Port, user, jump hosts and `-F` all count, since it reads the same config.
+
+If `ssh-copy-id` is missing or too old, plain ssh does the same job. It also does when the host uses other keys too: `ssh-copy-id` would log in with one of those and think the new one is there already.
+
+Afterwards you can have it log in once to check the key, and set the key for the host if it isn't yet. That last part is a normal edit, so `S` saves it.
+
+Only a file that really is a public key gets sent. If a key has no `.pub`, `ssh-keygen` can work it out, and sshcfg asks whether to write the file or only use it this once.
+
+## Your keys
+
+`K` in the host list (with Shift, a small `k` moves up) shows the private keys in `~/.ssh`, plus every other key file the config names:
+
+```
+   Key         Type         Agent  Used by
+ > deploy.pem  RSA                 prod-1, prod-2  open to others
+   id_ed25519  ED25519 256         1 host without a key
+   id_work     ED25519 256  yes    web1, web2, n0 and 8 more
+
+ Not used by any host
+   spare       ED25519 256
+
+ Missing
+   gone                            db1  not found
+```
+
+The bottom of the screen has the fingerprint, comment, whether there's a passphrase, and who uses the key, also through your defaults, wildcards and included files.
+
+- `Enter` lists the hosts that use it. Pick one to go there, or mark them all and press `E` to change them together.
+- `H` uses the key for the marked hosts, or for one you pick. If they have other keys, it asks whether to add or replace.
+- `A` adds it to your ssh-agent, or takes it out again. `ssh-add` asks for the passphrase itself, in the plain terminal.
+- `Y` installs it on a server, and `N` makes a new one.
+- `F` fixes the permissions of a key that others can read, which ssh refuses to use. `U` doesn't undo that.
+
+sshcfg never deletes, moves or renames key files. "Not used by any host" is only about this config, something else like git may still need the key.
+
+Fingerprints come from the `.pub` file next to a key. Without one you only see what the first few bytes of the key give away, unless your agent has it.
+
+The agent is the one your defaults name under `Agent socket`, otherwise the one from `$SSH_AUTH_SOCK`. An `Agent socket` set on a single host doesn't count here.
 
 ## Changing several hosts
 
@@ -222,6 +369,90 @@ The bottom of the screen says why and what to do. `Enter` goes to the setting, o
 - options your ssh complains about as unsupported
 
 It only lists problems in this file, not in included ones. If a `Match` block or an included file might supply what's missing, it says nothing. It doesn't look at `/etc/ssh/ssh_config`.
+
+## Testing hosts
+
+`T` checks if the highlighted host lets you in, or all marked ones, without opening a session:
+
+```
+ web1         0.4 s  works
+ db1          0.6 s  needs a password
+ old          0.2 s  not reachable, connection refused
+ lab          1.1 s  jump host needs a password
+```
+
+The bottom of the screen says what a result means. `Enter` connects if that can work and opens the host's settings if it can't. `Space` shows what ssh said, `T` tests that one again. `Esc` stops the tests, and once they're done it goes back.
+
+- It's a real login with your own ssh, so jump hosts, `Match` and included files count. It stops as soon as the server lets you in: no shell, no command, no forwards, no shared connection.
+- Unsaved changes count too, so you can test before you save.
+- ssh and sshcfg never ask for anything here. A host that wants a password or passphrase says so. If your agent confirms every use of a key, it still will.
+- Unknown host keys are reported and never added.
+- Eight run at once, three per server or jump host. With more than five hosts it asks first: servers log every login, and some block you for a while after too many failed ones.
+- `works` means the login works. It doesn't check that a shell starts.
+
+## When it doesn't connect
+
+If ssh gives up, its message stays on screen until you press a key. Press `W` there and sshcfg finds out why:
+
+```
+ web1 doesn't let deploy in
+   It didn't take the key ssh offered: ~/.ssh/id_work.
+   It also takes a password. If you typed one, it was wrong or isn't for this
+   user.
+   ssh said: deploy@10.0.0.5: Permission denied (publickey,password).
+
+ What to try
+ > User                    deploy
+   Private keys            ~/.ssh/id_work
+   Install your key
+```
+
+`Enter` goes to the setting, or does what the row says. With a jump host in between it says which one failed.
+
+It connects once more to find out, so it asks first. That second try can't ask for a password or passphrase, sets up no forwards and leaves as soon as it's logged in. The server's log shows it as another login or failed login. If your key has a passphrase and isn't in your agent, sshcfg can only say that the server knows the key.
+
+- **An old server** that shares no algorithm with your ssh: `Enter` adds the one it needs, for this host only.
+- **A changed host key**: it says what that can mean, which line of your known hosts file has the old key, and the new fingerprint. `Forget the old key` lists the lines that go and asks. `ssh-keygen -R` removes them and keeps the old file as `known_hosts.old`. Undo doesn't cover this.
+
+Your real session isn't touched by any of this. ssh has the terminal to itself, and sshcfg doesn't see or keep what's in it.
+
+## Connecting another way
+
+`W` connects to the highlighted host differently, just this once. The config stays as it is.
+
+```
+ > Connect
+
+ What to do
+   (*) Connect as usual
+   ( ) Run one command
+   ( ) Browse files
+   ( ) Only its forwards
+
+ Just this time
+   User                    ops
+   Key                     id_work
+   Jump through            bastion
+   Forward a port          none extra
+   Debugging output        [ ]
+
+ ── Command ───────────────────────────────────────────────────────────────────
+ ssh -l ops -- web1
+```
+
+Pick what you need, together if you like, then `Enter` on `Connect`. `Space` changes a row and stays on it, `X` goes back to what the config says. `Browse files` uses sftp. `Only its forwards` opens no shell and lasts until `Ctrl-C`.
+
+The command at the bottom is exactly what runs. Before it's shown, `ssh -G` gets asked what it makes of it, and if something won't be the way you picked it, a line below the command says so.
+
+- **A key you pick is the only one ssh offers.** `ssh -i` alone doesn't do that: it adds to the keys in the config. If the config has some for this host, the command leaves the config out with `-F /dev/null` and spells out the other settings, so it gets long.
+- User, key, jump host, forwards and debugging output always get a new connection, not a shared one that's already open.
+- The jump host logs in with its own settings.
+
+`C` copies the command through your terminal. Not every terminal allows that, and sshcfg can't tell if yours did. If pasting gives you something else, select the command by hand. tmux needs `set -g set-clipboard on`.
+
+`P` puts the user, key, jump host or port in the config after all. That's an edit like any other: `U` undoes it, `S` saves it.
+
+If you turned down the check for `Match exec`, ssh isn't asked and the screen says the config may have a say in it.
 
 ## Reading the form
 
