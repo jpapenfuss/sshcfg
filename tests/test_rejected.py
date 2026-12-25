@@ -74,6 +74,9 @@ class AcceptedTests(AppCase):
         for text, key, value in (("Host w1\n  Port 1\n\nHost w*\n  Port 2\n\nHost b\n", "hostname", "%z"),
                                  ("Host w1\n  Port 1\n\nHost w*\n  Port 2\n\nHost b\n", "user", "${SSHCFG_NOPE}")):
             app = self.app(text)
+            alone = write(os.path.join(self.dir, "alone"), f"{key} {value}\n")
+            if m._ssh_g(["-F", alone, "--", "x"]).returncode == 0:
+                continue  # OpenSSH 9.6 leaves a ${} in User as it is
             self.set(app, "w*", key, value)
             self.assertEqual(self.set(app, "w1", "port", "3"), 1)
             self.assertEqual(self.set(app, "b", "port", "4"), 0)

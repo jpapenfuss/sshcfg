@@ -1,4 +1,5 @@
 """Features meeting each other."""
+import time
 import unittest
 
 from test_edit import EditCase
@@ -92,7 +93,9 @@ class PolishTests(EditCase):
         # the rest of one can show up a moment after ssh is gone
         t = self.start(FAKE_DO="echo hi")
         t.send("\r")
-        t.until(lambda: b"hi" in t.out, "ssh never ran")
+        end = time.monotonic() + 5
+        while b"hi" not in t.out and time.monotonic() < end:  # until() would wait for the list to be back
+            t.pump()
         for piece in ("\x1b]l", "d", "y"):
             t.send(piece)
             t.pump(0.03)

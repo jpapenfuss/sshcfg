@@ -210,8 +210,8 @@ class ScreenTests(EditCase):
             proc.send_signal(signal.SIGTERM)
             proc.wait()
         self.addCleanup(stop)
-        end = time.time() + 5
-        while not os.path.exists(sock) and time.time() < end:
+        end = time.monotonic() + 5
+        while not os.path.exists(sock) and time.monotonic() < end:
             time.sleep(0.02)
         return sock
 

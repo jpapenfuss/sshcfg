@@ -100,7 +100,8 @@ class RealSshTests(unittest.TestCase):
         said = judge(["ChannelTimeout session", "BatchMode maybe", "BatchMode yes", "RefuseConnection gone",
                       "Port x", "NoSuchThing 1"])
         self.assertTrue(said[0] and said[1] and said[4], said)
-        self.assertEqual((said[2], said[3], said[5]), ("", "", m.UNKNOWN))
+        self.assertEqual((said[2], said[5]), ("", m.UNKNOWN))
+        self.assertIn(said[3], ("", m.UNKNOWN))  # new in OpenSSH 10
 
     def test_result_matches_ssh(self):
         known, own = m.ssh_algorithms("ciphers")

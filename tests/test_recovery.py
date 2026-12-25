@@ -1,6 +1,7 @@
 """Edits that outlive the program, and a config that changes while it's open."""
 from __future__ import annotations
 
+import errno
 import itertools
 import os
 import random
@@ -237,7 +238,7 @@ class LeftoverTests(SaveCase):
 
     def test_no_locks_here(self):
         dead = self.die()
-        with mock.patch.object(m.fcntl, "flock", side_effect=OSError(45, "Operation not supported")):
+        with mock.patch.object(m.fcntl, "flock", side_effect=OSError(errno.ENOTSUP, "Operation not supported")):
             s, found, busy, unsure = self.look()
         self.assertEqual((found, busy, unsure), ([], False, [dead.copy]))
         self.assertTrue(os.path.exists(dead.copy))
@@ -540,7 +541,7 @@ class ScreenTests(EditCase):
 
     def test_typing_a_filter_isnt_interrupted(self):
         t = self.start()
-        t.send("/")
+        t.send("/", "Filter:")
         write(self.config, CONFIG.replace("10.0.0.5", "10.7.7.7"))
         t.send("bast", "Filter: bast")
         self.assertNotIn("Something else", t.redraw())

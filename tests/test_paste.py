@@ -101,6 +101,7 @@ class ListPasteTests(PasteCase):
             # only counts with a gap before it, which a busy machine can swallow. they'd press it again too
             t.send("\x03")
             t.pump(1)
+            t.settle()
             return "The paste never finished" in t.screen()
         t.until(gave_up, "stuck in the paste")
         self.untouched(t)
@@ -160,10 +161,10 @@ class EscTests(PasteCase):
         took = []
         for _ in range(3):
             t.send("a", "New host")
-            start = time.time()
+            start = time.monotonic()
             t.send("\x1b")
             t.until(lambda: "New host" not in t.screen(), "still open")
-            took.append(time.time() - start)
+            took.append(time.monotonic() - start)
         self.assertLess(min(took), 0.3)  # a busy machine can slow down some, a built-in wait hits them all
 
     def test_esc_then_a_command(self):
@@ -225,11 +226,11 @@ class OutsideTests(PasteCase):
         for _ in range(5):
             t = self.start(FAKE_DO="echo kaboom", FAKE_RC="255")
             t.send("\r", "Press any key")
-            start = time.time()
+            start = time.monotonic()
             for piece in ("x", "d", "y"):
                 t.send(piece)
                 time.sleep(0.03)
-            if time.time() - start < 0.12:
+            if time.monotonic() - start < 0.12:
                 break  # or we were too slow to pass for a paste
         else:
             self.skipTest("machine too busy")

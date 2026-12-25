@@ -262,8 +262,8 @@ class ScreenTests(EditCase):
 
     def nothing_left(self) -> None:
         """No process of ours is still running, and no file is left. It gets 3 seconds for that."""
-        end = time.time() + 3
-        while time.time() < end and any(alive(p) for _, p in self.started()):
+        end = time.monotonic() + 3
+        while time.monotonic() < end and any(alive(p) for _, p in self.started()):
             time.sleep(0.05)
         self.assertEqual([n for n, p in self.started() if alive(p)], [])
         self.assertEqual(os.listdir(self.tmp), [])

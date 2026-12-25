@@ -114,6 +114,7 @@ class Term:
 
     def __init__(self, rows: int, cols: int) -> None:
         self.text = ""  # an escape sequence that's still incomplete
+        self.last = " "  # what "repeat" repeats, linux has that one for xterm
         self.wiped: list[list[str]] = []  # what was on screen just before the last clear
         self.decoder = codecs.getincrementaldecoder("utf-8")("replace")
         self.resize(rows, cols)
@@ -168,6 +169,7 @@ class Term:
             elif c == "\t":
                 self.x = min(self.cols - 1, (self.x // 8 + 1) * 8)
             elif c >= " ":
+                self.last = c
                 self.draw(c)
         self.text = self.text[i:]
 
@@ -217,6 +219,9 @@ class Term:
         elif code == "K":
             a, b = [(self.x, self.cols), (0, self.x + 1), (0, self.cols)][nums[0]]
             row[a:b] = [" "] * (b - a)
+        elif code == "b":
+            for _ in range(n):
+                self.draw(self.last)
         elif code == "X":
             end = min(self.cols, self.x + n)
             row[self.x:end] = [" "] * (end - self.x)
@@ -295,14 +300,25 @@ class Tui:
 
     def until(self, check: Callable[[], object], what: str, timeout: float = 5) -> None:
         """Wait until check() is true. If that never happens it fails, with what and the screen as the message."""
-        end = time.time() + timeout
-        while time.time() < end:
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
             alive = self.pump()
             if check():
-                return
+                return self.settle()
             if not alive:
                 break
         raise AssertionError(f"{what}\n--- screen ---\n{chr(10).join(self.lines())}")
+
+    def settle(self) -> None:
+        """Read until it's quiet. Linux really waits for vt100's delays, so a screen comes in pieces."""
+        if sys.platform != "linux":
+            return
+        end = time.monotonic() + 1  # some screens never stop
+        size = -1
+        while size != len(self.out) and time.monotonic() < end:
+            size = len(self.out)
+            if not self.pump(0.03):
+                return
 
     def wait_for(self, text: str, timeout: float = 5) -> None:
         """Wait until that's somewhere in screen()."""
@@ -330,7 +346,6 @@ class Tui:
 
     def resize(self, rows: int, cols: int) -> None:
         """Change the window's size. The program hears of it by signal, redraw() waits for that."""
-        self.pump(0)
         if (rows, cols) != (self.term.rows, self.term.cols):  # no signal otherwise
             self.repaints = self.clears() + 1  # it can come late
         self.term.resize(rows, cols)
@@ -345,8 +360,8 @@ class Tui:
 
     def wait_exit(self, timeout: float = 5) -> int:
         """Wait for it to quit by itself. Returns the exit code, or minus the signal."""
-        end = time.time() + timeout
-        while self.status is None and time.time() < end:
+        end = time.monotonic() + timeout
+        while self.status is None and time.monotonic() < end:
             self.pump()
             pid, status = os.waitpid(self.pid, os.WNOHANG)
             if pid:
