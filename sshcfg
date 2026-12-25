@@ -788,10 +788,11 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None,
     return found, " and ".join(dict.fromkeys(places))
 
 
-def origins(doc: Document, block: Block, key: str, alias: str | None) -> list[Line]:
-    """The lines inherited() gets its values from, one per block."""
+def origins(doc: Document, block: Block, key: str, alias: str | None,
+            blocks: list[Block] | None = None) -> list[Line]:
+    """The lines inherited() gets its values from, one per block. blocks is relevant()'s, if you have it."""
     found = []
-    for other in relevant(doc.blocks(), block, alias):
+    for other in relevant(doc.blocks(), block, alias) if blocks is None else blocks:
         first = next((l for l in other.options if l.key in (key, RIVAL.get(key))), None)
         if first and first.key != key:
             break  # the rival wins from here on
@@ -1005,21 +1006,8 @@ def defaults_block(doc: Document) -> Block:
 # The hard part is what isn't one: an edit must never eat a commented-out setting. When it's not clear
 # we leave the line alone and the form says it's there.
 
-# the rest of ssh_config(5). Only for telling "#Tunnel yes" from prose
-OTHER_KEYS = set("""
-    batchmode bindaddress bindinterface canonicaldomains canonicalizefallbacklocal canonicalizehostname
-    canonicalizemaxdots canonicalizepermittedcnames casignaturealgorithms certificatefile challengeresponseauthentication
-    channeltimeout checkhostip cipher ciphers clearallforwardings connectionattempts dsaauthentication
-    enableescapecommandline enablesshkeysign escapechar fingerprinthash forkafterauthentication forwardx11timeout
-    forwardx11trusted gatewayports globalknownhostsfile gssapiauthentication gssapidelegatecredentials
-    hostbasedacceptedalgorithms hostbasedauthentication hostbasedkeytypes hostkeyalias ignoreunknown include ipqos
-    kbdinteractiveauthentication kbdinteractivedevices kexalgorithms knownhostscommand localcommand loglevel logverbose
-    macs nohostauthenticationforlocalhost nohostauthenticationforproxycommand numberofpasswordprompts
-    obscurekeystroketiming permitlocalcommand permitremoteopen pkcs11provider protocol proxyusefdpass
-    pubkeyacceptedkeytypes refuseconnection rekeylimit requiredrsasize revokedhostkeys rhostsrsaauthentication
-    rsaauthentication securitykeyprovider sessiontype smartcarddevice stdinnull streamlocalbindmask
-    streamlocalbindunlink syslogfacility tag tcpkeepalive tunnel tunneldevice updatehostkeys useprivilegedport
-    verifyhostkeydns versionaddendum visualhostkey warnweakcrypto xauthlocation""".split())
+# every option without a form row. Only for telling "#Tunnel yes" from prose
+OTHER_KEYS = {"include", *MORE, *RENAMED, *GONE}
 _MATCH_ON = {"all", "canonical", "final", "exec", "host", "originalhost", "tagged", "command", "user", "localuser",
              "localnetwork", "version", "sessiontype"}
 _PROSE = set("the an is are was were in on at of for from to and or with without behind via that this it its not "
@@ -2490,9 +2478,11 @@ def _some(names: list[str], most: int = 3) -> str:
 
 
 def _spot(block: Block) -> str:
-    """What to call a block in the list. Empty for a Match."""
-    if block.kind == "preamble":
+    """What to call a block in the list."""
+    if not block.header:
         return "top of file"
+    if block.kind == "match":
+        return f"Match {block.header.value}"
     return "Defaults" if block.patterns == ["*"] else " ".join(block.patterns)
 
 
@@ -5520,7 +5510,7 @@ class App:
             if not gone and self.store.live() == self.doc.to_bytes():
                 self.store.rebase(self.doc.to_bytes())
                 self.carry_history()
-                self.saved = len(self.undos)
+                self.changed, self.saved = None, len(self.undos)
                 self.message("The file already has these changes, nothing to save.")
                 return True
             if gone:
@@ -6889,8 +6879,11 @@ class App:
         """
         own = next((b for b in self.doc.blocks() if line in b.options), block)
         alias = None if own.kind == "preamble" else alias
-        found = origins(self.doc, own, key, alias)
-        if line and not adds_up(key):
+        if isinstance(block, MarkedBlock) and own.kind != "preamble":
+            found = self.marked_causes(block, key)
+        elif not line or adds_up(key):
+            found = origins(self.doc, own, key, alias)
+        else:
             first = next(l for l in own.options if l.key == key)
             winner = find_shadow(self.doc, own, key, alias) or (first if first is not line else None)
             found = [winner] if winner else []
@@ -6902,6 +6895,19 @@ class App:
         name = FIELD[key].label if key in FIELD else found[0].keyword
         picked = self.choose(f"{name}: go to", [f"{self.place(l)}: {l.value}" for l in found], 0)
         return None if picked is None else found[picked]
+
+    def marked_causes(self, block: MarkedBlock, key: str) -> list[Line]:
+        """cause() for the marked hosts: every line that beats one of theirs, or that one gets its value from."""
+        found: dict[int, Line] = {}
+        for alias, b in block.each:
+            others = block.others(alias, b)
+            if get_values(b, key) and not adds_up(key):
+                winner = find_shadow(self.doc, b, key, alias, others)
+                lines = [winner] if winner else []
+            else:
+                lines = origins(self.doc, b, key, alias, others)
+            found.update((id(l), l) for l in lines)
+        return list(found.values())
 
     def show_line(self, doc: Document, line: Line, alias: str | None, back: str) -> None:
         """Open the form a line is in, on its row. Read-only if we can't edit it there.
@@ -7014,7 +7020,10 @@ class App:
                         edit = lambda: self.edit_line(i, line, alias)
                     winner = None
                     if ours and not adds_up(line.key):
-                        winner = find_shadow(doc, own, line.key, alias, blocks)
+                        if isinstance(own, MarkedBlock):
+                            winner = next(iter(self.marked_causes(own, line.key)), None)
+                        else:
+                            winner = find_shadow(doc, own, line.key, alias, blocks)
                         winner = winner or (same[0] if line is not same[0] else None)
                     row(field.label if field else line.keyword, line.value, field.name if field else line.keyword,
                         (f"{self.shadow_text(winner, line.key)} L goes there. " if winner else "")

@@ -45,6 +45,38 @@ class CommandTests(unittest.TestCase):
             self.assertIsNone(m.check_value("user", user), user)
 
 
+class SmallTests(EditCase):
+    def test_every_switched_off_option_is_not_a_note(self):
+        for name in [*m.MORE, *m.RENAMED, *m.GONE]:  # the ones in the form have checks of their own
+            d = doc(f"#{name} yes\nHost a\n")
+            self.assertEqual(m.get_note(d, d.blocks()[1]), [], name)
+
+    def test_rejected_line_in_a_match_block_has_a_name(self):
+        t = self.start("Match user git\n  HostName %z\n\nHost a\n  Port 1\n")
+        spot = m._spot(doc("Match user git\n").blocks()[1])
+        self.assertEqual(spot, "Match user git")
+        t.wait_for("Q quit")
+
+    def test_already_saved_forgets_the_last_setting(self):
+        text = "Host a\n  Port 1\n\nHost b\n"
+        t = self.edit("a", text)
+        self.pick(t, "Port")
+        self.type(t, "2")
+        t.wait_for("> Port 2")
+        write(self.config, text.replace("Port 1", "Port 2"))
+        t.send("s", "already has these changes")
+        t.send("\x1b", "Q quit")
+        t.send("j", "> b")
+        t.send("e", "Esc back")
+        self.assertIn("> Alias", t.redraw())
+
+    def test_l_on_marked_hosts(self):
+        t = self.start("Host p-*\n  User x\n\nHost p-1\n  User y\n\nHost p-2\n  User y\n")
+        t.send("*e", "marked hosts")
+        self.pick(t, "User", "l")
+        t.wait_for("This is line 2")
+
+
 class ScreenTests(EditCase):
     def test_v_leads_to_the_line(self):
         t = self.edit("a", "Host a\n  HostName h\n\nHost *\n  User u\n")
