@@ -4205,8 +4205,8 @@ def way_options(way: Way, got: dict[str, list[str]], flat: list[str] | None = No
     if way.jump and flat is None:
         args += ["-o", f"ProxyJump={way.jump}"] if sftp else ["-J", way.jump]
     if way.port and not sftp:
-        # we say it's for this machine, so don't let GatewayPorts open it to everybody else
-        bare = way.port.split(":")[0].isdigit() and got.get("gatewayports", ["no"])[0] not in ("no", "false")
+        # we say it's for this machine, so never leave that to GatewayPorts
+        bare = way.port.split(":")[0].isdigit()
         args += ["-L", "localhost:" * bare + way.port]
     return args + ([a for v in way_overrides(way, got).values() for a in ("-o", v)] if flat is None else flat)
 
