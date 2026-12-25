@@ -279,6 +279,11 @@ class KilledTests(JournalCase):
             m.save_together(stores[-1][0], stores)
         self.assertEqual(len(tried), 3)
 
+    def test_root_uses_its_own_folder(self):
+        """sudo can keep HOME, and root's files in there would lock its owner out."""
+        with mock.patch.object(os, "geteuid", return_value=0), mock.patch.object(m, "ssh_home", return_value="/root"):
+            self.assertTrue(m.Journal.name("/etc/ssh/ssh_config").startswith("/root/.local/state/sshcfg/save-"))
+
     def test_planted_next_to_the_config(self):
         """Somebody's archive can bring a config with anything next to it. That mustn't get to write other files."""
         self.cut()

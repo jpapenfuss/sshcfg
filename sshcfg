@@ -7231,7 +7231,9 @@ class Journal:
     @staticmethod
     def name(config: str) -> str:
         """Where the journal for a config goes. config is its real path."""
-        return os.path.join(state_dir(), f"save-{hashlib.sha256(os.fsencode(config)).hexdigest()[:24]}.journal")
+        # sudo can keep HOME, and what root leaves in there would lock its owner out
+        folder = os.path.join(ssh_home(), ".local", "state", "sshcfg") if os.geteuid() == 0 else state_dir()
+        return os.path.join(folder, f"save-{hashlib.sha256(os.fsencode(config)).hexdigest()[:24]}.journal")
 
     @classmethod
     def start(cls, store: Store, swaps: list[Swap]) -> Journal:
