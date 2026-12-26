@@ -3911,15 +3911,21 @@ def _ssh_g(args: list[str], commands: bool = False, tty: bool = False) -> subpro
     return subprocess.CompletedProcess(ssh.args, ssh.returncode, out, err)
 
 
-def scan_config(path: str) -> tuple[list[str], bool]:
-    """Include errors, and whether ssh might run commands just reading this."""
+def command_lines(docs: Iterable[Document]) -> frozenset[str]:
+    """The lines that can make ssh run a command just from reading them, or read another file that does."""
+    return frozenset(ln.raw.strip() for d in docs for ln in d.lines if ln.key in ("include", "match")
+                     or "match" in re.sub(r"[\"'\\]", "", ln.raw).lower() and ln.kind != "comment")
+
+
+def scan_config(path: str) -> tuple[list[str], bool, frozenset[str]]:
+    """Include errors, whether ssh might run commands just reading this, and the command_lines() that's about."""
     try:
         with open(path, "rb") as f:
             doc = Document.from_bytes(f.read())
     except FileNotFoundError:
         doc = Document([])
     sources, errors, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"))
-    return errors, has_match_exec(doc, sources) or bool(notes)
+    return errors, has_match_exec(doc, sources) or bool(notes), command_lines([doc] + [s.doc for s in sources])
 
 
 def validate(path: str, alias: str | None, agreed: bool | None = None, out: list[str] | None = None,
@@ -3933,7 +3939,7 @@ def validate(path: str, alias: str | None, agreed: bool | None = None, out: list
         raise NotChecked("checking is off for this session")
     try:
         # includes can change any time, so never trust an older scan
-        errors, risky = scan_config(path)
+        errors, risky, _ = scan_config(path)
     except OSError as e:
         raise NotChecked(f"can't read the config: {e.strerror}") from None
     if errors:
@@ -8940,7 +8946,7 @@ class App:
     """
     # defaults for what tests leave out when they skip __init__, or what's only known later
     said_yes: bool | None = None  # get it from agreed
-    vetted: frozenset[str] | None = None  # the lines that was about, see risky()
+    vetted: frozenset[str] | None = None  # the lines that was about, see command_lines()
     recent: History | None = None  # which hosts got used, O sorts by it. Always there after __init__
     found: Finder | None = None  # get it from finder(), this one can be about old rows
     not_here: set[str] | None = None  # options this ssh doesn't have, once somebody wants the list
@@ -8966,11 +8972,12 @@ class App:
     due = False  # pulse wanted that, but a key came first
 
     def __init__(self, stdscr: curses.window, store: Store, config_arg: str | None, agreed: bool | None = None,
-                 filter: str = "") -> None:
+                 filter: str = "", vetted: frozenset[str] | None = None) -> None:
         """Set everything up without drawing.
 
         config_arg is the path from -F, None without. agreed is whether ssh may run the config's commands, None if
-        nobody asked. filter is what the host list starts out with, from the command line.
+        nobody asked, and vetted the lines they saw it asked about. filter is what the host list starts out with, from
+        the command line.
         """
         self.scr = stdscr
         self.store = store
@@ -9009,7 +9016,7 @@ class App:
         self.rejects = 0  # how many of mistakes() are ssh's
         self.counted: tuple[list[Row] | None, int, int] = None, 0, 0  # rows they're for, broken, worth a look
         self.refresh_rows()
-        self.agreed = agreed
+        self.vetted, self.agreed = vetted, agreed
         curses.raw()  # ctrl-c arrives as a key, and ssh still gets the real thing
         self.cursor(0)
         self.layers: list[Layer] = []  # bottom one first, the last one gets the keys
@@ -9058,7 +9065,7 @@ class App:
         """
         if self.said_yes and self.vetted is not None:
             docs = [self.main] + [s.doc for s in load_includes(self.main, os.path.join(ssh_home(), ".ssh"), self.peek)[0]]
-            if self.risky(docs) - self.vetted:
+            if command_lines(docs) - self.vetted:
                 self.said_yes = None
         return self.said_yes
 
@@ -9067,13 +9074,7 @@ class App:
         """A yes is for what's in the files right now, the first time."""
         self.said_yes = answer
         if answer and self.vetted is None:
-            self.vetted = self.risky([self.main] + [s.doc for s in self.sources])
-
-    @staticmethod
-    def risky(docs: Iterable[Document]) -> frozenset[str]:
-        """The lines that can make ssh run a command just from reading them, or read another file that does."""
-        return frozenset(ln.raw.strip() for d in docs for ln in d.lines if ln.key in ("include", "match")
-                         or "match" in re.sub(r"[\"'\\]", "", ln.raw).lower() and ln.kind != "comment")
+            self.vetted = command_lines([self.main] + [s.doc for s in self.sources])
 
     def peek(self, path: str) -> Document:
         """An included file as ssh gets to see it now: with our edits, or else from the disk. Doesn't hold on to it."""
@@ -10490,8 +10491,9 @@ class App:
         folder = scratch_dir()
         try:
             # the others come from the disk, and may have changed since they agreed to run what's in them
-            live = {s.target: s.live() for s, _ in self.open_files() if s.target not in done}
-            data, agreed = done.get(self.config.target) or live.get(self.config.target, b""), self.trust(*live.values())
+            data = done.get(self.config.target)
+            data = self.config.live() if data is None else data
+            agreed = self.trust(data, lambda path: Document.from_bytes(far[path]) if path in far else read_document(path))
             new, _ = stand_in(Document.from_bytes(data), far, os.path.join(ssh_home(), ".ssh"), folder)
             return not validate(self.config._temp(new.to_bytes(), folder), None, agreed)
         except (_BadInclude, NotChecked, OSError):
@@ -10730,10 +10732,16 @@ class App:
         """Make this what the file says."""
         self.doc.lines[:] = self.reuse(self.doc, data)
 
-    def trust(self, *versions: bytes) -> bool | None:
-        """agreed for when ssh gets to read these versions of our files too."""
-        docs = map(Document.from_bytes, versions)
-        return None if self.agreed and self.risky(docs) - (self.vetted or frozenset()) else self.agreed
+    def trust(self, data: bytes, read: Callable[[str], Document] | None = None) -> bool | None:
+        """agreed for when ssh gets to read this version of one of our files, and whatever that includes.
+
+        read is where it gets those from, None for how they are with our edits.
+        """
+        if not self.agreed:
+            return self.said_yes
+        doc = Document.from_bytes(data)
+        docs = [doc] + [s.doc for s in load_includes(doc, os.path.join(ssh_home(), ".ssh"), read or self.peek)[0]]
+        return None if command_lines(docs) - (self.vetted or frozenset()) else True
 
     def check_as(self, new: Document, agreed: bool | None, also: tuple[str | None, ...] = ()) -> list[Problem]:
         """What ssh rejects with new in place of the file being edited. Raises NotChecked, or OSError if we can't write.
@@ -14669,7 +14677,7 @@ class App:
                 data = self.config.live()  # once, so what we judge is what ssh gets to see
             except OSError as e:
                 raise NotChecked(f"can't read the config: {e.strerror}") from None
-            doc, agreed = Document.from_bytes(data), self.trust(data)
+            doc, agreed = Document.from_bytes(data), self.trust(data, read_document)
         # with -F ssh skips the system-wide file, so ours have to go in one
         system = None if self.config_arg else system_config()
         both = with_system(doc, system, os.path.join(ssh_home(), ".ssh")) if system else None
@@ -16515,13 +16523,16 @@ class App:
             if answer == "c" or (answer == "y" and not self.save()):
                 return
         try:
-            saved = Document.from_bytes(self.store.live())
+            data = self.config.live()
+            saved = Document.from_bytes(data)
         except OSError as e:
             self.message(f"Can't read the config: {e.strerror}")
             return
-        ways, way, at = Ways(saved, self.config_arg, row.alias, self.agreed), Way(), 0
+        ways, way, at = Ways(saved, self.config_arg, row.alias, self.trust(data, read_document)), Way(), 0
         with self.layer():
             while True:
+                with suppress(OSError):  # ssh -G reads it again for every new plan
+                    ways.commands = ways.commands and bool(self.trust(self.config.live(), read_document))
                 row = self.way_row(row)
                 plan, keeps = ways.plan(way), bool(self.way_keeps(row, way))
                 rows = self.way_items(ways, way)
@@ -17072,16 +17083,23 @@ def check_only(path: str, given: bool) -> int:
     return 1 if problems else 0
 
 
-def first_check(store: Store, ask: Callable[[], bool]) -> tuple[list[Problem], bool | None]:
-    """What has to pass before a config opens, and the answer about Match exec if ask() had to be called.
+def first_check(store: Store, ask: Callable[[], bool]) -> tuple[list[Problem], bool | None, frozenset[str]]:
+    """What has to pass before a config opens, the answer about Match exec if ask() had to be called, and the
+    command_lines() there were when it was.
 
     Raises NotChecked if ssh didn't get to look.
     """
-    errors, risky = scan_config(store.copy)
-    if errors:
-        return [Problem(None, e) for e in errors], None
-    agreed = ask() if risky else None
-    return check_config(store.copy, store.load(), agreed), agreed
+    agreed = None
+    while True:
+        errors, risky, lines = scan_config(store.copy)
+        if errors:
+            return [Problem(None, e) for e in errors], None, lines
+        if not risky or agreed is False:
+            break
+        agreed = ask()
+        if scan_config(store.copy)[2] <= lines:  # or a file changed while they thought about it
+            break
+    return check_config(store.copy, store.load(), agreed), agreed, lines
 
 
 EXAMPLES = """\
@@ -17157,13 +17175,13 @@ def main(argv: list[str] | None = None) -> int:
     if not config and bad_permissions(path):
         return fail(f"ssh rejects {path}: Bad owner or permissions. Somebody else could have changed it, so look "
                     f"through it first. Then make sure it's yours and run: chmod go-w {path}")
-    agreed = store = None
+    agreed = store = vetted = None
     app: App | None = None
     try:
         # one read: scan, check and open all use this copy, whatever happens to the live file
         store = Store(path)
         try:
-            problems, agreed = first_check(store, ask_match_exec)
+            problems, agreed, vetted = first_check(store, ask_match_exec)
         except NotChecked:
             problems, agreed = [], False  # said no, or it hangs and would again on every edit
         if problems:
@@ -17178,7 +17196,7 @@ def main(argv: list[str] | None = None) -> int:
         def start(scr: curses.window) -> None:
             """The interface, once curses is up."""
             nonlocal app
-            app = App(scr, store, config, agreed)
+            app = App(scr, store, config, agreed, vetted=vetted)
             app.run(" ".join(args.filter))
         curses.wrapper(start)
     except OSError as e:

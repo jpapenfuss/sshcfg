@@ -318,7 +318,7 @@ class FilterTests(ListCase):
 
     def test_starting_with_a_filter(self):
         text = "import sys; sys.path.insert(0, sys.argv.pop(1)); from helpers import load; m = load(); A = m.App\n" \
-               "m.App = lambda *a: A(*a, filter='web')\nsys.exit(m.main(sys.argv[1:]))"
+               "m.App = lambda *a, **k: A(*a, filter='web', **k)\nsys.exit(m.main(sys.argv[1:]))"
         script = write(os.path.join(self.home, "start.py"), text)
         with mock.patch("helpers.SCRIPT", script), mock.patch(
                 "os.execve", lambda exe, args, env, run=os.execve: run(

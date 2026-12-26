@@ -748,6 +748,41 @@ class ConsentTests(AppCase):
         self.set(self.agreed, "a", "port", "5")
         self.assertFalse(self.agreed.checked)
 
+    def test_backup_that_includes_another_file(self):
+        other = write(self.work + "2", self.trap)
+        self.agreed.confirm = lambda title, lines, actions: "n"
+        # they agreed to the Include line back when that file was harmless
+        self.agreed.vetted |= {f"Include {other}"}
+        self.agreed.restore(doc(f"Include {other}\nHost a\n"), "Go back?", "restoring", "Restored.")
+
+    def test_saved_version_of_a_file_with_edits(self):
+        app = self.agreed
+        row = next(r for r in app.rows if r.alias == "w")
+        self.assertTrue(app.set_on(row, {"port": ["5"]}))
+        write(self.work, self.trap)
+        with self.assertRaises(m.NotChecked):
+            app.effective("a", saved=True)
+        self.assertIsNone(app.trust(app.store.live(), m.read_document))
+
+    def test_changed_during_the_question(self):
+        asked = []
+
+        def ask() -> bool:
+            """Somebody adds a command while they read it, and this time they say no."""
+            asked.append(True)
+            write(self.work, self.trap)
+            return len(asked) == 1
+        with self.assertRaises(m.NotChecked):
+            m.first_check(self.agreed.store, ask)
+        self.assertEqual(len(asked), 2)
+
+    def test_changed_between_the_question_and_the_list(self):
+        vetted = m.first_check(self.agreed.store, lambda: True)[2]
+        write(self.work, self.trap)
+        self.agreed.said_yes, self.agreed.vetted = True, vetted
+        self.agreed.refresh_rows()
+        self.assertIsNone(self.agreed.agreed)
+
     def test_looking_at_a_backup(self):
         self.agreed.confirm = lambda title, lines, actions: "n"
         self.agreed.restore(doc(self.trap), "Go back?", "restoring", "Restored.")
