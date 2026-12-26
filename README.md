@@ -73,7 +73,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Run `sshcfg`. `sshcfg web` starts with the hosts that match `web`, and `Enter` connects.
 
-Developed on macOS with OpenSSH 10.2, and tested on Ubuntu 24.04 with real logins. The tests also pass with the ssh clients of Debian and Ubuntu from OpenSSH 7.6 on. What an old ssh can't do isn't offered.
+Developed on macOS with OpenSSH 10.2, and tested on Ubuntu 24.04 with real logins, by key and by password. It also runs on Alpine, Rocky Linux 9 and openSUSE Leap, and works with the ssh clients of Debian and Ubuntu from OpenSSH 7.6 on. What an old ssh can't do isn't offered.
 
 ## Your first server
 
@@ -519,7 +519,7 @@ It connects once more to find out, so it asks first. That second try can't ask f
 - **A shared connection** (`ControlPath`) whose folder is missing or whose path is too long for the system. The login works then, but ssh quits right after.
 - **A changed host key**: it says what that can mean, which line of your known hosts file has the old key, and the new fingerprint. `Forget the old key` lists the lines that go and asks. `ssh-keygen -R` removes them and keeps the old file as `known_hosts.old`. Undo doesn't cover this.
 
-Your real session isn't touched by any of this. ssh has the terminal to itself, and sshcfg doesn't see or keep what's in it.
+Your real session isn't touched by any of this. ssh has the terminal to itself, and sshcfg doesn't see or keep what's in it. `Ctrl-Z` at one of ssh's prompts suspends both, and `fg` takes you back to the prompt.
 
 ## What ssh will really do
 
