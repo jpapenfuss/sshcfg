@@ -1097,8 +1097,13 @@ def _indent(block: Block) -> str:
 
 def _next_top(doc: Document, block: Block) -> Line | None:
     """The next block's first line, None if this is the last. Get it before an edit, for _keep_apart() after."""
-    after = doc.blocks()[block.index + 1:]
-    return doc.lines[after[0].first] if after else None
+    # look for it from here, blocks() for each of thousands of marked hosts takes seconds
+    i = next((i for i in range(block.end, len(doc.lines)) if doc.lines[i].kind == "header"), None)
+    if i is None:
+        return None
+    while i > block.end and doc.lines[i - 1].kind == "comment" and not doc.lines[i - 1].indent:
+        i -= 1
+    return doc.lines[i]
 
 
 def _keep_apart(doc: Document, top: Line | None) -> None:
