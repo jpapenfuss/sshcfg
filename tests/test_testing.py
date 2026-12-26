@@ -245,7 +245,7 @@ class KeyTests(unittest.TestCase):
         app = m.App.__new__(m.App)
         app.errors, app.split = 0, 0.0
         app.scr = mock.Mock()
-        app.scr.get_wch.side_effect = [curses.error("nothing there"), "j"]
+        app.char = mock.Mock(side_effect=[curses.error("nothing there"), "j"])
         app.pulse = lambda: True
         self.assertEqual([app.key(), app.key()], ["", "j"])
 
@@ -253,7 +253,7 @@ class KeyTests(unittest.TestCase):
         app = m.App.__new__(m.App)
         app.errors, app.split = 0, 0.0
         app.scr = mock.Mock()
-        app.scr.get_wch.side_effect = curses.error("gone")
+        app.char = mock.Mock(side_effect=curses.error("gone"))
         app.pulse = lambda: False
         with self.assertRaises(SystemExit):
             for _ in range(60):

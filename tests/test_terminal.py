@@ -1,0 +1,124 @@
+"""Keys that arrive in odd ways, and Ctrl-Z while something else has the terminal."""
+from __future__ import annotations
+
+import fcntl
+import os
+import pty
+import struct
+import sys
+import termios
+import time
+
+from helpers import SCRIPT, UTF8, Term, Tui, fake_ssh, write
+from test_edit import EditCase
+
+
+class KeyTests(EditCase):
+    def raw(self, t: Tui, *parts: bytes, wait: float = 0.15) -> None:
+        """Send bytes as they are, with a pause between the parts."""
+        for part in parts:
+            os.write(t.fd, part)
+            end = time.monotonic() + wait
+            while time.monotonic() < end:
+                t.pump(.02)
+
+    def test_a_byte_that_isnt_text(self):
+        for junk in (b"\xfc", b"\xc3", b"\xe2\x82", b"\xf0\x9f", b"\xc3\xe2"):
+            with self.subTest(junk):
+                t = self.edit("a", "Host a\n  HostName x\n")
+                self.pick(t, "Address")
+                t.wait_for("Enter accept")
+                self.raw(t, junk + "a\u00fcb".encode(), wait=.4)
+                t.wait_for("xa\u00fcb")
+                t.send("\x1b", "Esc back")
+                t.close()
+
+    def test_an_arrow_in_two_parts(self):
+        many = "".join(f"Host h{n}\n  HostName 10.0.0.{n}\n" for n in range(5))
+        for parts in ((b"\x1b", b"OB"), (b"\x1bO", b"B"), (b"\x1b", b"[B"), (b"\x1b[", b"B")):
+            with self.subTest(parts):
+                t = self.start(many)
+                self.raw(t, *parts)
+                t.wait_for("> h1")
+                self.assertIn("Q quit", t.redraw())
+                t.close()
+
+    def test_esc_and_then_o_is_still_a_command(self):
+        t = self.start("Host a\nHost b\n")
+        self.raw(t, b"\x1b", b"o")
+        t.wait_for("Esc cancel")
+
+    def test_picker_prefers_a_host_there_is(self):
+        t = self.edit("nas", "Host nas\nHost aws-bastion\n  HostName 10.0.0.1\n")
+        self.pick(t, "Jump through")
+        t.send("/bast")
+        t.wait_for("Use")
+        t.send("\r", "Esc back")
+        self.save(t)
+        self.assertIn("ProxyJump aws-bastion\n", self.text())
+
+    def test_a_long_hint_is_all_there(self):
+        t = self.edit("a", "Host a\n  RekeyLimit 1G\n")
+        self.pick(t, "RekeyLimit")
+        t.wait_for("Enter accept")
+        t.send("\x15", "1G 1h")
+
+    def test_empty_list_says_so(self):
+        t = self.start("")
+        self.assertNotIn("Enter connect", t.redraw())
+        for key in "\redcyw":
+            t.send(key, "No hosts yet. A adds one.")
+            t.send("\x0c")
+
+    def test_dumb_terminal(self):
+        t = Tui(write(os.path.join(self.home, "c"), "Host a\n"), self.home, self.bin, TERM="dumb")
+        self.assertEqual(t.wait_exit(), 1)
+        self.assertIn(b"can't move the cursor", t.out)
+
+
+class Shell(Tui):
+    """The program inside an interactive shell, so Ctrl-Z and fg do what they do for people."""
+
+    def __init__(self, home: str, path: str) -> None:
+        self.out, self.repaints, self.term, self.status, self.log = b"", 0, Term(24, 80), None, os.path.join(home, "log")
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+            os.execve("/bin/bash", ["bash", "--norc", "--noprofile", "-i"], {
+                "HOME": home, "TERM": "xterm-256color", "PATH": path + ":/usr/bin:/bin", "LC_ALL": UTF8,
+                "HISTFILE": "", "PS1": "SHELL> ", "FAKE_LOG": self.log})
+
+
+class SuspendTests(EditCase):
+    def test_ctrl_z_at_a_password_prompt(self):
+        if not os.path.exists("/bin/bash"):
+            self.skipTest("no bash")
+        path = write(os.path.join(self.ssh_dir, "config"), "Host web1\n  HostName 10.0.0.5\n")
+        real = os.path.join(self.home, "realbin")
+        fake_ssh(real, 'case " $* " in *" -G "*) exec /usr/bin/ssh "$@";; esac\n'
+                       "echo password:; read x; echo got-$x; stty -a; read y; echo did-$y; exit 0\n")
+        t = Shell(self.home, real)
+        self.addCleanup(t.close)
+        t.wait_for("SHELL>", 10)
+        t.send(f"{sys.executable} -B {SCRIPT} -F {path}\r")
+        t.wait_for("Q quit", 15)
+
+        def step(keys: str, want: bytes) -> bytes:
+            """Send keys and wait for that in the output, not on the screen."""
+            seen = len(t.out)
+            t.send(keys)
+            t.until(lambda: want in t.out[seen:], f"never saw {want!r} after {keys!r}", 10)
+            return t.out[seen:]
+        step("\r", b"password:")
+        step("\x1a", b"SHELL>")
+        said = step("fg\r", b"-F")
+        end = time.monotonic() + .5
+        while time.monotonic() < end:
+            t.pump(.05)
+        self.assertNotIn(b"\x1b[?1049h", t.out[t.out.rindex(said):])
+        said = step("one\r", b"got-one")
+        t.until(lambda: b"icanon" in t.out[-3000:], "no stty")
+        self.assertNotIn(b"-icanon", t.out[t.out.index(b"got-one"):])
+        self.assertNotIn(b"-isig", t.out[t.out.index(b"got-one"):])
+        step("two\r", b"did-two")
+        t.wait_for("Q quit", 10)

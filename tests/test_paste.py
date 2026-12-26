@@ -213,7 +213,7 @@ class LimitTests(unittest.TestCase):
 
     def test_esc_waits_for_the_next_key_again(self):
         app = self.app()
-        app.scr.get_wch.side_effect = curses.error
+        app.char = mock.Mock(side_effect=curses.error)
         self.assertEqual(app.escape(), m.ESC)
         self.assertEqual(app.waits[-1], -1)
 

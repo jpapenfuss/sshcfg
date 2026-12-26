@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 import binascii
+import codecs
 import curses
 import difflib
 import errno
@@ -50,7 +51,7 @@ VERSION = "0.1.0"
 # A Line never changes once parsed. That's why undo is just an old copy of the list.
 
 # ssh hands these the rest of the line untouched, quotes and # included
-RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand"}
+RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand", "versionaddendum"}
 
 # what ssh takes for whitespace depends on where: around the keyword, between arguments, and at the end of a line
 _WS, _GAP, _TAIL = " \t\r", " \t", " \t\r\f"
@@ -534,17 +535,17 @@ MORE = {o.name.lower(): o for o in [
     _o("RevokedHostKeys", "A file with server keys to refuse, because they were stolen or replaced. Careful: if ssh can't "
        "read the file, it refuses every server."),
     _o("SecurityKeyProvider", "The library to talk to a hardware key like a YubiKey, as a full path. By default ssh uses "
-       "its own support for USB keys."),
+       "its own support for USB keys. $NAME takes the path from a variable."),
     _o("SessionType", "What to start on the server. default is a shell or command. none starts nothing, like ssh -N, for "
        "hosts that are only a tunnel. subsystem starts the service Remote command names.", "default none subsystem"),
     _o("StdinNull", "Don't read what you type or pipe in, like ssh -n. Needed when ssh runs in the background, no use for "
        "a shell. Off by default.", "yes no"),
     _o("StreamLocalBindMask", "Who may use socket files that forwards create, as the permissions to leave out, in octal. "
-       "The default, 0177, means only you."),
+       "The default, 0177, means only you. ssh uses the last one in the file for all hosts, whichever host it's under."),
     _o("StreamLocalBindUnlink", "Replace a socket file that's still there from an earlier forward. Without it, forwards to "
        "socket files fail the second time. Off by default.", "yes no"),
     _o("SyslogFacility", "Which category ssh's messages get in the system log. Only matters when ssh logs there, with "
-       "ssh -y. The default is USER.", "USER DAEMON AUTH LOCAL0 LOCAL1 LOCAL2 LOCAL3 LOCAL4 LOCAL5 LOCAL6 LOCAL7"),
+       "ssh -y. The default is USER. ssh uses the first one in the file for all hosts, whichever host it's under.", "USER DAEMON AUTH LOCAL0 LOCAL1 LOCAL2 LOCAL3 LOCAL4 LOCAL5 LOCAL6 LOCAL7"),
     _o("TCPKeepAlive", "Let the system check now and then if the other side is still there. On by default. Off, a short "
        "network outage can't end your session. Keepalive interval is the better way to keep one alive.", "yes no"),
     _o("Tag", "A label for this host, which Match tagged blocks can pick up to apply the same settings to all hosts that "
@@ -696,17 +697,20 @@ def _idle(text: str) -> str:
 def _rekey(text: str) -> str:
     """RekeyLimit: how much, and optionally how long."""
     size, *rest = text.split() or [""]
-    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMG]?)", size, re.I)
-    if (not match and size.lower() != "default") or len(rest) > 1:
+    match = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)([KMGT]?)", size, re.I)
+    if (not match and size != "default") or len(rest) > 1:
         raise ValueError("This takes an amount with K, M or G, like 1G, and maybe a time behind it: 1G 1h")
     much = "as often as the cipher needs"
     if match:
-        if 0 < float(match[1]) * {"": 1, "k": 2 ** 10, "m": 2 ** 20, "g": 2 ** 30}[match[2].lower()] < 16:
+        amount = float(match[1]) * 2 ** (10 * " kmgt".index(match[2].lower() or " "))
+        if amount >= 2 ** 63:
+            raise ValueError("That's more than ssh can count. 1G is common")
+        if 0 < amount < 16:
             raise ValueError("The amount has to be 16 bytes or more. You probably want a G behind it")
         if float(match[1]):
-            unit = {"": "bytes", "k": "KB", "m": "MB", "g": "GB"}[match[2].lower()]
+            unit = {"": "bytes", "k": "KB", "m": "MB", "g": "GB", "t": "TB"}[match[2].lower()]
             much = f"after {match[1]} {unit}"
-    if not rest or rest[0].lower() == "none":
+    if not rest or rest[0] == "none":
         return f"new key {much}"
     if read_time(rest[0]) is None:
         raise ValueError("The second part is a time like 30m or 1h, or none")
@@ -715,7 +719,7 @@ def _rekey(text: str) -> str:
 
 def _interval(text: str) -> str:
     """ObscureKeystrokeTiming's interval:80."""
-    match = re.fullmatch(r"interval:([0-9]+)", text, re.I)
+    match = re.fullmatch(r"interval:([0-9]+)", text)
     if not match or not 1 <= int(match[1]) <= 1000:
         raise ValueError("This takes interval: and 1 to 1000 milliseconds, like interval:80")
     return f"sends every {int(match[1])} ms"
@@ -734,7 +738,7 @@ def _escape(text: str) -> str:
     """EscapeChar: one character, or ^ and a letter for Ctrl."""
     if re.fullmatch(r"\^[@-_a-z]", text):
         return f"Ctrl-{text[1].upper()}"
-    if len(text) != 1:
+    if len(text) != 1 or not text.isascii():
         raise ValueError("This takes a single character, or ^ and a letter for Ctrl, like ^B")
     return f"{text}. hangs up"
 
@@ -742,7 +746,7 @@ def _escape(text: str) -> str:
 def _tunnel(text: str) -> str:
     """TunnelDevice: a number here and one on the server."""
     match = re.fullmatch(r"([0-9]+|any)(?::([0-9]+|any))?", text, re.I)
-    if not match:
+    if not match or any(x and x.isdigit() and int(x) > INT_MAX - 2 for x in match.groups()):
         raise ValueError("This takes two device numbers, or any: 0:1 is the first here and the second there")
     here, there = ("the next free one" if x.lower() == "any" else f"tun{x}" for x in (match[1], match[2] or "any"))
     return f"{here} here, {there} on the server"
@@ -751,7 +755,7 @@ def _tunnel(text: str) -> str:
 def _address(text: str) -> str:
     """An IP address of this machine, or a name for one."""
     import ipaddress  # nothing else needs it
-    if not text or re.search(r"[\s/]", text):
+    if not text or re.search(r"[\s/*\[\]]", text):
         raise ValueError("This takes one of this machine's addresses, like 192.168.1.20")
     try:
         return f"IPv{ipaddress.ip_address(text.partition('%')[0]).version} address"
@@ -763,6 +767,10 @@ def _address(text: str) -> str:
 
 def _domain(text: str) -> str:
     """One of CanonicalDomains."""
+    if text == "none":
+        return "no domains, the default"
+    if text[:1] and not re.match("[A-Za-z0-9]", text):
+        raise ValueError("A domain starts with a letter or a number")
     if not text or text.startswith(".") or ".." in text or re.search(r"[\s,*/:]", text):
         raise ValueError("This takes a plain domain like example.com")
     return f"web1 becomes web1.{text.rstrip('.')}"
@@ -770,6 +778,8 @@ def _domain(text: str) -> str:
 
 def _cname(text: str) -> str:
     """One from:to pair of CanonicalizePermittedCNAMEs."""
+    if text == "none":
+        return "no aliases, the default"
     source, colon, target = text.partition(":")
     if not (source and colon and target) or ":" in target:
         raise ValueError("This takes two domains with a : between them, like *.a.example.com:*.b.example.com")
@@ -778,26 +788,34 @@ def _cname(text: str) -> str:
 
 def _open(text: str) -> str:
     """One host:port of PermitRemoteOpen."""
-    match = re.fullmatch(r"(\[[^\]\s]+\]|[^\s:\[\]]+):([0-9]+|\*)", text)
-    if not match or (match[2] != "*" and not 0 < int(match[2]) < 65536):
+    match = re.fullmatch(r"(\[[^\]\s]+\]|[^\s:\[\]]+):([\w-]+|\*)", text)
+    if not match or (match[2] != "*" and not port_number(match[2])):
         raise ValueError("This takes an address and a port, like db.example.com:5432. * works for either")
     where = "any address" if match[1] == "*" else match[1]
     return f"{where}, {'any port' if match[2] == '*' else f'port {match[2]}'}"
 
 
-def _path(needed: str = "", full: bool = False) -> Callable[[str], str]:
+def _path(needed: str = "", full: bool = False, fills: str = "%{") -> Callable[[str], str]:
     """A file that should be there. needed says what happens if it isn't, when that's bad.
 
-    full is for the options where ssh doesn't know what ~ means.
+    full is for the options where ssh doesn't know what ~ means. fills is what else ssh fills in: %{ for tokens and
+    ${NAME}, $ for a $NAME that is all there is, or nothing.
     """
     def read(text: str) -> str:
         """Follow it the way ssh will, as far as that's possible without knowing the host."""
         if not text:
             raise ValueError("This takes the path to a file")
+        there = os.path.exists(os.path.expanduser(text))
+        if fills == "$" and text.startswith("$"):
+            if re.fullmatch(r"\$\w+", text):
+                return "ssh takes the path from that variable when it connects"
+            raise ValueError("ssh only takes a variable by itself here, without braces, like $MY_LIBRARY")
+        if fills != "%{" and re.search(r"%\w|\$", text) and not there:
+            raise ValueError("ssh fills in no % or $ here, write the whole path")
         name = re.search(r"\$(\w+)", text)
-        if name and not os.path.exists(os.path.expanduser(text)):  # ssh takes it as it is
+        if name and not there:  # ssh takes it as it is
             raise ValueError(f"ssh only fills that in with braces: ${{{name[1]}}}")
-        if "%" in text or "$" in text:
+        if fills == "%{" and ("%" in text or "$" in text):
             return "ssh fills this in when it connects, so it can't be checked here"
         if not text.startswith("/") and (full or not text.startswith("~")):
             raise ValueError("Write the whole path, starting with /" + ("" if full else " or ~/"))
@@ -838,6 +856,7 @@ class Widget(NamedTuple):
     shape: str = "one"
     path: str = ""  # tilde or full, whether ssh expands ~ in it. Entries with spaces get quoted
     look: tuple[str, ...] = ()  # where such files usually are, to offer the ones that exist
+    exact: bool = False  # the picks only count in lowercase, most don't care
 
 
 def _qos() -> tuple[tuple[str, str], ...]:
@@ -907,9 +926,9 @@ WIDGETS = {
         ("*=", "all but global"), ("none", "never close anything")), " "),
     "connectionattempts": Widget(_number("try", 1, many="tries")),
     "escapechar": Widget(_escape, (("~", "the default"), ("none", "off, nothing you type is special"),
-                                   ("^", "Ctrl and a letter you choose"))),
+                                   ("^", "Ctrl and a letter you choose")), exact=True),
     "forwardx11timeout": Widget(_x11_time),
-    "globalknownhostsfile": Widget(_path(), (("none", "don't use any"),), " ", "tilde",
+    "globalknownhostsfile": Widget(_path(fills=""), (("none", "don't use any"),), " ", "tilde",
                                    ("/etc/ssh/ssh_known_hosts", "/etc/ssh/ssh_known_hosts2")),
     "gssapiclientidentity": Widget(),
     "gssapiserveridentity": Widget(),
@@ -930,7 +949,7 @@ WIDGETS = {
     "numberofpasswordprompts": Widget(_number("try", many="tries")),
     "obscurekeystroketiming": Widget(_interval, (("interval:", "steady, at a pace you choose"),)),
     "permitremoteopen": Widget(_open, (("any", "wherever it wants, the default"), ("none", "nowhere")), " "),
-    "pkcs11provider": Widget(_path(full=True), (("none", "don't use one, the default"),), path="full", look=(
+    "pkcs11provider": Widget(_path(full=True, fills=""), (("none", "don't use one, the default"),), path="full", look=(
         "/usr/lib/ssh-keychain.dylib", "/opt/homebrew/lib/opensc-pkcs11.so", "/usr/local/lib/opensc-pkcs11.so",
         "/usr/lib/*/opensc-pkcs11.so", "/usr/lib64/opensc-pkcs11.so", "/usr/lib/opensc-pkcs11.so")),
     "refuseconnection": Widget(),
@@ -940,14 +959,14 @@ WIDGETS = {
         ("4096", "refuses many good keys"))),
     "revokedhostkeys": Widget(_path("ssh would refuse every server"), (("none", "don't refuse any"),),
                               path="tilde"),
-    "securitykeyprovider": Widget(_path(full=True), (("internal", "ssh's own, the default"),), path="full", look=(
+    "securitykeyprovider": Widget(_path(full=True, fills="$"), (("internal", "ssh's own, the default"),), path="full", look=(
         "/usr/local/lib/libsk-libfido2.*", "/opt/homebrew/lib/libsk-libfido2.*", "/usr/lib/libsk-libfido2.*")),
     "streamlocalbindmask": Widget(_mask, (("0177", "only you, the default"), ("0117", "you and your group"),
                                           ("0111", "everyone on this machine"))),
     "tag": Widget(_one_word),  # App offers the ones in the config
     "tunneldevice": Widget(_tunnel, (("any:any", "the next free ones, the default"),)),
     "versionaddendum": Widget(picks=(("none", "nothing extra, the default"),), shape="rest"),
-    "xauthlocation": Widget(_path(full=True), path="full", look=(
+    "xauthlocation": Widget(_path(full=True, fills=""), path="full", look=(
         "/opt/X11/bin/xauth", "/usr/bin/xauth", "/usr/X11R6/bin/xauth")),
 }
 for _key, _means in MEANS.items():
@@ -958,7 +977,7 @@ for _key, _means in MEANS.items():
 def means(widget: Widget, text: str) -> str:
     """What a value does, in a few words. ValueError with what's wrong, like its read()."""
     for value, why in widget.picks:
-        if value.lower() == text.lower() and value[-1:] not in "=:^":
+        if (value == text if widget.exact else value.lower() == text.lower()) and value[-1:] not in "=:^":
             return why
     return widget.read(text)
 
@@ -1208,6 +1227,8 @@ def alias_error(alias: str) -> str | None:
         return "alias can't contain * or ?, or start with !"
     if alias.startswith("-"):
         return "alias can't start with -"
+    if "://" in alias:
+        return "alias can't be a web address. Make up a short name, like web1"
     # ssh's own list, plus @ which it splits off as the user
     bad = [c for c in alias if not "!" <= c <= "~" or c in "'`\"$\\;&<>|(){},@"]
     return f"alias can't contain {bad[0]!r}. Make up a short name, like web1" if bad else None
@@ -4127,14 +4148,19 @@ def command_lines(docs: Iterable[Document]) -> frozenset[str]:
                      or "match" in re.sub(r"[\"'\\]", "", ln.raw).lower() and ln.kind != "comment")
 
 
-def scan_config(path: str) -> tuple[list[str], bool, frozenset[str]]:
-    """Include errors, whether ssh might run commands just reading this, and the command_lines() that's about."""
+def scan_config(path: str, keys: set[str] | None = None) -> tuple[list[str], bool, frozenset[str]]:
+    """Include errors, whether ssh might run commands just reading this, and the command_lines() that's about.
+
+    keys gets every option there is, if you want them.
+    """
     try:
         with open(path, "rb") as f:
             doc = Document.from_bytes(f.read())
     except FileNotFoundError:
         doc = Document([])
     sources, errors, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"))
+    if keys is not None:
+        keys.update(ln.key for d in [doc] + [s.doc for s in sources] for ln in d.lines)
     return errors, has_match_exec(doc, sources) or bool(notes), command_lines([doc] + [s.doc for s in sources])
 
 
@@ -4149,13 +4175,16 @@ def validate(path: str, alias: str | None, agreed: bool | None = None, out: list
         raise NotChecked("checking is off for this session")
     try:
         # includes can change any time, so never trust an older scan
-        errors, risky, _ = scan_config(path)
+        written: set[str] = set()
+        errors, risky, _ = scan_config(path, written)
     except OSError as e:
         raise NotChecked(f"can't read the config: {e.strerror}") from None
     if errors:
         raise NotChecked(f"can't follow an Include: {errors[0]}")
     if risky and not agreed:
         raise NotChecked(NEEDS_CONSENT)
+    if not more and written & set(CANONICAL):
+        more = no_dns(written)  # or a name nobody can look up right now makes it a bad config
     return _judge(path, alias, agreed, out, more)
 
 
@@ -4243,6 +4272,8 @@ def check_config(path: str, doc: Document, agreed: bool | None = None, also: tup
     if docs is None:
         docs = [doc] + [s.doc for s in load_includes(doc, os.path.join(ssh_home(), ".ssh"))[0]]
     names = list(dict.fromkeys(token_hosts(docs) + [a for a in also if a]))
+    written = {ln.key for d in [doc, *docs] for ln in d.lines}
+    more = no_dns(written) if written & set(CANONICAL) else ()
     # several at once, unless that would run their Match exec commands on top of each other
     size = 1 if agreed else AT_ONCE
     if names:
@@ -4253,7 +4284,7 @@ def check_config(path: str, doc: Document, agreed: bool | None = None, also: tup
             for i in range(0, len(names), size):
                 batch = names[i:i + size]
                 try:
-                    for alias, found in zip(batch, pool.map(lambda a: _judge(path, a, agreed), batch)):
+                    for alias, found in zip(batch, pool.map(lambda a: _judge(path, a, agreed, None, more), batch)):
                         problems += [p._replace(alias=alias) for p in found]
                 except NotChecked:
                     if not problems:
@@ -4378,6 +4409,10 @@ def option_hint(name: str) -> str | None:
     want = name.lower()
     ours = FIELD.get(want) or MORE.get(want)
     if ours:
+        if want.startswith("gssapi"):
+            return f"Your ssh doesn't have {ours.name}. The ones from Debian and Fedora do."
+        if want in ("applemultipath", "usekeychain"):
+            return f"Your ssh doesn't have {ours.name}, only the one that comes with a Mac does."
         old = next((k for k, new in RENAMED.items() if new == want), "")
         return f"Your ssh is too old for {ours.name}." + (f" It may know it as {old}." if old else "")
     near = [f.name for f in FIELDS if want in f.key or want in f.label.lower()]
@@ -4391,6 +4426,10 @@ def add_values(key: str, own: list[str], more: list[str]) -> list[str]:
         names = {v.partition("=")[0] for v in more}
         own = [v for v in own if v.partition("=")[0] not in names]
     return own + [v for v in more if v not in own]
+
+
+# case matters. The last two only do something with Kerberos, and in some ssh
+METHODS = ("publickey", "keyboard-interactive", "password", "hostbased", "none", "gssapi-with-mic", "gssapi-keyex")
 
 
 def check_value(key: str, value: str) -> str | None:
@@ -4416,6 +4455,26 @@ def check_value(key: str, value: str) -> str | None:
             return f"can't contain {odd[0]}"
     if key.lower() == "preferredauthentications" and re.search(r"\s", value):
         return "can't contain spaces, ssh would skip the methods after them"
+    if key.lower() == "preferredauthentications":
+        odd_one = next((m for m in value.split(",") if m and m not in METHODS), None)
+        if odd_one:
+            near = difflib.get_close_matches(odd_one.lower(), METHODS, 1, .5)
+            return f"can't have {odd_one}, ssh " + (f"calls it {near[0]}" if near else "knows no such method")
+    if key.lower() in ("controlpath", "userknownhostsfile"):
+        bare = re.search(r"\$(\w+)", value)
+        if bare and not os.path.exists(os.path.expanduser(value)):
+            return f"can't have ${bare[1]}, ssh only fills that in with braces: ${{{bare[1]}}}"
+    if key.lower() == "sendenv":
+        if value.lstrip("-").startswith("$"):
+            return f"takes just the names, without the $: {value.replace('$', '')}"
+        if "," in value:
+            return f"takes names with spaces between them, not commas: {' '.join(filter(None, value.split(',')))}"
+    if key.lower() == "setenv":
+        name = value.partition("=")[0]
+        if name.startswith("export "):
+            return "goes without export, just NAME=value"
+        if name.startswith("$"):
+            return "goes without the $, just NAME=value"
     return None
 
 
@@ -5452,7 +5511,7 @@ def _find_names(s: Survey) -> Iterator[Finding]:
 
 def _find_addresses(s: Survey) -> Iterator[Finding]:
     """Values that can't work, like a whole user@host:port as the address."""
-    for line in s.active("hostname", "user", "preferredauthentications"):
+    for line in s.active("hostname", "user", "preferredauthentications", "controlpath"):
         value, block, fix = _decode(line, "single"), s.home[id(line)], None
         error = check_value(line.key, value)
         if line.key == "user" and not value.startswith("-"):
@@ -9776,6 +9835,7 @@ class App:
         self.refresh_rows()
         self.vetted, self.agreed = vetted, agreed
         curses.raw()  # ctrl-c arrives as a key, and ssh still gets the real thing
+        signal.signal(signal.SIGTSTP, self.suspend)
         self.cursor(0)
         self.layers: list[Layer] = []  # bottom one first, the last one gets the keys
         self.full = True  # repaint from scratch next time
@@ -10128,6 +10188,37 @@ class App:
         except curses.error:
             pass
 
+    def char(self) -> Press:
+        """get_wch(), but a byte that isn't text can't swallow the keys behind it. "" for one of those."""
+        key = self.scr.getch()
+        if key == -1:
+            raise curses.error("no input")
+        if key > 255:
+            return key
+        if key < 128:
+            return chr(key)
+        decoder = codecs.getincrementaldecoder(self.scr.encoding)()
+        try:
+            text = decoder.decode(bytes([key]))
+            self.scr.timeout(100)  # the rest of it comes right behind, or not at all
+            while not text:
+                key = self.scr.getch()
+                if key == -1:
+                    return ""
+                if key > 255:
+                    curses.ungetch(key)
+                    return ""
+                try:
+                    text = decoder.decode(bytes([key]))
+                except UnicodeDecodeError:
+                    curses.ungetch(key)  # the start of something else
+                    return ""
+            return text
+        except UnicodeDecodeError:
+            return ""
+        finally:
+            self.scr.timeout(-1)
+
     def key(self) -> Press:
         """Wait for the next key and make sense of what curses doesn't.
 
@@ -10142,7 +10233,7 @@ class App:
                     self.scr.timeout(0 if self.due else TEST_TICK)
                     asked = time.monotonic()
                     try:
-                        key = self.scr.get_wch()
+                        key = self.char()
                         break
                     except curses.error:
                         if self.due:
@@ -10153,7 +10244,7 @@ class App:
                     finally:
                         self.scr.timeout(-1)
             else:
-                key = self.scr.get_wch()
+                key = self.char()
         except curses.error:
             # interrupted, or the terminal is gone for good
             self.errors += 1
@@ -10171,6 +10262,12 @@ class App:
             return self.escape()
         if key == "[" and time.monotonic() < self.split:
             return self.code()
+        if key == "O" and time.monotonic() < self.split:  # arrows come like this too. But it's also a key of ours
+            byte = self.byte(0.2)
+            if byte is not None and chr(byte) in ARROWS:
+                return ARROWS[chr(byte)]
+            if byte is not None:
+                curses.ungetch(byte)
         if isinstance(key, str):
             self.split = 0.0
         return key
@@ -10192,7 +10289,7 @@ class App:
         """Read what's behind an Esc curses didn't recognize, or its letters would run as commands."""
         try:
             self.scr.timeout(0)
-            key = self.scr.get_wch()
+            key = self.char()
             if isinstance(key, int) or not key.isprintable():
                 curses.ungetch(key if isinstance(key, int) else ord(key))
                 key = ESC
@@ -10215,7 +10312,7 @@ class App:
                     return ""
                 last = byte
         # alt and a letter is nothing we use
-        return ARROWS.get(chr(self.byte(0.05) or 0), "") if key == "O" else ""
+        return ARROWS.get(chr(self.byte(2) or 0), "") if key == "O" else ""
 
     def code(self) -> Press:
         """The rest of an ESC [ code. Patient, since it may be the start of a paste."""
@@ -10601,11 +10698,19 @@ class App:
         live says something about the text so far, shown below it.
         """
         text, at = initial, len(initial)
+        most = 1  # rows live has needed so far, so the box doesn't jump
 
         def draw() -> None:
             """The box, with text scrolled sideways so the caret is always in it."""
+            nonlocal most
             room = self.scr.getmaxyx()[1] - LABEL - 6  # so it lines up with the values
-            y, x, rows, width = self.box(title, 2 if live else 1, min(80, room),
+            says = live(text.strip()) if live else ""
+            parts = [(says, 0)] if isinstance(says, str) else says
+            told: list[Text] = [says]
+            if sum(cells(clean(t)) for t, _ in parts) > min(80, room):
+                told = [[(ln, parts[0][1])] for ln in wrap("".join(t for t, _ in parts), min(80, room))]
+            most = max(most, len(told))
+            y, x, rows, width = self.box(title, 1 + most if live else 1, min(80, room),
                                          "Enter accept  Ctrl-U clear  Esc cancel")
             start = at
             while start and cells(clean(text[start - 1:at])) < width:
@@ -10613,8 +10718,9 @@ class App:
             shown = fit(text[start:], width)
             self.put(y, shown + " " * (width - cells(shown)), curses.A_UNDERLINE, x, width)
             self.caret = y, x + cells(clean(text[start:at]))
-            if live and rows > 1:
-                self.put(y + 1, live(text.strip()), 0, x, width)
+            if live:
+                for i, line in enumerate(told[:rows - 1]):
+                    self.put(y + 1 + i, line, 0, x, width)
 
         with self.layer(caption, help) as layer:
             layer.paint = draw
@@ -10670,8 +10776,8 @@ class App:
                     "Enter select  " + ("/ find  " if len(items) > 8 else "") + "Esc cancel"
                 head = f"{title}: {find}{'' if shown or own else '  no match'}" if typing else title
                 mine = [Item(f'    Use "{find.strip()}"')] * own
-                # what they typed comes first, unless it's the start of one
-                first = own and not any(options[i].lower().startswith(find.strip().lower()) for i in shown)
+                # what they typed comes first, unless it's the start of a word in one
+                first = own and not any(re.search(r"(?<![^\W_])" + re.escape(find.strip()), options[i], re.I) for i in shown)
                 rows = mine * first + [items[i] for i in shown] + mine * (not first)
                 at, key = self.popup(head, rows, footer, at, typing, size)
                 if key in ENTER or (key == " " and not typing):
@@ -14233,7 +14339,7 @@ class App:
                     path = self.prompt("Path to a private key", "~/.ssh/", field.name, field.help)
                     if path:
                         path = re.sub(r"^~/\.ssh/(?=[~/])", "", path)  # typed after the prefill
-                        if os.path.isdir(os.path.expanduser(path)):
+                        if path.endswith("/") or os.path.isdir(os.path.expanduser(path)):
                             self.message("That's a folder, add the key's file name.")
                             continue
                         if path.endswith(".pub"):
@@ -14439,29 +14545,18 @@ class App:
         if taken:  # somebody else made it while we were asking
             self.message(f"{tilde(taken)} exists by now, so no key was made. Try another name.")
             return False
-        self.scr.erase()
-        self.scr.refresh()
-        curses.endwin()
-        self.bracketed_paste(False)
-        # a handler, not SIG_IGN, see connect()
-        old = signal.signal(signal.SIGINT, lambda *_: None)
         why, status = "", None
         try:
-            if kind.sign == "FIDO":
-                print("Plug in your security key. When it blinks, touch it.")
-            print("ssh-keygen asks for a passphrase now. It protects the key if someone gets hold\n"
-                  "of the file. Nothing shows while you type. Ctrl-C cancels.\n", flush=True)
-            status = subprocess.call(["ssh-keygen", *kind.args, "-C", comment, "-f", path])
-            if status and status != -signal.SIGINT:
-                self.any_key("\nNo key was made. Press any key to go back.")
+            with self.outside():
+                if kind.sign == "FIDO":
+                    print("Plug in your security key. When it blinks, touch it.")
+                print("ssh-keygen asks for a passphrase now. It protects the key if someone gets hold\n"
+                      "of the file. Nothing shows while you type. Ctrl-C cancels.\n", flush=True)
+                status = subprocess.call(["ssh-keygen", *kind.args, "-C", comment, "-f", path])
+                if status and status != -signal.SIGINT:
+                    self.any_key("\nNo key was made. Press any key to go back.")
         except OSError as e:
             why = f"Can't run ssh-keygen: {e.strerror}."
-        finally:
-            signal.signal(signal.SIGINT, old)
-            self.scr.refresh()
-            self.bracketed_paste(True)
-            self.drain()
-            self.full = True
         if status == 0 and os.path.isfile(path):
             return True
         if not why:
@@ -14540,7 +14635,8 @@ class App:
                         if own_line and len(new) == 1:
                             done = self.set(index, field.key, new, alias, at)
                         elif at == len(values):
-                            done = self.set(index, field.key, add_values(field.key, values, new), alias)
+                            own = [] if field.key == "userknownhostsfile" and values == ["none"] else values  # only alone
+                            done = self.set(index, field.key, add_values(field.key, own, new), alias)
                         else:
                             done = self.set(index, field.key, values[:at] + new + values[at + 1:], alias)
                         if done and len(new) > 1 and not self.note:
@@ -15041,17 +15137,20 @@ class App:
             if picked and not opens:
                 return picked
             start = picked or text
-            said = self.type_value(name, name, start, widget)
+            said = self.type_value(name, name, start, widget, bool(opens))
             if said is not None:
                 return said
         return self.type_value(name, name, start, widget)
 
-    def type_value(self, name: str, title: str, text: str, widget: Widget) -> str | None:
-        """Type a value, with what it means below it. Asks again while it's wrong, and ssh decides what is."""
+    def type_value(self, name: str, title: str, text: str, widget: Widget, begun: bool = False) -> str | None:
+        """Type a value, with what it means below it. Asks again while it's wrong, and ssh decides what is.
+
+        begun: text is just the start of a value they picked.
+        """
         first = text
         while True:
             said = self.prompt(title, text, name, describe(name), lambda t: self.live(widget, t))
-            if not said or said == first:
+            if not said or said == first and not begun:
                 return said  # as it was, so none of our business
             text = said
             if widget.path == "full" and text.startswith("~"):
@@ -15111,7 +15210,7 @@ class App:
     def ask_items(self, name: str, key: str, items: list[str], widget: Widget) -> list[str] | None:
         """Edit a list that sits on one line. None if they back out of the first entry."""
         items, at = list(items), 0
-        alone = [v for v, _ in widget.picks if v in ("none", "any")]
+        alone = [v for v, _ in widget.picks if v in ("none", "any")] or ["none"] * (widget.read in (_domain, _cname))
         ask_first = not items
         with self.layer(name, describe(name)):
             while True:
@@ -15309,18 +15408,13 @@ class App:
     def refused_options(self) -> Names:
         """Which ones this ssh doesn't have, in lowercase. Only asks the first time.
 
-        It names all of them at once if they're in a file. Empty if we couldn't ask.
+        Empty if we couldn't ask.
         """
         if self.not_here is None:
             self.not_here = set()
             try:
-                path = self.store._temp("".join(f"{o.name} yes\n" for o in MORE.values()).encode(), None)
-                try:
-                    said = _ssh_g(["-F", path, "--", "sshcfg-check"]).stderr
-                finally:
-                    os.unlink(path)
-                self.not_here = {n.lower() for n in re.findall(r"Bad configuration option: (\S+)", said) +
-                                 re.findall(r'Unsupported option "([^"]+)"', said)}
+                said = ssh_complaints([f"{o.name} yes" for o in MORE.values()], self.store._temp)
+                self.not_here = {o.name.lower() for o, text in zip(MORE.values(), said) if text == UNKNOWN}
             except (OSError, NotChecked):
                 pass  # so they get to see a few too many
         return self.not_here
@@ -15565,6 +15659,9 @@ class App:
                              f"on {name} to stop that.", bad=True)
                 return None
             p = find_token(self.main, e.args[0]._replace(alias=name.rpartition("@")[2]))
+            if p.text.startswith("RefuseConnection: "):
+                self.message(f"ssh won't connect to {name}, RefuseConnection stops it: {p.text.partition(': ')[2]}")
+                return None
             self.message(f"ssh rejects this config, so there's nothing to show. Fix {self.blame(p)[0]}", bad=True)
             return None
         return self.view_items(found, listed)
@@ -16171,24 +16268,14 @@ class App:
         if not self.key_loads(key) or key.path is None or key.fixable:
             self.message(key.why or f"{key.name} can't go in the agent.")
             return None
-        self.scr.erase()
-        self.scr.refresh()
-        curses.endwin()
-        self.bracketed_paste(False)
-        old = signal.signal(signal.SIGINT, lambda *_: None)  # as in connect()
         try:
-            status = subprocess.call(["ssh-add", key.path], env={**os.environ, "SSH_AUTH_SOCK": socket})
-            if status > 0:
-                self.any_key("\nPress any key to go back.")
+            with self.outside():
+                status = subprocess.call(["ssh-add", key.path], env={**os.environ, "SSH_AUTH_SOCK": socket})
+                if status > 0:
+                    self.any_key("\nPress any key to go back.")
         except OSError as e:
             self.message(f"can't run ssh-add: {e.strerror}")
             return None
-        finally:
-            signal.signal(signal.SIGINT, old)
-            self.scr.refresh()
-            self.bracketed_paste(True)
-            self.drain()
-            self.full = True
         if status:
             return f"{key.name} isn't in the agent, ssh-add didn't take it.", False
         return f"Added {key.name} to your ssh-agent. A takes it out again.", True
@@ -16791,6 +16878,9 @@ class App:
             changed = self.undos or self.modified()
             footer = self.footer("filter") if typing else self.footer("marked" if marked else "list", when=(
                 "filtered" if self.filter else "unfiltered", *["changed"] * bool(changed)))
+            if not self.rows and not typing:
+                footer = "  ".join(h for h in footer.split("  ") if h.split(" ")[0] not in (
+                    "Enter", "E", "C", "D", "Y", "W", "T", "M", "V", "/", "Space", "R", "O"))
             empty = "Nothing matches." if self.filter else "No hosts yet. A adds one, I finds some in shell history."
             # one line for both, the problems matter more
             above = "" if typing or self.filter or marked else "  ".join(filter(None, (self.problem_count(), order)))
@@ -16836,6 +16926,8 @@ class App:
                 typing = False
                 if row:
                     self.connect(row)
+                elif not self.rows:
+                    self.message("No hosts yet. A adds one.")
             elif key == ESC and marked and not typing:
                 self.unmark(marked)
             elif key == ESC:
@@ -16858,6 +16950,8 @@ class App:
                 self.mark_all(rows)
             elif key == "K":  # not in command(), a small one moves up
                 self.show_keys()
+            elif not row and isinstance(key, str) and key.lower() in tuple("ecdyw") and not self.marked():
+                self.message("Nothing matches the filter. Esc shows all hosts." if self.filter else "No hosts yet. A adds one.")
             elif isinstance(key, str) and self.command(key.lower(), row):
                 return
 
@@ -16935,27 +17029,49 @@ class App:
         row = ready
         assert self.recent and row.alias
         self.recent.used(row.alias)  # now, a session can last for days
+        explain = False
+        try:
+            with self.outside():
+                status = run_here(ssh_command(row.alias, self.config_arg))
+                if status == 255:  # ssh's own failure, not the remote command's
+                    explain = self.any_key("\nPress any key to go back, or W to find out why.") in ("w", "W")
+        except OSError as e:
+            self.message(f"can't run ssh: {e.strerror}")
+        if explain:
+            self.explain_failure(row)
+
+    @contextmanager
+    def outside(self) -> Iterator[list[int]]:
+        """Give the terminal to somebody else for as long as the with block runs. Gets a signal for every Ctrl-C."""
         self.scr.erase()
         self.scr.refresh()
         curses.endwin()
         self.bracketed_paste(False)
-        explain = False
+        hit: list[int] = []
         # a handler, not SIG_IGN: ssh would inherit that and shrug off ctrl-c
-        old = signal.signal(signal.SIGINT, lambda *_: None)
+        old = signal.signal(signal.SIGINT, lambda signum, _: hit.append(signum))
+        # a ctrl-z stops us along with ssh, and must leave the screen and the terminal's settings alone after fg
+        stop = signal.signal(signal.SIGTSTP, signal.SIG_DFL)
         try:
-            status = run_here(ssh_command(row.alias, self.config_arg))
-            if status == 255:  # ssh's own failure, not the remote command's
-                explain = self.any_key("\nPress any key to go back, or W to find out why.") in ("w", "W")
-        except OSError as e:
-            self.message(f"can't run ssh: {e.strerror}")
+            yield hit
         finally:
+            signal.signal(signal.SIGTSTP, stop)
             signal.signal(signal.SIGINT, old)
             self.scr.refresh()
             self.bracketed_paste(True)
             self.drain()
             self.full = True
-        if explain:
-            self.explain_failure(row)
+
+    def suspend(self, *_: object) -> None:
+        """Somebody sent us a SIGTSTP. curses has a handler of its own, but nobody could put that back after outside()."""
+        curses.endwin()
+        self.bracketed_paste(False)
+        signal.signal(signal.SIGTSTP, signal.SIG_DFL)
+        os.kill(os.getpid(), signal.SIGTSTP)  # returns once they're back
+        signal.signal(signal.SIGTSTP, self.suspend)
+        self.scr.refresh()
+        self.bracketed_paste(True)
+        self.full = True
 
     @staticmethod
     def any_key(prompt: str) -> str:
@@ -16973,6 +17089,8 @@ class App:
                     if e.args[0] != errno.EINTR:
                         raise
         saved = termios.tcgetattr(0)
+        # the shell resets that when they come back from a ctrl-z
+        back = signal.signal(signal.SIGCONT, lambda *_: surely(lambda: tty.setcbreak(0)))
         try:
             surely(lambda: tty.setcbreak(0))  # flushes input, so do it before asking
             print(prompt, end="", flush=True)
@@ -16982,6 +17100,7 @@ class App:
                 key = b""
             return key.decode("ascii", "ignore")
         finally:
+            signal.signal(signal.SIGCONT, signal.SIG_DFL if back is None else back)
             surely(lambda: termios.tcsetattr(0, termios.TCSADRAIN, saved))
 
     # installing a key
@@ -17225,32 +17344,22 @@ class App:
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as feed:
             feed.write(send.encode("utf-8", "surrogateescape"))
             feed.seek(0)
-            self.scr.erase()
-            self.scr.refresh()
-            curses.endwin()
-            self.bracketed_paste(False)
-            old = signal.signal(signal.SIGINT, lambda *_: None)  # see connect()
             try:
-                if say:
-                    print(clean(say) + "\n", flush=True)
-                status = subprocess.call(args, stdin=feed if send else None, stdout=out,
-                                         stderr=subprocess.STDOUT if quiet else None)
-                out.seek(0)
-                printed = out.read(1 << 20)
-                if status and not quiet:
-                    for line in printed.decode("utf-8", "replace").splitlines():  # some servers explain it here
-                        print(clean(line))
-                    self.any_key("\nThat didn't work. Press any key to go back.")
-                return status, printed
+                with self.outside():
+                    if say:
+                        print(clean(say) + "\n", flush=True)
+                    status = subprocess.call(args, stdin=feed if send else None, stdout=out,
+                                             stderr=subprocess.STDOUT if quiet else None)
+                    out.seek(0)
+                    printed = out.read(1 << 20)
+                    if status and not quiet:
+                        for line in printed.decode("utf-8", "replace").splitlines():  # some servers explain it here
+                            print(clean(line))
+                        self.any_key("\nThat didn't work. Press any key to go back.")
+                    return status, printed
             except OSError as e:
                 self.message(f"Can't run {args[0]}: {e.strerror}", bad=True)
                 return None, b""
-            finally:
-                signal.signal(signal.SIGINT, old)
-                self.scr.refresh()
-                self.bracketed_paste(True)
-                self.drain()
-                self.full = True
 
     def run_install(self, alias: str, pick: Installing, command: list[str], send: str) -> bool | None:
         """Do it. True if the key was there already, False if it's new, None if it failed, with the reason on screen.
@@ -17726,7 +17835,7 @@ class App:
             full = os.path.abspath(os.path.expanduser(said))
             if "${" in full:
                 self.message("ssh would fill in the ${ in there. Rename the file, or pick another.")
-            elif os.path.isdir(full):
+            elif said.endswith("/") or os.path.isdir(full):
                 self.message("That's a folder, add the key's file name.")
             elif not os.path.isfile(full):  # ssh would shrug and offer the others
                 self.message(f"There's no file {tilde(full)}.")
@@ -17798,32 +17907,20 @@ class App:
             return
         assert self.recent
         self.recent.used(alias)
-        self.scr.erase()
-        self.scr.refresh()
-        curses.endwin()
-        self.bracketed_paste(False)
-        # see connect()
-        hit: list[int] = []
-        old = signal.signal(signal.SIGINT, lambda signum, _: hit.append(signum))
         try:
-            if way.do == "forward":
-                print(f"Forwards for {clean(alias)}. They stay open until you press Ctrl-C.", flush=True)
-            status = run_here(plan.args)
-            # ssh says 255 for a Ctrl-C too, and that's the way to end this one
-            stopped = status in (-signal.SIGINT, 128 + signal.SIGINT) or way.do == "forward" and bool(hit)
-            # going back wipes what's on the screen, so wait if there's something to read
-            read = way.do in ("run", "forward") or way.debug or way.do == "browse" and status
-            if (status == 255 or read) and not stopped:
-                ended = f"Ended with status {status}. " if status and way.do == "run" else ""
-                self.any_key(f"\n{ended}Press any key to go back.")
+            with self.outside() as hit:
+                if way.do == "forward":
+                    print(f"Forwards for {clean(alias)}. They stay open until you press Ctrl-C.", flush=True)
+                status = run_here(plan.args)
+                # ssh says 255 for a Ctrl-C too, and that's the way to end this one
+                stopped = status in (-signal.SIGINT, 128 + signal.SIGINT) or way.do == "forward" and bool(hit)
+                # going back wipes what's on the screen, so wait if there's something to read
+                read = way.do in ("run", "forward") or way.debug or way.do == "browse" and status
+                if (status == 255 or read) and not stopped:
+                    ended = f"Ended with status {status}. " if status and way.do == "run" else ""
+                    self.any_key(f"\n{ended}Press any key to go back.")
         except OSError as e:
             self.message(f"can't run {plan.args[0]}: {e.strerror}")
-        finally:
-            signal.signal(signal.SIGINT, old)
-            self.scr.refresh()
-            self.bracketed_paste(True)
-            self.drain()
-            self.full = True
 
     def way_copy(self, plan: Plan) -> None:
         """Offer the command to the terminal's clipboard. Shows it too, there's no telling if that worked."""
@@ -17840,21 +17937,12 @@ class App:
                          "gives you something else, select the command above.")
             return
         # selecting it in here would give them our line breaks
-        self.scr.erase()
-        self.scr.refresh()
-        curses.endwin()
-        self.bracketed_paste(False)
-        try:
+        with self.outside():
             print(f"\n{text}\n\n" + ("Sent to your terminal's clipboard. Some terminals\n"
                                      "ignore that and sshcfg can't tell. If pasting gives you\n"
                                      "something else, select the command above.\n" if sent else
                                      "This terminal has no clipboard. Select the command above to copy it.\n"))
             self.any_key("Press any key to go back.")
-        finally:
-            self.scr.refresh()
-            self.bracketed_paste(True)
-            self.drain()
-            self.full = True
 
     def way_row(self, row: Row) -> Row:
         """The same host after an edit, or a save in here."""
@@ -18175,6 +18263,8 @@ def main(argv: list[str] | None = None) -> int:
     argv is without the program's name, None takes what the program was started with.
     """
     args = parse_args(argv)
+    if args.config == "":  # an unset variable in a script. Don't go for the real one then
+        return fail("-F needs the name of a config")
     config = args.config and os.path.expanduser(args.config)  # the shell leaves -F~/x alone, and so does ssh
     path = config or os.path.join(ssh_home(), ".ssh", "config")
     if args.list:
@@ -18235,6 +18325,9 @@ def main(argv: list[str] | None = None) -> int:
             nonlocal app
             app = App(scr, store, config, agreed, vetted=vetted)
             app.run(" ".join(args.filter))
+        curses.setupterm()
+        if not curses.tigetstr("cup"):  # it would take keys and show nothing
+            return fail(f"can't use this terminal: it can't move the cursor (TERM={os.environ.get('TERM', '')})")
         curses.wrapper(start)
     except OSError as e:
         return fail(f"{path}: {e.strerror}")

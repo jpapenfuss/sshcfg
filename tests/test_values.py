@@ -1,0 +1,121 @@
+"""What we say about a value, and what this ssh makes of it."""
+from __future__ import annotations
+
+import os
+import subprocess
+import tempfile
+import unittest
+
+from helpers import doc, load, since, write
+from test_edit import EditCase
+
+m = load()
+
+
+class NamesNobodyCanLookUp(unittest.TestCase):
+    """A config is fine even if a name in it can't be resolved right now."""
+
+    def problems(self, text: str) -> list[str]:
+        """What check_config() has against it."""
+        with tempfile.TemporaryDirectory() as d:
+            path = write(os.path.join(d, "config"), text)
+            return [p.text for p in m.check_config(path, doc(text))]
+
+    @since(8, 8)
+    def test_cname_rules_for_everybody(self):
+        self.assertEqual(self.problems("Host a\n  HostName nas.home.invalid\n  User %%x\nHost *\n  CanonicalizeHostname yes\n"
+                                       "  CanonicalDomains example.invalid\n"
+                                       "  CanonicalizePermittedCNAMEs *.a.invalid:*.b.invalid\n"), [])
+
+    def test_no_fallback(self):
+        self.assertEqual(self.problems("Host a\n  HostName nas.home.invalid\nHost *\n  CanonicalizeHostname yes\n"
+                                       "  CanonicalDomains example.invalid\n  CanonicalizeFallbackLocal no\n"), [])
+
+    def test_a_bad_value_still_counts(self):
+        self.assertNotEqual(self.problems("Host *\n  CanonicalizeHostname maybe\n"), [])
+
+
+class PathTests(unittest.TestCase):
+    def said(self, key: str, text: str) -> str:
+        """The line below the prompt."""
+        try:
+            return str(m.means(m.WIDGETS[key], text))
+        except ValueError as e:
+            return str(e)
+
+    def test_only_promise_what_ssh_fills_in(self):
+        self.assertIn("takes the path from that variable", self.said("securitykeyprovider", "$MYSK"))
+        self.assertIn("without braces", self.said("securitykeyprovider", "${MYSK}"))
+        for key in ("globalknownhostsfile", "pkcs11provider", "xauthlocation"):
+            for text in ("%d/x", "${HOME}/x", "/x/$Y"):
+                self.assertIn("no % or $", self.said(key, text), key)
+        self.assertIn("fills this in", self.said("certificatefile", "%d/x-cert.pub"))
+        self.assertIn("with braces", self.said("certificatefile", "/$X/x-cert.pub"))
+
+
+class SpellingTests(unittest.TestCase):
+    """Ours should say no when ssh does, and only then."""
+
+    def test_agrees_with_ssh(self):
+        for key, text in (("escapechar", "NONE"), ("escapechar", "none"), ("escapechar", "\u00e9"),
+                          ("obscurekeystroketiming", "INTERVAL:80"), ("rekeylimit", "DEFAULT NONE"),
+                          ("rekeylimit", "default none"), ("rekeylimit", "1T"), ("rekeylimit", "99999999999G"),
+                          ("tunneldevice", "2147483647"), ("tunneldevice", "2147483645"), ("canonicaldomains", "-x"),
+                          ("canonicaldomains", "x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!")):
+            with self.subTest(key=key, text=text):
+                run = subprocess.run(["ssh", "-G", "-F", "/dev/null", "-o", f"{key}={text}", "127.0.0.1"],
+                                     stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                if "Bad configuration option" in run.stderr:
+                    continue
+                try:
+                    m.means(m.WIDGETS[key], text)
+                    ours = True
+                except ValueError:
+                    ours = False
+                self.assertEqual(ours, run.returncode == 0, run.stderr)
+
+    def test_typos_ssh_says_nothing_about(self):
+        for key, bad, good in (("PreferredAuthentications", "pubkey", "publickey,password"),
+                               ("PreferredAuthentications", "PublicKey", "keyboard-interactive"),
+                               ("ControlPath", "$HOME/.ssh/cm-%C", "${HOME}/.ssh/cm-%C"),
+                               ("UserKnownHostsFile", "$HOME/kh", "~/.ssh/kh"),
+                               ("SendEnv", "LANG,LC_ALL", "LC_*"), ("SendEnv", "$LANG", "-LANG"),
+                               ("SetEnv", "export FOO=1", "FOO=a,b")):
+            with self.subTest(bad):
+                self.assertTrue(m.check_value(key, bad))
+                self.assertIsNone(m.check_value(key, good))
+        self.assertIn("calls it publickey", m.check_value("PreferredAuthentications", "pubkey"))
+
+    def test_version_addendum_has_no_comments(self):
+        d = doc("Host a\n  VersionAddendum foo # q\n")
+        self.assertEqual(m.get_values(d.blocks()[1], "versionaddendum"), ["foo # q"])
+
+
+class FormTests(EditCase):
+    def test_none_gives_way(self):
+        t = self.edit("a", "Host a\n  CanonicalDomains none\n")
+        self.pick(t, "CanonicalDomains")
+        t.wait_for("no domains, the default")
+        t.send("j\r")
+        self.type(t, "example.com")
+        t.wait_for("web1.example.com")
+        t.send("\x1b", "Esc back")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a\n  CanonicalDomains example.com\n")
+
+    def test_none_gives_way_to_a_known_hosts_file(self):
+        t = self.edit("a", "Host a\n  UserKnownHostsFile none\n")
+        self.pick(t, "Known hosts files")
+        t.wait_for("Add...")
+        t.send("j\r")
+        self.type(t, "~/.ssh/kh2")
+        t.wait_for("kh2")
+        t.send("\x1b", "Esc back")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a\n  UserKnownHostsFile ~/.ssh/kh2\n")
+
+    @since(9, 9)
+    def test_refused_on_purpose(self):
+        t = self.start('Host a\n  RefuseConnection "moved to web2"\n')
+        self.pick(t, "a", "v")
+        t.wait_for("RefuseConnection stops it: moved to web2")

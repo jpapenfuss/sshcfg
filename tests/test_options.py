@@ -204,7 +204,7 @@ class WidgetTests(WidgetCase):
         self.assertNotIn("ssh doesn't accept", t.redraw())
         self.assertIn('RefuseConnection "moved to web2"\n', self.result(t))
         self.pick(t, "a", "v")
-        t.wait_for("RefuseConnection: moved to web2")
+        t.wait_for("RefuseConnection stops it: moved to web2")
 
     def test_missing_file_is_mentioned(self):
         t = self.edit("a", "Host a\n  Port 1\n")
