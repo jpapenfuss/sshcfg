@@ -32,7 +32,7 @@ cat "$conf" "${{conf%/*}}/config" > "$HOME/conf.$alias"
 echo "$all" > "$HOME/args.$alias"
 met="debug1: Remote protocol version 2.0, remote software version x"
 case $alias in
-  ok*) printf '%s\\nAuthenticated to x ([1.1.1.1]:22) using "publickey".\\n' "$met" > "$log"; exec sleep 300;;
+  ok*) printf '%s\\ndebug1: SSH2_MSG_NEWKEYS received\\nAuthenticated to x ([1.1.1.1]:22) using "publickey".\\n' "$met" > "$log"; exec sleep 300;;
   pw*) printf '%s\\nu@x: Permission denied (publickey,password).\\n' "$met" > "$log"; exit 255;;
   no*) printf 'ssh: connect to host x port 22: Connection refused\\n' > "$log"; exit 255;;
   slow*) sleep 0.3; printf '%s\\nu@x: Permission denied (publickey).\\n' "$met" > "$log"; exit 255;;
@@ -48,7 +48,7 @@ def alive(pid: int) -> bool:
 
 
 class VerdictTests(unittest.TestCase):
-    MET = "debug1: Remote protocol version 2.0, remote software version x\r\n"
+    MET = "debug1: Remote protocol version 2.0, remote software version x\r\ndebug1: SSH2_MSG_NEWKEYS received\r\n"
 
     def judge(self, log: str, err: str = "", hops: Iterable[str] = (), late: bool = False, **values: str) -> m.Verdict:
         """What judge_test() says. hops are names of jump hosts, values what ssh -G says."""
@@ -257,6 +257,14 @@ class RealTests(unittest.TestCase):
         write(f"{self.dir}/evil.conf", f"HostKey {self.dir}/evil\nHostCertificate {self.dir}/evil-cert.pub\nStrictModes no\n"
               "UsePAM no\nPidFile none\n")
         self.assertEqual(self.run_tests(self.host("ok", conf="evil")), {"ok": "host key changed"})
+        # and an honest one, from a CA they trust
+        os.unlink(f"{self.dir}/evil-cert.pub")
+        subprocess.run(["ssh-keygen", "-q", "-s", f"{self.dir}/ca", "-I", "web 1", "-h", "-n", "sure", f"{self.dir}/evil.pub"], check=True)
+        write(f"{self.dir}/evil.conf", f"HostKey {self.dir}/evil\nHostCertificate {self.dir}/evil-cert.pub\nStrictModes no\n"
+              f"UsePAM no\nPidFile none\nAuthorizedKeysFile {self.dir}/allowed\n")
+        with open(f"{self.dir}/ca.pub") as pub, open(f"{self.dir}/known", "a") as known:
+            known.write(f"@cert-authority sure {pub.read()}")
+        self.assertEqual(self.run_tests(self.host("sure", conf="evil")), {"sure": "works"})
 
     def test_what_a_jump_host_wants(self):
         known = f"{self.dir}/known"

@@ -22,6 +22,7 @@ HELLO = "debug1: Remote protocol version 2.0, remote software version OpenSSH_10
 AUTH = "debug1: Authentications that can continue: publickey,password\n"
 JUMP = "debug1: Setting implicit ProxyCommand from ProxyJump: ssh -F /tmp/c -v -W '[%h]:%p' {0}\n" \
     "debug1: Executing proxy command: exec ssh -F /tmp/c -v -W '[web1]:22' {0}\n"
+KEYS = "debug1: SSH2_MSG_NEWKEYS received\n"  # the server's key is fine
 IN = 'Authenticated to {} ([10.0.0.1]:22) using "publickey".\r\n'
 HUNG_UP = "kex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535\n"
 
@@ -179,7 +180,7 @@ class ReadTests(unittest.TestCase):
             self.assertIn("characters long", trouble(folder + "/" + "x" * 90))
             self.assertEqual((trouble(folder + "/no/x", "false"), trouble("none"), trouble("/tmp/x")), ("", "", ""))
             self.assertEqual(m.socket_trouble({}), "")
-        f = read(hello() + IN.format("web1"))
+        f = read(hello() + KEYS + IN.format("web1"))
         f.socket = "It's too long."
         said, tries = words(f)
         self.assertIn("can't be shared", said)
@@ -274,7 +275,7 @@ class ReadTests(unittest.TestCase):
         f = read(START + "something new\n")
         self.assertEqual((f.kind, f.said), ("other", "something new"))
         self.assertEqual(read("").kind, "other")
-        self.assertEqual(read(START + IN.format("web1")).kind, "works")
+        self.assertEqual(read(START + KEYS + IN.format("web1")).kind, "works")
 
     def test_config(self):
         f = read("/tmp/c: line 14: Bad configuration option: nope\n/tmp/c: terminating, 1 bad configuration options\n",
@@ -291,7 +292,7 @@ class ReadTests(unittest.TestCase):
                  denied("me", "i"))
         self.assertEqual((f.kind, f.host, f.via), ("denied", "inner", "outer"))
         self.assertFalse(m.probe_arrived(own))
-        self.assertTrue(m.probe_arrived(own + IN.format("web1")))
+        self.assertTrue(m.probe_arrived(own + KEYS + IN.format("web1")))
 
     def test_a_jump_host_cant_speak_for_others(self):
         own = START + JUMP.format("evil")
@@ -318,18 +319,20 @@ class ReadTests(unittest.TestCase):
 
     def test_the_name_in_a_host_certificate(self):
         real = HELLO.format("10.0.0.5", 22, "me").rpartition("debug1: Server host key")[0]
-        cert = f'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com {PRINT}, serial 0 ID "x"\n'
-        f = read(START + real + cert + "debug1: Server host key: ssh-ed25519 SHA256:FORGED\n" + changed("/k", 2))
-        self.assertEqual((f.kind, f.fingerprint, f.known), ("changed", PRINT, None))
-        self.assertFalse(any(t.forget for t in words(f)[1]))
-        lie = START + real + cert + IN.format("web1")
-        self.assertTrue(m.probe_arrived(lie))  # for now
-        self.assertFalse(m.probe_arrived(lie + changed("/k", 2)))
-        self.assertEqual(read(lie + changed("/k", 2)).kind, "changed")
-        done = "debug1: SSH2_MSG_NEWKEYS received\n"
-        self.assertGreater(m.settle_time(lie), 2)
-        self.assertGreater(m.settle_time(START + real + cert + done + IN.format("web1")), 2)  # it can fake that too
-        self.assertLess(m.settle_time(hello() + done + AUTH + IN.format("web1")), 1)
+        line = f'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com {PRINT}, serial 0 ID "%s" CA ssh-ed25519 ' \
+            "SHA256:ca valid forever\n"
+        fakes = "debug1: Server host key: ssh-ed25519 SHA256:FORGED\n" + KEYS + IN.format("web1").rstrip()
+        ends = ('x', 'x" CA ssh-ed25519 SHA256:ca valid forever')
+        for lie in [line % f"{end}\n{fakes}\nr" for end in ends]:
+            f = read(START + real + lie + changed("/k", 2))
+            self.assertEqual((f.kind, f.fingerprint, f.known), ("changed", PRINT, None))
+            self.assertFalse(any(t.forget for t in words(f)[1]))
+            self.assertFalse(m.probe_arrived(START + real + lie))
+        # an honest one
+        f = read(START + real + line % "web1" + changed("/k", 2))
+        self.assertEqual((f.fingerprint, f.known), (PRINT, ("/k", 2, "10.0.0.5")))
+        self.assertTrue(m.probe_arrived(START + real + line % "web1" + KEYS + AUTH + IN.format("web1")))
+        self.assertFalse(m.probe_arrived(START + real + line % "web1" + IN.format("web1")))
 
     def test_the_name_has_to_be_in_the_config_too(self):
         lie = hello() + "debug1: using hostkeyalias: bank\n" + changed("/k", 2, "bank")
@@ -453,7 +456,7 @@ class ScreenTests(FailedCase):
             os.kill(int(self.read("pid")), 0)
 
     def test_stops_once_logged_in(self):
-        self.explain(START + IN.format("web1"), "web1 lets you in now", PROBE_DO="exec sleep 60")
+        self.explain(START + KEYS + IN.format("web1"), "web1 lets you in now", PROBE_DO="exec sleep 60")
 
     def test_adds_an_old_algorithm(self):
         t = self.explain(hello() + "Unable to negotiate with 10.0.0.5 port 22: no matching key exchange method found. "

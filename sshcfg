@@ -6151,11 +6151,11 @@ def probe_config(live: bytes, system: str | None, fork: bool) -> bytes:
 def probe_arrived(own: str) -> bool:
     """True once ssh is logged in at the last stop. own is what it wrote in its log so far.
 
-    A server can get that line in there itself, before ssh looks at its key. What ssh makes of the key comes right after,
-    so give it a moment.
+    A server can get that line in there itself, before ssh looks at its key. So it only counts if ssh was done with
+    that, which is when it switches to the new keys, before the server had a say.
     """
-    return bool(re.search("^Authenticated to ", own, re.M)) and not re.search(
-        "^Host key verification failed|HOST IDENTIFICATION HAS CHANGED|REVOKED HOST KEY|^No .* host key is known for ", own, re.M)
+    return bool(re.search("^Authenticated to ", own, re.M)) and bool(
+        re.search("^debug1: SSH2_MSG_NEWKEYS received", before_peer(own), re.M))
 
 
 def jump_stops(own: str, around: str) -> list[str]:
@@ -6165,24 +6165,22 @@ def jump_stops(own: str, around: str) -> list[str]:
         re.split("^(?:.*Remote protocol version|Authenticated to )", text, maxsplit=1, flags=re.M)[0])[::-1]]
 
 
-# where a server's own words start: its goodbye, debug messages, algorithms, or the name in its host certificate
-_PEER = re.compile(r"^(?:debug1: Server host certificate: \S+ [^\s,]+(?P<name>)|debug1: Remote: |Received disconnect from |"
-                   r"Disconnected from |.*Their offer: |debug1: kex_(?:input_ext_info|ext_info_client_parse): |"
-                   r"(?:debug1: )?Authentications that can continue: )", re.M)
+# where a server's own words start: its goodbye, debug messages or algorithms
+_PEER = re.compile(r"^(?:debug1: Remote: |Received disconnect from |Disconnected from |.*Their offer: |"
+                   r"debug1: kex_(?:input_ext_info|ext_info_client_parse): |(?:debug1: )?Authentications that can continue: )",
+                   re.M)
+# the name in a host certificate too. If that has line breaks, the end of the line shows up somewhere below
+_HOST_CERT = re.compile(r'^(debug1: Server host certificate: \S+ [^\s,]+)(, serial \d+ ID "[^"\n]*" CA \S+ \S+ valid [^"\n]*$)?', re.M)
+_CERT_END = re.compile(r'" CA \S+ \S+ valid ')
 
 
 def before_peer(log: str) -> str:
     """The part of a log only ssh can have written. Those end up in there as they are, line breaks included."""
-    m = _PEER.search(log)
-    return log[:m.end() if m["name"] is not None else m.start()] if m else log
-
-
-def settle_time(log: str) -> float:
-    """How many seconds a login has to last before we believe the log, see probe_arrived().
-
-    Longer if the server had a say before ssh was done with its key. Looking that up can take a command or DNS.
-    """
-    return 0.4 if "debug1: SSH2_MSG_NEWKEYS received" in before_peer(log) or not _PEER.search(log) else 4
+    m, cert = _PEER.search(log), _HOST_CERT.search(log)
+    end = m.start() if m else len(log)
+    if cert and cert.start() < end and not (cert[2] and len(_CERT_END.findall(log)) == 1):
+        end = cert.end(1)
+    return log[:end]
 
 
 def _why_unreachable(text: str) -> str:
@@ -6705,7 +6703,6 @@ class TestRun(NamedTuple):
     files: str  # what its output files start with
     log: str  # the file with ssh's own messages, empty for ssh -G
     until: float  # monotonic time
-    arrived: float = 0.0  # and when it logged in, as far as we can tell
 
 
 class _NotAsked(Exception):
@@ -7225,9 +7222,7 @@ class Tester:
                     self._refused(self._slurp(run.files + ".err"), late)
             return
         said = self._slurp(run.log)
-        if probe_arrived(said) and not run.arrived:
-            self.runs[self.runs.index(run)] = run = run._replace(arrived=time.monotonic())
-        if ended or late or run.arrived and time.monotonic() - run.arrived > settle_time(said):
+        if ended or late or probe_arrived(said):
             assert run.test.plan  # or it wouldn't have started
             self.runs.remove(run)
             self._stop(run.process)
@@ -16991,7 +16986,7 @@ class App:
         First what it wrote in its log, None if they pressed Esc. Then everything else, see read_failure().
         """
         assert ssh.stderr  # we asked for it
-        pipe, heard, start, arrived = ssh.stderr.fileno(), b"", time.monotonic(), 0.0
+        pipe, heard, start = ssh.stderr.fileno(), b"", time.monotonic()
         with self.layer() as layer:
             def draw() -> None:
                 """The box to look at meanwhile."""
@@ -17018,9 +17013,7 @@ class App:
                     own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r", "")
                 # something it started can hold the pipe open, so don't count on the end of it
                 over = not got and (pipe in ready or ssh.poll() is not None)
-                if probe_arrived(own):
-                    arrived = arrived or time.monotonic()
-                if over or probe_arrived(own) and time.monotonic() - arrived > settle_time(own) or max(len(heard), len(own)) >= PROBE_MAX:
+                if over or probe_arrived(own) or max(len(heard), len(own)) >= PROBE_MAX:
                     return own, around, False
                 if time.monotonic() - start > PROBE_WAIT * (1 + min(8, len(jump_stops(own, around)))):
                     return own, around, True
