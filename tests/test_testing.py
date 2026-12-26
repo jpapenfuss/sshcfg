@@ -230,6 +230,20 @@ class RealTests(unittest.TestCase):
             f"Host b\n  ProxyCommand ssh -o UserKnownHostsFile={self.dir}/known -W %h:%p -F {self.dir}/theirs jump\n")
         self.assertEqual(got, {"jump": "host key unknown", "a": "jump host key unknown", "b": "jump host key unknown"})
 
+    def test_what_a_jump_host_wants(self):
+        known = f"{self.dir}/known"
+        with open(known, "a") as f:
+            with open(f"{self.dir}/host.pub") as pub:
+                f.write("".join(f"{h} {k}\n" for k in [" ".join(pub.read().split()[:2])] for h in ("shut", "nokey", "nopw")))
+        got = self.run_tests(
+            self.host("shut", "locked") + self.host("nokey", "bad") + self.host("nopw", "bad", "pw", "  PasswordAuthentication no\n") +
+            f"Host a b c\n  IdentityFile {self.dir}/good\n" +
+            "Host a\n  ProxyJump shut\nHost b\n  ProxyJump nokey\nHost c\n  ProxyJump nopw\n"
+            "Host x\n  ProxyJump y\nHost y\n  ProxyJump x\n")
+        self.assertEqual({k: got[k] for k in "abcxy"}, {
+            "a": "jump host needs a passphrase", "b": "jump host refused your key", "c": "jump host didn't let you in",
+            "x": "jumps in a circle", "y": "jumps in a circle"})
+
     def test_none_of_the_side_effects(self):
         d = self.dir
         got = self.run_tests(self.host("ok", more=(

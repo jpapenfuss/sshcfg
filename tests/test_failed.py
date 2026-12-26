@@ -203,7 +203,7 @@ class ReadTests(unittest.TestCase):
         self.assertTrue(tries[1].forget)
 
     def test_changed_key_with_an_alias(self):
-        f = read(hello(port=2222) + "debug1: using hostkeyalias: farm\n" + changed("/h/k", 3, "farm"))
+        f = read(hello(port=2222) + "debug1: using hostkeyalias: farm\n" + changed("/h/k", 3, "farm"), key_name="farm")
         self.assertEqual(f.known, ("/h/k", 3, "farm"))
 
     def test_server_cant_pick_another_host_to_forget(self):
@@ -315,6 +315,11 @@ class ReadTests(unittest.TestCase):
             f = read(START + start + "\n" + JUMP.format("x") + HELLO.format("bank", 22, "me").replace(PRINT, "SHA256:FORGED"))
             self.assertEqual((f.fingerprint, f.address), ("", ""))
         self.assertEqual(len(m.jump_stops(hello() + JUMP.format("x") * 99, HELLO.format("a", 1, "b") + JUMP.format("y"))), 0)
+
+    def test_the_name_has_to_be_in_the_config_too(self):
+        lie = hello() + "debug1: using hostkeyalias: bank\n" + changed("/k", 2, "bank")
+        self.assertIsNone(read(lie).known)
+        self.assertEqual(read(lie, key_name="bank").known, ("/k", 2, "bank"))
 
     def test_a_welcome_text_is_no_log(self):
         f = read(hello() + denied(), "debug1: using hostkeyalias: bank\n" + changed("/k", 2, "bank"))
