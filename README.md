@@ -73,7 +73,7 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Run `sshcfg`. `sshcfg web` starts with the hosts that match `web`, and `Enter` connects.
 
-Developed and tested on macOS with OpenSSH 10.2. It's written to run on Linux too, but nobody has tried that yet.
+Developed on macOS with OpenSSH 10.2, and tested on Ubuntu 24.04 with real logins. The tests also pass with the ssh clients of Debian and Ubuntu from OpenSSH 7.6 on. What an old ssh can't do isn't offered.
 
 ## Your first server
 
@@ -185,7 +185,7 @@ sshcfg remembers which hosts you connect to from its list, so `O` can put those 
 
 `M` moves the highlighted host, or the marked ones, to another place in the file. The arrows move it through the list so you see where it lands, `Enter` keeps it there and `Esc` puts it back. Its note, switched-off settings and blank lines go with it. `U` undoes the whole move.
 
-For ssh the first value it finds wins, so the order can matter. The bottom of the screen says what the new place changes, like `web1: User www, was deploy`, and `Enter` asks before it makes a move like that. If a `Match` block sets the same thing, only ssh knows whether it applies, and sshcfg says that instead.
+For ssh the first value it finds wins, so the order can matter. The bottom of the screen says what the new place changes, like `web1: User www, was deploy`, and `Enter` asks before it makes a move like that. If a `Match` block sets the same thing, or looks at something the host sets, only ssh knows whether it applies, and sshcfg says that instead.
 
 A comment that looks like a heading starts a group, and everything up to the next heading is in it:
 
@@ -209,6 +209,7 @@ Hosts from `Include`d files are in the list too, below the name of their file. Y
 - `A` adds to the file of the highlighted host. If that's one another program writes, or one you can't edit, the new host goes in the config itself. `I` and `G` are always for the config itself. `C` puts the copy next to the original, in the same file.
 - `M` takes a host into another file: go past the end of the list, or press `F` to pick one. The bottom of the screen says what that changes for ssh.
 - Renaming a host offers to update the hosts that jump through it, in any file. Deleting one warns about them.
+- A `!bastion` on a `Host` line follows when you rename or copy `bastion`, in any file you can edit.
 - Each file has its own backups, next to it. If several have some, `B` asks which ones you want to see.
 
 If the first lines of a file say that a program writes it, sshcfg asks before the first edit: that program may undo your changes.
@@ -515,6 +516,7 @@ If ssh gives up, its message stays on screen until you press a key. Press `W` th
 It connects once more to find out, so it asks first. That second try can't ask for a password or passphrase, sets up no forwards and leaves as soon as it's logged in. The server's log shows it as another login or failed login. If your key has a passphrase and isn't in your agent, sshcfg can only say that the server knows the key.
 
 - **An old server** that shares no algorithm with your ssh: `Enter` adds the one it needs, for this host only.
+- **A shared connection** (`ControlPath`) whose folder is missing or whose path is too long for the system. The login works then, but ssh quits right after.
 - **A changed host key**: it says what that can mean, which line of your known hosts file has the old key, and the new fingerprint. `Forget the old key` lists the lines that go and asks. `ssh-keygen -R` removes them and keeps the old file as `known_hosts.old`. Undo doesn't cover this.
 
 Your real session isn't touched by any of this. ssh has the terminal to itself, and sshcfg doesn't see or keep what's in it.
@@ -574,9 +576,9 @@ Dates come from the file names. If your clock was wrong when you saved, so is th
 
 Close the window, lose the connection or crash with unsaved edits, and the temp copy stays, as `.config.sshcfg-*` and `.config.sshcfg.base-*` next to the config (in the system's temp folder if `~/.ssh` isn't writable). The next time you open that config, sshcfg asks what to do with them: continue, view the changes, throw them away, or not now. Continuing is one step, so `U` takes it all back.
 
-If the config changed in the meantime, your edits go on top of the new version. If both changed the same host, it warns that continuing undoes the other change. Quitting normally leaves nothing behind. Edits to several files come back together.
+If the config changed in the meantime, your edits go on top of the new version. If both changed the same host, it warns that continuing undoes the other change to that host, and the rest stays. If they can't be told apart, for example because the host is gone, it lists everything that continuing would undo. Quitting normally leaves nothing behind. Edits to several files come back together.
 
-If it dies in the middle of saving several files, some are new and some old. Each one is whole, and a host that was moving is in both rather than in neither. The next time you open that config, sshcfg asks in the terminal whether to finish the save or take it back. What it needs for that is in `~/.local/state/sshcfg` (or `$XDG_STATE_HOME/sshcfg`) until the save is done, readable only for you.
+If it dies in the middle of saving several files, some are new and some old. Each one is whole, and a host that was moving is in both rather than in neither. The next time you open that config, sshcfg asks in the terminal whether to finish the save or take it back. What it needs for that is in `~/.local/state/sshcfg` (or `$XDG_STATE_HOME/sshcfg`) until the save is done, readable only for you. If sshcfg can't use that file, it says which one it is. Until you delete it, you can only save one file at a time.
 
 ### If something else edits the config
 
