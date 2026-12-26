@@ -56,6 +56,28 @@ class Case(unittest.TestCase):
 
 
 class IgnoredTests(Case):
+    def test_two_defaults_above_the_hosts(self):
+        out = self.fixed("Host *\n  User root\n\nHost *\n  Compression yes\n\nHost web1\n  User deploy\n")
+        self.assertEqual(out, "Host web1\n  User deploy\n\nHost *\n  User root\n\nHost *\n  Compression yes\n")
+        d = doc("Host *\n  User a\n\nHost w\n  User b\n\nHost *\n  Port 1\n\nHost v\n\nHost *\n  Port 2\n")
+        m.move_defaults(d, 1)
+        self.assertEqual([ln for ln in d.to_bytes().decode().split("\n") if ln], ["Host w", "  User b", "Host v", "Host *", "  User a",
+                                                               "Host *", "  Port 1", "Host *", "  Port 2"])
+
+    def test_several_domain_lines_become_one(self):
+        self.assertEqual(self.fixed("Host a\n  CanonicalDomains x.com\n  CanonicalDomains y.com\n"),
+                         "Host a\n  CanonicalDomains x.com y.com\n")
+
+    def test_odd_users_can_work(self):
+        self.none('Host a\n  User "John Smith"\nHost b\n  User x$\n')
+        self.one("Host a\n  User -x\n")
+
+    def test_same_address_on_other_ports_shares_a_socket(self):
+        text = "Host a\n  HostName h\n  Port 1\nHost b\n  HostName h\n  Port 2\nHost *\n  ControlMaster auto\n  ControlPath {}\n"
+        self.assertIn("share one socket", self.one(text.format("/tmp/%r@%h")).what)
+        for good in ("/tmp/%r@%h:%p", "/tmp/%C", "/tmp/%n"):
+            self.none(text.format(good))
+
     def test_earlier_block_wins(self):
         f = self.one("Host a\n  User x\n\nHost a\n  User y\n")
         self.assertTrue(f.broken)

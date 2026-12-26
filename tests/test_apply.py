@@ -29,7 +29,7 @@ class ApplyTests(unittest.TestCase):
 
     def test_failed_write_while_reverting(self):
         app = self.app()
-        app.checked = True
+        app.checked, app.sources = True, []
         app.confirm = lambda *_: "r"
         app.store.write.side_effect = [None, OSError(28, "No space left")]
         with mock.patch.object(m, "validate", return_value=[m.Problem(1, "bad")]):

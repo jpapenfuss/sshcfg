@@ -12,7 +12,7 @@ import unittest
 from typing import Iterable
 from unittest import mock
 
-from helpers import Tui, fake_ssh, load, write
+from helpers import Tui, fake_ssh, load, ssh_has, write
 from test_edit import EditCase
 
 m = load()
@@ -197,8 +197,8 @@ class RealTests(unittest.TestCase):
         d = self.dir
         got = self.run_tests(self.host("ok", more=(
             f"  PermitLocalCommand yes\n  LocalCommand touch {d}/LOCAL\n  RemoteCommand touch {d}/REMOTE\n"
-            f"  ControlMaster auto\n  ControlPath {d}/socket\n  LocalForward {d}/forward localhost:1\n"
-            "  SessionType none\n  RequestTTY force\n")))
+            f"  ControlMaster auto\n  ControlPath {d}/socket\n  LocalForward {d}/forward localhost:1\n" +
+             "  SessionType none\n" * ssh_has("SessionType=none") + "  RequestTTY force\n")))
         self.assertEqual(got, {"ok": "works"})
         self.assertEqual({"LOCAL", "REMOTE", "socket", "forward"} & set(os.listdir(d)), set())
 

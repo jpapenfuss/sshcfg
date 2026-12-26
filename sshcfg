@@ -35,8 +35,8 @@ import unicodedata
 from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
-from functools import partial
-from itertools import chain, count, permutations, takewhile
+from functools import lru_cache, partial
+from itertools import chain, count, islice, permutations, takewhile
 from typing import Callable, Container, Dict, Hashable, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, \
     TypedDict, Union
 
@@ -1039,8 +1039,10 @@ RIVAL = {"proxyjump": "proxycommand", "proxycommand": "proxyjump"}
 
 def _rules(key: str) -> tuple[str, str | None]:
     """An option's syntax and repeat, as in Field. key is lowercase."""
-    # unknown options may well repeat, so show every line
     field = FIELD.get(key)
+    if key in ("canonicaldomains", "canonicalizepermittedcnames", "permitremoteopen"):
+        return "multi", "one_line"
+    # unknown options may well repeat, so show every line
     return (field.syntax, field.repeat) if field else ("multi", "lines")
 
 
@@ -4001,20 +4003,38 @@ def find_token(doc: Document, problem: Problem) -> Problem:
     return problem._replace(line=doc.lineno(found[0])) if found else problem
 
 
-def check_config(path: str, doc: Document, agreed: bool | None = None,
-                 also: tuple[str | None, ...] = ()) -> list[Problem]:
+def token_hosts(docs: Iterable[Document]) -> list[str]:
+    """Hosts to ask ssh about for bad % tokens and ${}, those only show up for a host that uses them.
+
+    For a wildcard that's a few it covers. Host * needs none, ssh gets to that one for any name.
+    """
+    blocks = [b for d in {id(d): d for d in docs}.values() for b in d.blocks() if b.kind == "host"]
+    known = list(dict.fromkeys(p for b in blocks for p in b.patterns if is_concrete(p)))
+    out: dict[str, None] = {}
+    for b in blocks:
+        if b.patterns == ["*"] or not any("%" in ln.value or "${" in ln.value for ln in b.options):
+            continue
+        out.update((p, None) for p in b.patterns if is_concrete(p))
+        if not all(map(is_concrete, b.patterns)):
+            some = [re.sub(r"[*?]", "x", p) for p in b.patterns if not p.startswith("!")]
+            out.update((n, None) for n in list(islice((n for n in known if host_matches(b.patterns, n)), 3))
+                       or [n for n in some if host_matches(b.patterns, n)][:1])
+    return list(out)
+
+
+def check_config(path: str, doc: Document, agreed: bool | None = None, also: tuple[str | None, ...] = (),
+                 docs: Iterable[Document] | None = None) -> list[Problem]:
     """validate() for all hosts that could have trouble of their own. doc is what's in path.
 
-    agreed is as for validate(), also names more to try.
+    agreed is as for validate(), also names more to try. docs are all the files ssh gets to read, None to look.
     NotChecked if ssh can't judge, unless there's already something wrong.
     """
     problems = validate(path, None, agreed)
     if any(p.line for p in problems):
         return problems  # every host gets the same ones
-    # bad % tokens only show up for the host that uses them
-    names = [p for b in doc.blocks() if any("%" in ln.value or "${" in ln.value for ln in b.options)
-             for p in b.patterns if is_concrete(p)]
-    names = list(dict.fromkeys(names + [a for a in also if a]))
+    if docs is None:
+        docs = [doc] + [s.doc for s in load_includes(doc, os.path.join(ssh_home(), ".ssh"))[0]]
+    names = list(dict.fromkeys(token_hosts(docs) + [a for a in also if a]))
     # several at once, unless that would run their Match exec commands on top of each other
     size = 1 if agreed else AT_ONCE
     if names:
@@ -4042,7 +4062,7 @@ def check_config(path: str, doc: Document, agreed: bool | None = None,
 def _sample(f: Field) -> str:
     """A value to try an option with, when all we want to know is whether ssh has it."""
     # these reject a bare 1, which would hide the options after them
-    odd = {"localforward": "1 a:1", "setenv": "A=1", "hostkeyalgorithms": "ssh-ed25519",
+    odd = {"localforward": "1024 a:1", "setenv": "A=1", "hostkeyalgorithms": "ssh-ed25519",
            "pubkeyacceptedalgorithms": "ssh-ed25519"}
     return odd.get(f.key) or (f.choices[0] if f.choices else "yes" if f.type == "bool" else "1")
 
@@ -4217,6 +4237,26 @@ CANONICAL = {"canonicalizehostname": "CanonicalizeHostname=no",
              "canonicalizepermittedcnames": "CanonicalizePermittedCNAMEs=none"}
 
 
+@lru_cache(maxsize=None)
+def _takes_no_cnames() -> bool:
+    """Whether CanonicalizePermittedCNAMEs can be none. Not before OpenSSH 8.8 or so."""
+    try:
+        return _ssh_g(["-F", "/dev/null", "-o", CANONICAL["canonicalizepermittedcnames"], "--", "sshcfg-check"]).returncode == 0
+    except (OSError, NotChecked):
+        return False
+
+
+def no_dns(written: Container[str]) -> tuple[str, ...]:
+    """Arguments that keep ssh -G from asking DNS, nobody expects that from just looking.
+
+    written are the options in the config. An old ssh may still ask if CanonicalizePermittedCNAMEs is one.
+    """
+    keys = ["canonicalizehostname"]
+    if "canonicalizepermittedcnames" in written and _takes_no_cnames():
+        keys.append("canonicalizepermittedcnames")
+    return tuple(a for k in keys for a in ("-o", CANONICAL[k]))
+
+
 def system_config() -> str | None:
     """The one ssh reads after ~/.ssh/config, and doesn't with -F."""
     prefix = os.path.dirname(os.path.dirname(shutil.which("ssh") or ""))
@@ -4361,10 +4401,8 @@ def effective(path: str, doc: Document, name: str, agreed: bool | None = None, u
     sources, _, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"), read)
     host = name.rpartition("@")[2]
     lines = reach(doc, sources, host)
-    # canonicalizing asks DNS, and nobody expects that from just looking
     written = {ln.key for d in [doc] + [s.doc for s in sources] for ln in d.lines}
-    more = tuple(a for k, v in CANONICAL.items() if k in written or (notes and k == "canonicalizehostname")
-                 for a in ("-o", v))
+    more = no_dns(written) if notes or written & set(CANONICAL) else ()
     lookup = next((o for o, _ in lines if o.line.key in CANONICAL
                    and (split_args(o.line.value) or ["no"])[0].lower() not in ("no", "false", "none")), None)
 
@@ -4622,6 +4660,7 @@ class Ways:
         self.now: dict[str, list[str]] = {}  # what ssh -G says without any changes
         self.usual: dict[str, list[str]] = {}  # and without a config
         self.quiet: list[Line] | None = None  # see way_quiet()
+        self.no_dns: tuple[str, ...] = ()
         ssh_dir = os.path.join(ssh_home(), ".ssh")
         if agreed is False:
             self.why = "checking is off for this session"
@@ -4632,6 +4671,7 @@ class Ways:
             self.commands = False  # they said yes to theirs, not to what's in the system-wide one
         sources, _, notes = load_includes(whole or doc, ssh_dir)
         lines = [ln for d in [whole or doc] + [s.doc for s in sources] for ln in d.lines]
+        self.no_dns = no_dns({ln.key for ln in lines})
         # ssh -G doesn't show where one of these ends and the next one starts
         spaced = any(re.search(r"\s", a) for ln in lines if ln.key in ("userknownhostsfile", "globalknownhostsfile")
                      for a in split_args(ln.value))
@@ -4663,9 +4703,8 @@ class Ways:
         if way.do == "browse":  # that's how sftp runs it
             at = args.index("--")
             args = ["ssh", *SFTP_FIRST, *args[1:at], *SFTP_LAST, "--", self.alias, "sftp"]
-        no_dns = [a for v in CANONICAL.values() for a in ("-o", v)]  # nobody expects a lookup from just looking
         try:
-            run = _ssh_g(no_dns + args[1:], self.commands, tty=True)
+            run = _ssh_g([*self.no_dns, *args[1:]], self.commands, tty=True)
         except (OSError, ValueError) as e:  # ValueError is a NUL
             raise NotChecked(f"can't run ssh: {e.strerror if isinstance(e, OSError) else e}") from None
         if run.returncode == 0:
@@ -4971,10 +5010,25 @@ def _all(changes: list[Callable[[Document], None]]) -> Callable[[Document], None
     return change
 
 
+def _early_defaults(doc: Document, index: int) -> list[Block]:
+    """That Host * block and the ones after it that still have a host below them."""
+    blocks = doc.blocks()
+    last = max((b.index for b in blocks if b.patterns != ["*"]), default=-1)
+    return [b for b in blocks[index:last] if b.patterns == ["*"]]
+
+
 def move_defaults(doc: Document, index: int) -> None:
-    """Put a Host * block where defaults belong, after every host. Still ahead of a later Host *, that order counts."""
-    block = doc.blocks()[index]
-    groups = block_groups(doc)
+    """Put a Host * block where defaults belong, after every host. The Host * ones below come along, their order counts."""
+    early, blocks = _early_defaults(doc, index), doc.blocks()
+    last = max(b.index for b in blocks if b.patterns != ["*"])
+    tail = blocks[last + 1].header if last + 1 < len(blocks) else None  # what's at the end already stays last
+    for block in early:
+        _move_default(doc, next(b for b in doc.blocks() if b.header is block.header), tail)
+
+
+def _move_default(doc: Document, block: Block, tail: Line | None) -> None:
+    """Move one Host * block in front of the block that starts with tail, to the end of the file for None."""
+    groups, index = block_groups(doc), block.index
     # a heading that's also about hosts stays with them, one for just the defaults goes along
     alone = list(groups.values()).count(groups.get(index, "")) == 1
     if alone:
@@ -4984,7 +5038,7 @@ def move_defaults(doc: Document, index: int) -> None:
     else:
         body = doc.lines[_own_first(doc, block):block.end]
         delete_block(doc, block)
-    at = next((b.first for b in doc.blocks()[index:] if b.patterns == ["*"]), len(doc.lines))
+    at = next((b.first for b in doc.blocks() if tail and b.header is tail), len(doc.lines))
     if at == len(doc.lines):
         while at and doc.lines[at - 1].kind == "blank":
             at -= 1
@@ -5037,7 +5091,8 @@ def _find_ignored(s: Survey, outdated: set[str]) -> Iterator[Finding]:
         block, n = s.home[id(first)], s.lines[id(first)]
         fix = None
         if block.patterns == ["*"] and any(not s.broad(ln) for ln in lines) \
-                and not any(ln.key in ("ignoreunknown", "include") for ln in block.options):
+                and not any(ln.key in ("ignoreunknown", "include") for b in _early_defaults(s.doc, block.index)
+                            for ln in b.options):
             def move(doc: Document, i: int = block.index) -> None:
                 move_defaults(doc, i)
             fix = Fix("moves Defaults to the end of the file, so what a host sets itself wins",
@@ -5098,6 +5153,8 @@ def _find_addresses(s: Survey) -> Iterator[Finding]:
     for line in s.active("hostname", "user", "preferredauthentications"):
         value, block, fix = _decode(line, "single"), s.home[id(line)], None
         error = check_value(line.key, value)
+        if line.key == "user" and not value.startswith("-"):
+            error = None  # odd ones are worth stopping while they type, but they can work
         login = None
         if line.key == "hostname" and set("@:") & set(value):
             try:
@@ -5288,8 +5345,15 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
             yield Finding(True, s.spots([line]), f"folder {folder} doesn't exist",
                           "Shared connections put their socket there. Without the folder ssh quits right after logging "
                           f"in. Run: mkdir -m 700 {_shell(folder)}", [s.place(line)])
-        hosts = {s.value(n, "hostname") or n for n in names}
-        if not re.search("%[Chnk]", value.replace("%%", "")) and (len(hosts) > 1 or not all(map(is_concrete, names))):
+        servers: dict[str, set[tuple[str, str]]] = {}  # by socket
+        for n in names:
+            at = s.value(n, "hostname") or n, s.value(n, "port") or "22"
+            fill = {"h": at[0], "p": at[1], "n": n, "k": s.value(n, "hostkeyalias") or n, "r": s.value(n, "user"),
+                    "C": f"{at} {n}", "%": "%"}
+            socket = "".join(fill.get(t[1:], "") if t[:1] == "%" else t for t in re.split("(%.)", value))
+            servers.setdefault(socket, set()).add(at)
+        if any(len(at) > 1 for at in servers.values()) or (
+                not re.search("%[Chnk]", value.replace("%%", "")) and not all(map(is_concrete, names))):
             yield Finding(True, s.spots([line]), "different hosts share one socket",
                           f"{_label(line)} {value} is the same for each, so while you're connected to one, connecting to "
                           "another gets you the first one again. %C makes it different for each.", [s.place(line)],
@@ -5466,6 +5530,7 @@ class Failure:
     command: str = ""  # the proxy command, unless ssh made it up for a jump host
     offered: tuple[str, ...] = ()  # keys the server didn't want: files, or names from the agent
     locked: tuple[str, ...] = ()  # keys we couldn't use without their passphrase
+    half: bool = False  # it took the key, and wants a second step
     missing: tuple[str, ...] = ()  # key files that aren't there
     unusable: tuple[str, ...] = ()  # key files ssh can't read
     old_rsa: bool = False  # a key was left out because ssh and the server share no signature for it
@@ -5565,7 +5630,8 @@ def read_failure(text: str, target: str, path: str = "", late: bool = False) -> 
     f.unusable = tuple(re.findall('^Load key "(.*)": ', now, re.M))
     tried = re.findall("^debug1: Trying private key: (.*)$", now, re.M)
     tried = [k for k in tried if k not in f.missing + f.unusable and os.path.exists(k)]
-    f.locked = tuple(dict.fromkeys(accepted + tried))
+    f.half = bool(re.search("^(?:debug1: )?Authenticated using .* with partial success", now, re.M))
+    f.locked = () if f.half else tuple(dict.fromkeys(accepted + tried))
     f.old_rsa = bool(re.search("no mutual signature algorithm|ssh-rsa key .* corresponding algorithm not supp", now))
     m = re.search(r"^(?:.+: )?Permission denied \((.*)\)\.?$|^debug1: Authentications that can continue: (.*)$",
                   now, re.M)
@@ -5610,6 +5676,8 @@ def read_failure(text: str, target: str, path: str = "", late: bool = False) -> 
         m = re.search(r"^debug1: channel_connect_stdio_fwd: (.*):(\d+)", now, re.M)
         if m:
             f.address, f.port = m[1], m[2]
+    elif not greeted and said("^debug1: .*banner line 0: (?:Not allowed at this time|Exceeded MaxStartups).*$"):
+        f.kind, f.said = "closed", f.said.partition("line 0: ")[2]  # sshd's own words
     elif not greeted and said("^debug1: .*banner line 0: .*$"):
         f.kind, f.said = "not_ssh", f.said.partition("line 0: ")[2]
     elif said("^.*timed out.*$"):
@@ -5730,7 +5798,8 @@ def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tupl
                  Try("Private keys", "Or pick another key.", "identityfile")]
     elif f.kind == "many":
         title = f"Too many wrong keys for {host}"
-        why = [f"ssh offered {len(f.offered) or 'several'} keys and the server hung up before the right one's turn. "
+        many = "1 key" if len(f.offered) == 1 else f"{len(f.offered) or 'several'} keys"
+        why = [f"ssh offered {many} and the server hung up before the right one's turn. "
                "Your agent's keys go first, unless the host is limited to its own."]
         tries = [Try("Private keys", "Pick the one key that's for this server.", "identityfile")]
         if value("identitiesonly").lower() != "yes":
@@ -5824,6 +5893,10 @@ def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[s
     typed = [m for m in f.methods if m in ("password", "keyboard-interactive")]
     why, tries = [], [who, pick]
     title = f"{host} doesn't let {user or 'you'} in"
+    if f.half:
+        return f"{host} wants more than your key", [
+            "The server took your key, and then wants a password or code as well. ssh asks for that when you connect. If "
+            "you typed one, it was wrong."], [Try("Try again", "Connect, and type what it asks for."), who]
     if f.locked:
         title = f"The key for {host} needs its passphrase"
         why.append(f"The server may well take {_some([tilde(k) for k in f.locked])}, but only you can unlock it. If "
@@ -5957,8 +6030,14 @@ def clean_end(text: str) -> str:
 
 def _key_names(log: str, what: str) -> list[str]:
     """The keys in ssh's debug lines that start with what, by file or by their comment in the agent."""
-    names = re.findall(rf"^debug1: {what} (?:public )?key: (.+?) \S+ SHA256:", log, re.M)
-    return list(dict.fromkeys(tilde(name) for name in names))
+    names, last = [], ""
+    # before 7.8 or so the file came after the fingerprint, and "accepts" didn't name the key at all
+    for said, text in re.findall(r"^debug1: (Offering|Server accepts) (?:public )?key: (.+)", log, re.M):
+        m = re.match(r"(.+?) \S+ SHA256:|\S+ SHA256:\S+ (.+)", text)
+        last = (m[1] or m[2]) if m else last
+        if said == what and last:
+            names.append(tilde(last))
+    return list(dict.fromkeys(names))
 
 
 def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
@@ -6087,6 +6166,10 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
     if not found and proxied and not met:
         last = next((clean_end(ln) for ln in reversed(err.split("\n")) if ln.strip()), "")
         what = "jump host failed" if plan.hops else "proxy command failed"
+        if plan.hops and not last:  # it would have said something
+            return Verdict("fails", "hung up", f"{plan.hops[-1].name} let ssh through, but whatever is at {host}, port "
+                           f"{port} closed the connection right away. It may be busy, only let some addresses in, or not "
+                           "be an ssh server.", "port", said)
         found = Verdict("fails", what, f"It ended before the server answered{': ' + last if last else ''}.",
                         "proxyjump" if plan.hops else "proxycommand")
     if not found and re.search("^(kex_exchange_identification|Connection (closed|reset)|Received disconnect)",
@@ -10024,10 +10107,8 @@ class App:
 
     def check(self, alias: str | None = None) -> list[Problem]:
         """Everything ssh rejects. Slower than validate(), which can miss other hosts."""
-        # check_config() finds the hosts with a % in the config itself
-        far = [n for s, d in self.open_files()[1:] if s.modified(d) for b in d.blocks()
-               if any("%" in ln.value or "${" in ln.value for ln in b.options) for n in b.patterns if is_concrete(n)]
-        also = (alias, *(p.alias for p in self.problems), *far)
+        also = (alias, *(p.alias for p in self.problems))
+        docs = [self.main] + [s.doc for s in self.sources]
         with self.whole() as (path, real):
             problems = [p._replace(text=real(p.text)) for p in validate(path, None, self.agreed)]
             bad = {p.line for p in problems if p.line}
@@ -10036,12 +10117,12 @@ class App:
             if bad and not re.search(rb"%|\$\{|include", data, re.I):
                 return problems
             if not bad:
-                return [p._replace(text=real(p.text)) for p in check_config(path, self.main, self.agreed, also)]
+                return [p._replace(text=real(p.text)) for p in check_config(path, self.main, self.agreed, also, docs)]
         # ssh stops at bad lines and never gets to the % ones, so try again without them
         try:
             with self.whole(data) as (path, real):
                 return problems + [p._replace(text=real(p.text)) for p in
-                                   check_config(path, Document.from_bytes(data), self.agreed, also)]
+                                   check_config(path, Document.from_bytes(data), self.agreed, also, docs)]
         except OSError:
             return problems
 
@@ -10749,10 +10830,10 @@ class App:
         agreed and also are as for check_config().
         """
         main = self.doc is self.main
-        far = () if main else tuple(p for b in new.blocks() if any("%" in ln.value or "${" in ln.value for ln in b.options)
-                                    for p in b.patterns if is_concrete(p))
+        docs = [new] + [d for d in [self.main] + [s.doc for s in self.sources] if d is not self.doc]
         with self.whole(new=new) as (path, real):
-            return [p._replace(text=real(p.text)) for p in check_config(path, new if main else self.main, agreed, also + far)]
+            return [p._replace(text=real(p.text)) for p in check_config(
+                path, new if main else self.main, agreed, also, docs)]
 
     def judge(self, data: bytes) -> tuple[list[Problem], bool]:
         """What ssh thinks of a version of this file that isn't ours yet, and whether it got to look."""
@@ -12427,7 +12508,7 @@ class App:
         names = [n for n in dict.fromkeys(names) if is_concrete(n) and not alias_error(n)][:SHARE_ASK]
         if not names:
             raise NotChecked("there's no single host to ask about")
-        more = tuple(a for v in CANONICAL.values() for a in ("-o", v))  # or it asks DNS
+        more = no_dns({ln.key for d in [self.main] + [s.doc for s in self.sources] for ln in d.lines})
         def ask(job: tuple[str, str]) -> list[str]:
             """All that ssh prints for one host with one of the two configs."""
             out: list[str] = []
@@ -15099,7 +15180,7 @@ class App:
         if not uses:
             self.message(f"Nothing in the host list uses {key.name}.{' H gives it to a host.' * key.usable}")
             return False
-        ours = [u.row for u in uses if u.row and u.row.alias and not u.row.source]
+        ours = [u.row for u in uses if u.row and u.row.alias and not self.locked(u.row.doc)]
         every = [f"Mark all {len(ours)} in the host list..."] if len(ours) > 1 else []
         picked: int | None = 0
         if len(uses) > 1:
@@ -17143,7 +17224,7 @@ def main(argv: list[str] | None = None) -> int:
     argv is without the program's name, None takes what the program was started with.
     """
     args = parse_args(argv)
-    config = args.config
+    config = args.config and os.path.expanduser(args.config)  # the shell leaves -F~/x alone, and so does ssh
     path = config or os.path.join(ssh_home(), ".ssh", "config")
     if args.list:
         return list_hosts(os.path.expanduser(path), bool(config), args.long)

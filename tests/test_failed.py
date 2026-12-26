@@ -190,6 +190,17 @@ class ReadTests(unittest.TestCase):
         f = read(START + "debug1: kex_exchange_identification: banner line 0: HTTP/1.1 400 Bad\n" + HUNG_UP)
         self.assertEqual((f.kind, f.said), ("not_ssh", "HTTP/1.1 400 Bad"))
 
+    def test_blocked_by_sshd_itself(self):
+        for words in ("Not allowed at this time", "Exceeded MaxStartups"):
+            f = read(START + f"debug1: kex_exchange_identification: banner line 0: {words}\n" + HUNG_UP)
+            self.assertEqual((f.kind, f.said), ("closed", words))
+
+    def test_key_was_fine_but_not_enough(self):
+        f = read(START + "debug1: Server accepts key: /k/id ED25519 SHA256:abc explicit\n"
+                 'Authenticated using "publickey" with partial success.\nu@h: Permission denied (password).\n')
+        self.assertEqual((f.locked, f.half), ((), True))
+        self.assertIn("wants more than your key", m.advise(f, lambda key: "")[0])
+
     def test_closed_silent_and_the_rest(self):
         self.assertEqual(read(START + "Connection closed by 10.0.0.5 port 22\n").kind, "closed")
         self.assertEqual(read(START, late=True).kind, "timeout")

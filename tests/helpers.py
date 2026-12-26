@@ -65,6 +65,12 @@ def takes_trailing_comments() -> bool:
                           stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
 
 
+def ssh_has(*options: str) -> bool:
+    """Whether this ssh takes these options, like Tag=x."""
+    return subprocess.run(["ssh", "-T", "-G", "-F", "/dev/null", *(a for o in options for a in ("-o", o)), "h"],
+                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+
+
 def write(path: str, text: str | bytes, mode: int = 0o600) -> str:
     """Make a file, its folder too, and return path. ssh rejects group-writable includes, so don't trust the umask."""
     os.makedirs(os.path.dirname(path), exist_ok=True)

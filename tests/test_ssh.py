@@ -63,6 +63,13 @@ class SshTests(unittest.TestCase):
         self.assertEqual(check("Host a\n  HostName %h.x\nHost b\n"), [])
         self.assertTrue(check("Host b\nHost a\n  HostName %z\n"))
         self.assertEqual(check("Host a\n  Prot 1\n")[0].line, 2)
+        # in a wildcard, or in another file
+        self.assertTrue(check("Host web1\n  User x\nHost web*\n  HostName %z\n"))
+        self.assertTrue(check("Host web*\n  HostName %z\n"))
+        inc = write(os.path.join(self.dir, "inc"), "Host x\n  HostName %z\n")
+        self.assertTrue(check(f"Include {inc}\n"))
+        many = "".join(f"Host web{n}\n" for n in range(500))
+        self.assertEqual(len(m.token_hosts([doc(many + "Host web*\n  HostName %h.x\nHost *\n  ControlPath %C\n")])), 3)
 
     def test_unsupported(self):
         fake = m.FIELD["port"]._replace(key="nonsense", name="Nonsense")
