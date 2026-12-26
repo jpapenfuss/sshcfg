@@ -49,7 +49,7 @@ class ParseTests(unittest.TestCase):
         for given, want in (("8080:localhost:80", "8080 localhost:80"),
                             ("127.0.0.1:8080:h:80", "127.0.0.1:8080 h:80"),
                             ("8080:[::1]:80", "8080 [::1]:80"),
-                            ("8080 localhost:80", "8080 localhost:80"), ("/a:/b", "/a:/b")):
+                            ("8080 localhost:80", "8080 localhost:80"), ("/a:/b", "/a /b"), ("localhost:2375:/run/x.sock", "localhost:2375 /run/x.sock")):
             self.assertEqual(m.tidy_forward(given), want)
 
     def test_split_address(self):
@@ -141,7 +141,7 @@ class PickerTests(EditCase):
         t = self.edit("a", "Host a\n")
         self.pick(t, "Private keys")
         self.pick(t, "Enter a path")
-        t.send("~/.ssh/id_a\r", "[*] ~/.ssh/id_a")
+        t.send("~/.ssh/id_a\r", "[*] id_a")
 
     def test_only_these_keys_without_a_key(self):
         t = self.edit("a", "Host a\n")

@@ -482,5 +482,50 @@ class OrderTests(unittest.TestCase):
                 m.read_command(bad)
 
 
+class ValueTests(unittest.TestCase):
+    def get(self, command: str) -> dict[str, list[str]]:
+        """The options a command sets, by lowercase name."""
+        login = m.read_command(command)
+        self.assertEqual(login.dropped, [])
+        return {k.lower(): v for k, v in login.options.items()}
+
+    def test_user_with_a_percent(self):
+        for takes, spelled in ((True, "bob%%x.com"), (False, "bob%x.com")):
+            with mock.patch.object(m, "user_fills_in", lambda: takes):
+                for command in ("ssh 'bob%x.com@h'", "ssh -l bob%x.com h"):
+                    self.assertEqual(self.get(command)["user"], [spelled])
+        with mock.patch.object(m, "user_fills_in", lambda: False):
+            self.assertEqual(self.get("ssh ssh://CORP%5Cbob@h")["user"], ["CORP\\bob"])
+            self.assertEqual(self.get("ssh ssh://bob%40x.com@h:23")["user"], ["bob@x.com"])
+
+    def test_user_is_the_same_to_ssh(self):
+        m.user_fills_in.cache_clear()
+        d = doc("")
+        m.add_login(d, "h", m.read_command("ssh 'bob%domain@h'").options)
+        with tempfile.TemporaryDirectory() as home:
+            path = write(os.path.join(home, "config"), d.to_bytes().decode())
+            out = subprocess.run(["ssh", "-G", "-F", path, "h"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        self.assertIn("user bob%domain", out.stdout.splitlines())
+
+    def test_flags_for_options_without_a_row(self):
+        self.assertEqual(self.get("ssh -I /lib/p.so h")["pkcs11provider"], ["/lib/p.so"])
+        self.assertEqual(self.get("ssh -e none h")["escapechar"], ["none"])
+        self.assertEqual(self.get("ssh -K h")["gssapidelegatecredentials"], ["yes"])
+        self.assertEqual(self.get("ssh -w 0:1 h")["tunneldevice"], ["0:1"])
+
+    def test_socket_with_a_space(self):
+        self.assertEqual(self.get("ssh -L '8080:/tmp/my app/x' h")["localforward"], ['8080 "/tmp/my app/x"'])
+
+    def test_quotes_and_several_at_once(self):
+        for key, text, values in (
+                ("identityagent", '"~/Library/a b.sock"', ["~/Library/a b.sock"]), ("setenv", 'A="x y"', ["A=x y"]),
+                ("setenv", "A=1 B=2", ["A=1", "B=2"]), ("setenv", "A=hello world", ["A=hello world"]),
+                ("userknownhostsfile", "~/.ssh/a ~/.ssh/b", ["~/.ssh/a", "~/.ssh/b"]),
+                ("userknownhostsfile", "~/my hosts", ["~/my hosts"]), ("proxycommand", '"a b"', ['"a b"']),
+                ("hostname", "", [""])):
+            with self.subTest(text):
+                self.assertEqual(m.typed_values(key, text), values)
+
+
 if __name__ == "__main__":
     unittest.main()

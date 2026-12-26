@@ -78,6 +78,33 @@ class IgnoredTests(Case):
         for good in ("/tmp/%r@%h:%p", "/tmp/%C", "/tmp/%n"):
             self.none(text.format(good))
 
+    def test_other_users_and_jumps_share_a_socket(self):
+        text = "Host j1\nHost j2\nHost a\n  HostName 10.0.0.5\n  {}\nHost b\n  HostName 10.0.0.5\n  {}\nHost *\n  ControlMaster auto\n  ControlPath {}\n"
+        users, jumps = ("User root", "User deploy"), ("ProxyJump j1", "ProxyJump j2")
+        self.assertIn("different users share", self.one(text.format(*users, "/tmp/%h-%p")).what)
+        self.none(text.format(*users, "/tmp/%r@%h-%p"))
+        self.assertIn("different hosts share", self.one(text.format(*jumps, "/tmp/%r@%h-%p")).what)
+        self.none(text.format(*jumps, "/tmp/%C"))
+        self.none(text.format("ProxyJump j1", "Port 22", "/tmp/%r@%h-%p"))  # one at home, one from elsewhere
+        self.none(text.format(*jumps, "/tmp/%r@%h-%p").replace("10.0.0.5", "db.example.com"))
+
+    def test_old_names_are_the_same_option(self):
+        for old, new, label in (
+                ("PubkeyAcceptedKeyTypes ssh-ed25519", "PubkeyAcceptedAlgorithms +ssh-rsa", "Key signatures +ssh-rsa"),
+                ("ChallengeResponseAuthentication no", "KbdInteractiveAuthentication yes", "KbdInteractiveAuthentication yes")):
+            self.assertIn(f"{label} is ignored", self.one(f"Host a\n  {old}\n  {new}\n").what)
+        d = doc("Host a\n  KeepAlive no\n")
+        m.set_values(d, d.blocks()[1], "TCPKeepAlive", ["yes"])
+        self.assertEqual(d.to_bytes(), b"Host a\n  TCPKeepAlive yes\n")
+
+    def test_values_that_stand_alone_arent_joined(self):
+        self.assertIsNone(self.one("Host a\n  PermitRemoteOpen any\n  PermitRemoteOpen db:5432\n").fix)
+        self.assertEqual(self.fixed("Host a\n  ChannelTimeout session=30m\n  ChannelTimeout global=1h\n"),
+                         "Host a\n  ChannelTimeout session=30m global=1h\n")
+
+    def test_brackets_around_an_address(self):
+        self.assertEqual(self.fixed("Host a\n  HostName [2001:db8::1]\n"), "Host a\n  HostName 2001:db8::1\n")
+
     def test_earlier_block_wins(self):
         f = self.one("Host a\n  User x\n\nHost a\n  User y\n")
         self.assertTrue(f.broken)

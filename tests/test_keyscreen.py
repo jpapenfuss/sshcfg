@@ -418,7 +418,7 @@ class ScreenTests(EditCase):
         self.pick(t, "Private keys")
         t.wait_for("New key")
         t.send("\r", "100%%ok")
-        self.assertNotIn("Only offer", t.redraw())  # it's in the defaults already
+        self.assertNotIn("Only offer the chosen", t.redraw())  # it's in the defaults already
         self.pick(t, "Private keys")
         t.wait_for("[*] 100%ok")
 

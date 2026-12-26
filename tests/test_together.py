@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import unittest
 
-from helpers import doc, load, write
+from helpers import Tui, doc, load, write
 from test_edit import EditCase
 
 m = load()
@@ -250,6 +250,113 @@ class ScreenTests(EditCase):
     def test_keys_are_on_the_first_screen(self):
         t = self.edit("a", "Host a\n  HostName h\n")
         self.assertIn("Private keys", t.redraw())
+
+
+class SequenceTests(EditCase):
+    """One thing after another, where something kept from before was out of date."""
+    TEXT = "Host a\n  User deploy\n\nHost b\n  User ops\n\nHost c\n  Port 1\n"
+
+    def included(self) -> Tui:
+        """w1 and w2 in another file, their user comes from Defaults."""
+        work = write(os.path.join(self.home, "work"), "Host w1\n  HostName x\n\nHost w2\n  HostName y\n")
+        return self.start(f"Include {work}\n\nHost web1\n  Port 1\n\nHost *\n  User old\n")
+
+    def test_marked_form_sees_changes_in_other_files(self):
+        t = self.included()
+        self.pick(t, "w1", " ")
+        t.send(" e", "2 marked hosts")
+        self.pick(t, "User", "l")
+        t.wait_for("> Defaults")
+        self.pick(t, "User", "\r")
+        t.wait_for("Someone else")
+        self.pick(t, "Someone else...")
+        t.wait_for("Enter accept")
+        self.type(t, "new")
+        t.wait_for("User new")
+        t.send("\x1b", "new, from Defaults")
+        t.send("l", "> Defaults")
+
+    def test_effective_sees_changes_in_other_files(self):
+        work = write(os.path.join(self.home, "work"), "Host w1\n  User old\n")
+        t = self.start(f"Include {work}\n\nHost web1\n  Port 1\n")
+        self.pick(t, "w1", "v")
+        t.wait_for("what ssh will do")
+        self.pick(t, "User", "l")
+        t.wait_for("> w1")
+        self.pick(t, "User", "\r")
+        t.wait_for("Someone else")
+        self.pick(t, "Someone else...")
+        t.wait_for("Enter accept")
+        self.type(t, "new")
+        t.wait_for("User new")
+        t.send("\x1b", "what ssh will do")
+        self.assertRegex(t.redraw(), "User +new +from")
+
+    def test_mark_never_moves_to_another_host(self):
+        """Another program put prod where w2 was. That's no rename."""
+        t = self.included()
+        self.pick(t, "w2", " ")
+        t.wait_for("1 marked")
+        write(os.path.join(self.home, "work"), "Host w1\n  HostName x\n\nHost prod\n  HostName z\n")
+        self.pick(t, "web1", "e")
+        t.wait_for("Esc back")
+        t.send("\x1b")
+        t.wait_for("prod")
+        self.assertNotIn("marked", t.redraw())
+
+    def test_undo_for_several_hosts_names_no_single_value(self):
+        t = self.start(self.TEXT)
+        t.send("*e", "3 hosts")
+        self.pick(t, "User", "\r")
+        t.wait_for("Someone else")
+        self.pick(t, "Someone else...")
+        t.wait_for("Enter accept")
+        self.type(t, "root")
+        t.wait_for("User root")
+        t.send("\x1b", "3 marked")
+        t.send("u", "Undid: ")
+        self.assertNotIn("now deploy", t.redraw())
+
+    def test_redo_a_fix(self):
+        t = self.start("Host a\n  Port 1\n  Port 2\n")
+        t.send("p", "is ignored")
+        t.send("f", "No problems found")
+        t.send("u", "is ignored")
+        t.send("\x12", "No problems found")
+
+    def test_one_marked_host_behind_the_filter(self):
+        t = self.start(self.TEXT)
+        self.pick(t, "a", " ")
+        t.send("/ops\t", "> b")
+        t.send("e", "Edit a?")
+        t.send("n", "Filter: ops")
+        t.send("ey", "Esc back")
+        t.send("\x1b", "Filter: ops")
+
+    def test_connecting_to_a_host_thats_not_saved(self):
+        t = self.start(self.TEXT)
+        t.send("a", "New host")
+        self.type(t, "fresh")
+        t.wait_for("Esc back")
+        t.send("\x1b", "Q quit")
+        for key in "\rw":
+            t.send(key, "fresh isn't in there yet")
+            self.assertNotIn("anyway", t.redraw())
+            t.send("c", "Q quit")
+
+    def test_undoing_a_note_selects_its_host(self):
+        t = self.start("# hello\n" + self.TEXT)
+        t.send("e", "Esc back")
+        self.pick(t, "Note")
+        t.wait_for("Enter accept")
+        self.type(t, " there")
+        t.send("\x1b", "Q quit")
+        self.pick(t, "c", "")
+        t.send("u", "Undid: ")
+        self.assertIn("> a ", t.redraw())
+        self.pick(t, "c", "")
+        t.send("\x12", "Redid")
+        self.assertIn("> a ", t.redraw())
 
 
 if __name__ == "__main__":
