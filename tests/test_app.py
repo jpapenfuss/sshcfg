@@ -2,6 +2,7 @@
 import time
 import unittest
 
+from helpers import since
 from test_edit import EditCase
 from test_ui import CONFIG
 
@@ -59,6 +60,7 @@ class PickerTests(EditCase):
 
 
 class PolishTests(EditCase):
+    @since(7, 8)
     def test_undo_in_a_popup_stays_in_the_popup(self):
         t = self.edit("a", "Host a\n  Port 1\n  LocalForward 1 h:1\n")
         self.pick(t, "Port")

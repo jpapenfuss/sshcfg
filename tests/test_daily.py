@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 
+from helpers import since
 from test_edit import EditCase
 from test_focus import ListCase
 
@@ -84,6 +85,7 @@ class PickerTests(EditCase):
     def test_shows_the_address_ssh_would_use(self):
         self.assertIn("(*) nas nas.lan", self.picker(""))
 
+    @since(7, 8)
     def test_lists_take_the_keys_the_form_does(self):
         t = self.edit("nas", MESSY.replace("  Port 2022\n", "  LocalForward 2 b:2\n"))
         self.pick(t, "Local forwards", " ")

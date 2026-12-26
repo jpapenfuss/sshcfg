@@ -120,6 +120,7 @@ class TableTests(unittest.TestCase):
     def ssh(self, *args: str) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["ssh", "-T", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True)
 
+    @since(7, 8)
     def test_ssh_accepts_every_probe(self):
         # a rejected one makes startup ask again and again, and could hide a good option
         for f in m.FIELDS:
@@ -127,6 +128,7 @@ class TableTests(unittest.TestCase):
             if "Bad configuration option" not in r.stderr:
                 self.assertEqual(r.returncode, 0, (f.name, r.stderr))
 
+    @since(7, 8)
     def test_repeat_rules_match_ssh(self):
         two = {"hostname": "h1 h2", "user": "u1 u2", "port": "1 2", "identityfile": "/1 /2", "sendenv": "A B",
                "setenv": "A=1 B=2", "userknownhostsfile": "/1 /2", "dynamicforward": "1 2",

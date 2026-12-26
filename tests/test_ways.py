@@ -96,10 +96,11 @@ class CommandTests(WaysCase):
     def test_directly_in_the_config(self):
         host, proxy = "Host web1\n  HostName h\n", "\nHost *\n  ProxyCommand nc %h %p\n"
         jump = "  ProxyJump b\n"
-        for text, want in ((host + jump, {"proxyjump": ["none"]}),
+        direct: dict[str, list[str]] = {"proxycommand": ["none"], "proxyjump": []} if m.jumps_to_none() else {"proxyjump": ["none"]}
+        for text, want in ((host + jump, direct),
                            (host + proxy, {"proxycommand": ["none"]}),
                            (host + jump + proxy, {"proxycommand": ["none"], "proxyjump": []}),
-                           (host + "  ProxyCommand x\n", {"proxycommand": [], "proxyjump": ["none"]})):
+                           (host + "  ProxyCommand x\n", {"proxycommand": ["none"]} if m.jumps_to_none() else {"proxycommand": [], "proxyjump": ["none"]})):
             with self.subTest(text):
                 row = m.host_rows(doc(text), [])[0]
                 app = m.App.__new__(m.App)
@@ -117,6 +118,7 @@ class CommandTests(WaysCase):
         got = self.said(["ssh", "-F", self.config, "-o", "IdentitiesOnly=yes", "-i", self.new, "--", "web1"])
         self.assertEqual(got["identityfile"], [self.new, "~/.ssh/id_work"])
 
+    @since(7, 8)
     def test_only_the_picked_key_and_all_else_the_same(self):
         extra = "  SetEnv \"A=b c\" D=e\n  SendEnv X Y\n  RemoteForward 1080\n  DynamicForward 1081\n" \
             "  RemoteCommand tmux attach\n  LocalCommand echo %h\n  UserKnownHostsFile ~/k ~/l\n  Ciphers aes256-ctr\n" \
@@ -141,6 +143,7 @@ class CommandTests(WaysCase):
             _, got = self.result(CONFIG, m.Way(key=self.file(name)))
             self.assertEqual([k.replace("%%", "%") for k in got["identityfile"]], [os.path.join(self.dir, name)])
 
+    @since(7, 8)
     def test_key_with_everything_else(self):
         _, got = self.result(CONFIG, m.Way(key=self.new, user="root", jump="a,x@b:23", port="1:h:2", debug=True))
         self.assertEqual((got["identityfile"], got["user"], got["localforward"]),
@@ -193,6 +196,7 @@ class CommandTests(WaysCase):
         self.assertIn("-N", args)
         self.assertEqual((got["sessiontype"], got["localforward"]), (["none"], ["[localhost]:1 [h]:2", "8080 [localhost]:80"]))
 
+    @since(7, 8)
     def test_a_forward_stays_on_this_machine(self):
         _, got = self.result("GatewayPorts yes\n", m.Way(port="5432:localhost:5432"))
         self.assertEqual(got["localforward"], ["[localhost]:5432 [localhost]:5432"])
@@ -279,6 +283,7 @@ class TextTests(unittest.TestCase):
 
 @unittest.skipUnless(os.access(SSHD, os.X_OK), "no sshd to try it on")
 class OfferedTests(WaysCase):
+    @since(7, 8)
     def test_server_sees_one_key(self):
         """A private sshd on a pipe that takes nobody. No port, no network."""
         path = {}
@@ -327,6 +332,7 @@ class ScreenTests(EditCase):
         self.assertEqual(self.text(), CONFIG)
         t.send("\x1b", "used just now")
 
+    @since(7, 8)
     def test_put_in_the_config(self):
         t = self.open()
         self.choose(t, "User", "( ) ops")

@@ -58,6 +58,7 @@ class EffectiveTests(unittest.TestCase):
         found = self.ask(f"Host b\n  Include {inc}\nHost a\n  Port 3\n")
         self.assertEqual((found.values["port"], self.origin(found, "port")), (["3"], (None, 4)))
 
+    @since(7, 8)
     def test_rewritten_values_keep_their_line(self):
         found = self.ask("Host a\n  HostName %h.x\n  ConnectTimeout 2m\n  HostKeyAlgorithms +ssh-rsa\n"
                          "  ControlPath /tmp/%C\n  SetEnv A=1 \"B=2 3\"\n  ChallengeResponseAuthentication no\n")
@@ -98,6 +99,7 @@ class EffectiveTests(unittest.TestCase):
         self.assertNotIn("foo", found.values)
         self.assertEqual(self.origin(found, "foo"), (None, 3))
 
+    @since(7, 8)
     def test_user_in_the_name(self):
         found = self.ask("Host a\n  User u\n  Port 2\n", "joe@a")
         self.assertEqual(found.values["user"], ["joe"])

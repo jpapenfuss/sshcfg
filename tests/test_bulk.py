@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import unittest
 
-from helpers import Tui, load, takes_trailing_comments, write
+from helpers import Tui, load, since, takes_trailing_comments, write
 from test_edit import EditCase
 
 m = load()
@@ -303,6 +303,7 @@ Host *
         t.send(answer)
         return t
 
+    @since(7, 8)
     def test_add(self):
         t = self.forward("a")
         t.wait_for("Added 3 h:3 to Local forwards on 3 hosts")
@@ -311,6 +312,7 @@ Host *
         self.assertEqual(text.count("LocalForward 3 h:3"), 3)
         self.assertIn("LocalForward 1 h:1", text)
 
+    @since(7, 8)
     def test_replace(self):
         t = self.forward("r")
         t.wait_for("Set Local forwards to 3 h:3 on 3 hosts")
@@ -335,6 +337,7 @@ Host *
         t.send("\x1b")
         self.assertEqual(self.saved(t).count("SendEnv Z\n  SendEnv Y\n"), 2)
 
+    @since(7, 8)
     def test_keys_are_one_undo(self):
         write(os.path.join(self.ssh_dir, "id_new"), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
         t = self.marked("*e", self.TEXT)
@@ -347,6 +350,7 @@ Host *
         t.send("u", "Undid: Private keys on 3 hosts")
         t.send("s", "Nothing to save")
 
+    @since(7, 8)
     def test_other_options(self):
         t = self.marked("*e", self.TEXT)
         self.pick(t, "LogLevel")

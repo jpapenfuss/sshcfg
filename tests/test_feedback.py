@@ -5,7 +5,7 @@ import os
 import unittest
 from typing import Iterable
 
-from helpers import Tui, write
+from helpers import Tui, since, write
 from test_edit import EditCase
 
 FORWARDS = "Host a\n  LocalForward 8080 localhost:80\n  LocalForward 9090 localhost:90\n  LocalForward 7070 localhost:70\n"
@@ -36,6 +36,7 @@ class ListPopupTests(EditCase):
         t.wait_for("> Add...")
         t.send("\x1a", "> 7070 localhost:70")
 
+    @since(7, 8)
     def test_values_on_one_line(self):
         t = self.open("Host a\n  SetEnv A=1 B=2\n", "Set variables")
         self.pick(t, "A=1", "d")

@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import unittest
 
-from helpers import Tui, doc, load, write
+from helpers import Tui, doc, load, since, write
 from test_edit import EditCase
 from test_ui import CONFIG
 
@@ -159,6 +159,7 @@ class JumpTests(EditCase):
         self.save(t)
         self.assertIn("  ProxyJump bastion\n", self.text())
 
+    @since(7, 8)
     def test_opting_out_of_an_inherited_jump(self):
         text = "Host a\n  Port 1\n\nHost b\n  ProxyJump me@elsewhere:2\n\nHost *\n  ProxyJump a\n"
         t = self.edit("b", text)
@@ -272,6 +273,7 @@ class EditingTests(EditCase):
         self.pick(t, "Compress traffic [-] yes, from Defaults", " ")
         t.wait_for("> Compress traffic [ ] no")
 
+    @since(7, 8)
     def test_rejected_value_is_marked(self):
         t = self.edit("web1")
         self.pick(t, "Port")

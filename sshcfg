@@ -4074,6 +4074,11 @@ NEEDS_CONSENT = ("the config now has Match exec, or an Include sshcfg can't foll
                  "Restart sshcfg to choose whether to check it.")
 
 
+def _wanted_commands(err: str) -> bool:
+    """Whether ssh -G stopped at a Match exec it couldn't run without a shell. Before 8.0 or so it said that differently."""
+    return f'Shell "{NO_SHELL}"' in err or bool(re.search("^Unable to execute '.*': Permission denied", err, re.M))
+
+
 def _ssh_g(args: list[str], commands: bool = False, tty: bool = False) -> subprocess.CompletedProcess[str]:
     """Run ssh -G, which prints settings and never connects. args go after -G.
 
@@ -4153,7 +4158,7 @@ def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | N
         if out is not None:
             out.append(run.stdout)
         return []
-    if not agreed and f'Shell "{NO_SHELL}"' in run.stderr:
+    if not agreed and _wanted_commands(run.stderr):
         raise NotChecked(NEEDS_CONSENT)
     problems, refuses = [], False
     for text in run.stderr.splitlines():
@@ -4293,6 +4298,15 @@ def accepted_choices(field: Field) -> list[str]:
 
 
 UNKNOWN = "this ssh doesn't have the option"  # not a verdict on the value, it can be right for another ssh
+
+
+@lru_cache(maxsize=None)
+def puts_first() -> bool:
+    """Whether this ssh takes a ^ in front of an algorithm list. 7.9 and older don't."""
+    try:
+        return _ssh_g(["-F", "/dev/null", "-o", "Ciphers=^aes256-ctr", "--", "sshcfg-check"]).returncode == 0
+    except (OSError, NotChecked):
+        return True
 
 
 def ssh_complaints(lines: list[str], temp: Callable[[bytes, str | None], str]) -> list[str]:
@@ -4918,7 +4932,7 @@ class Ways:
             raise NotChecked(f"can't run ssh: {e.strerror if isinstance(e, OSError) else e}") from None
         if run.returncode == 0:
             return _read_g(run.stdout)
-        if f'Shell "{NO_SHELL}"' in run.stderr:
+        if not self.commands and _wanted_commands(run.stderr):
             raise NotChecked("there's a Match exec nobody agreed to run")
         # -v talks on stderr too, and so does a missing terminal
         said = [ln.strip() for ln in run.stderr.splitlines()
@@ -5744,8 +5758,20 @@ def _find_copies(s: Survey) -> Iterator[Finding]:
                           "can have several aliases.", [s.place(ln) for ln in lines[::-1]])
 
 
+def _direct(index: int) -> Callable[[Document], None]:
+    """A fix that connects directly in a way that every ssh gets."""
+    return _all([_set(index, "proxyjump", ""), _set(index, "proxycommand", "none")])
+
+
 def _find_outdated(s: Survey, outdated: set[str]) -> Iterator[Finding]:
     """Options this ssh has dropped, one finding for each. outdated is what outdated() said."""
+    jumps = [ln for ln in s.active("proxyjump") if _decode(ln, "single").lower() == "none"] if NO_JUMP in outdated else []
+    if jumps:
+        yield Finding(True, s.spots(jumps), "jumps through a host called none",
+                      "This ssh is too old to know that none means no jump host here. ProxyCommand none does the same, and "
+                      "it knows that one.", [s.place(ln) for ln in jumps],
+                      Fix("changes it to ProxyCommand none", "Set Proxy command to none instead",
+                          _all([_direct(s.home[id(ln)].index) for ln in jumps])))
     old: dict[str, list[Line]] = {}
     for b in s.blocks:
         for ln in b.options if b.kind != "match" else []:
@@ -5816,19 +5842,35 @@ def find_beaten(root: Document, sources: list[Source], name_of: Callable[[Docume
     return out
 
 
+NO_JUMP = "proxyjump none"  # in outdated()'s answer, for an ssh that takes that none for a host
+
+
+@lru_cache(maxsize=None)
+def jumps_to_none() -> bool:
+    """Whether this ssh looks for a jump host called none if a config says ProxyJump none. 7.7 and older do."""
+    try:
+        return NO_JUMP in _ssh_g(["-F", "/dev/null", "-o", "ProxyJump=none", "--", "sshcfg-check"]).stdout.splitlines()
+    except (OSError, NotChecked):
+        return False
+
+
 def outdated(doc: Document) -> set[str]:
-    """Options this ssh complains about but puts up with. Asks ssh, and an empty set can also mean it couldn't."""
+    """Options this ssh complains about but puts up with, and maybe NO_JUMP. Asks ssh, and an empty set can also mean
+    it couldn't.
+    """
+    none = {NO_JUMP} if any(ln.key == "proxyjump" and _decode(ln, "single").lower() == "none" for ln in doc.lines) \
+        and jumps_to_none() else set()
     lines = {ln.key: ln for ln in doc.lines if ln.kind == "option" and ln.key not in FIELD and ln.key != "include"
              and re.fullmatch("[a-z0-9]+", ln.key) and "\0" not in ln.value}
     # a first one wins, and these keep it from stopping at options of others or asking DNS
     args = ["IgnoreUnknown=*", "CanonicalizeHostname=no"] + [f"{ln.key}={ln.value}" for ln in lines.values()]
     if not lines:
-        return set()
+        return none
     try:
         run = _ssh_g(["-F", "/dev/null"] + [a for arg in args for a in ("-o", arg)] + ["--", "sshcfg-check"])
     except (OSError, NotChecked):
-        return set()
-    return {n.lower() for n in re.findall(r'(?:Unsupported|Deprecated) option "?(\w+)', run.stderr)}
+        return none
+    return none | {n.lower() for n in re.findall(r'(?:Unsupported|Deprecated) option "?(\w+)', run.stderr)}
 
 
 # --- why it didn't connect ---
@@ -6858,7 +6900,7 @@ class Tester:
         """Why ssh -G had nothing to say. err is what it printed, late means we stopped waiting for it."""
         if late:
             return Verdict("none", "not tested", "ssh took too long to read the config.")
-        if f'Shell "{NO_SHELL}"' in err:
+        if not self.commands and _wanted_commands(err):
             return Verdict("none", "not tested", "The config runs commands now, with Match exec. T tests it again and "
                            "asks about that first.")
         for name, stand in self.stands.items():
@@ -14044,6 +14086,8 @@ class App:
         if other and picked == len(values):
             keep = field.type == "enum" or current not in values[1:]
             self.edit_text(index, field, current if keep else "", alias)
+        elif field.key == "proxyjump" and values[picked:picked + 1] == ["none"] and jumps_to_none():
+            self.set_all(index, {"proxycommand": ["none"], "proxyjump": []}, alias)
         elif picked < len(values):
             self.set(index, field.key, [values[picked]], alias)
         else:
@@ -15017,12 +15061,14 @@ class App:
             return self.prompt(title, text, name, describe(name))
         value = args[0] if args else ""
         sign, names = split_algorithms(value)
-        signs = ["+", "-", "^", ""]
+        ways = {"+": "+  add to ssh's list, behind the rest", "-": "-  take out of ssh's list",
+                "^": "^  put first, ssh's list comes after", "": "   use only these, not ssh's list"}
+        if sign != "^" and not puts_first():
+            del ways["^"]
+        signs = list(ways)
         at = signs.index(sign) + 1 if value else 0
         while True:
-            options = ["Add what an old server needs...", "+  add to ssh's list, behind the rest",
-                       "-  take out of ssh's list", "^  put first, ssh's list comes after",
-                       "   use only these, not ssh's list", "Type it..."]
+            options = ["Add what an old server needs...", *ways.values(), "Type it..."]
             picked = self.choose(title, options, at or None, name, describe(name))
             if picked is None:
                 return None
@@ -17720,7 +17766,7 @@ class App:
                 out["identityfile"] = [tilde(way.key).replace("%", "%%")]
             out["identitiesonly"] = ["yes"]
         others = [b for b in self.near(row.doc, row.block, row.alias) if b.index != row.block.index]
-        if way.jump == "none" and any(get_values(b, "proxycommand") for b in others):
+        if way.jump == "none" and (jumps_to_none() or any(get_values(b, "proxycommand") for b in others)):
             out["proxycommand"] = ["none"]  # ProxyJump none doesn't stop those in OpenSSH 9.6
             if has("proxyjump"):
                 out["proxyjump"] = []

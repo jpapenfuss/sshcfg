@@ -248,6 +248,7 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         return run.stdout
 
+    @since(8, 0)
     def test_ssh_agrees(self):
         rnd = random.Random(7)
         options = ["User x", "User y", "Port 1", "Port 2", "IdentityFile /k1", "IdentityFile /k2", "IdentityFile /k3",

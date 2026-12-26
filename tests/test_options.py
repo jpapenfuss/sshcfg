@@ -64,6 +64,7 @@ class RealSshTests(unittest.TestCase):
         typed = {k for k in m.MORE if k in m.WIDGETS and k not in m.MEANS} | {"obscurekeystroketiming"}
         self.assertEqual(typed, set(GOOD))
 
+    @since(8, 0)
     def test_every_choice_and_value(self):
         lines = []
         for key, widget in m.WIDGETS.items():
@@ -87,6 +88,7 @@ class RealSshTests(unittest.TestCase):
                         m.means(m.WIDGETS[key], value)
                     self.assertTrue(judge([f"{m.MORE[key].name} {value}"])[0])
 
+    @since(8, 0)
     def test_every_algorithm_in_every_mode(self):
         for key in m.ALGORITHMS:
             name = (m.FIELD.get(key) or m.MORE[key]).name
@@ -104,6 +106,7 @@ class RealSshTests(unittest.TestCase):
         self.assertEqual((said[2], said[5]), ("", m.UNKNOWN))
         self.assertIn(said[3], ("", m.UNKNOWN))  # new in OpenSSH 10
 
+    @since(8, 0)
     def test_result_matches_ssh(self):
         known, own = m.ssh_algorithms("ciphers")
         if not known:

@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 import unittest
 
-from helpers import Tui, doc, load, write
+from helpers import Tui, doc, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -337,6 +337,7 @@ class SequenceTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host a\n  KeepAlive no\n\nHost b\n  KeepAlive yes\n")
 
+    @since(7, 8)
     def test_changing_a_variable_never_splits_it(self):
         t = self.start('Host a\n  SetEnv "OPTS=mode=fast level=2"\n')
         t.send("e", "Esc back")

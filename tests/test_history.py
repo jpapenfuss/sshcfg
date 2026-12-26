@@ -3,7 +3,7 @@ from __future__ import annotations
 import os
 import unittest
 
-from helpers import Tui, doc, load, write
+from helpers import Tui, doc, load, since, write
 from test_focus import ABC, ListCase
 
 m = load()
@@ -143,6 +143,7 @@ class RedoTests(HistoryCase):
             self.pick(t, "Address", key)
             t.wait_for(f"> Compress traffic {value}")
 
+    @since(7, 8)
     def test_in_a_list_popup(self):
         t = self.start("Host a\n  LocalForward 1 a:1\n  LocalForward 2 b:2\n")
         t.send("e", "> Alias a")
@@ -259,6 +260,7 @@ class JumpTests(ListCase):
         t.wait_for("Esc back")
         return t
 
+    @since(7, 8)
     def test_to_the_line_that_wins_and_back(self):
         t = self.form()
         self.pick(t, "User", "")
@@ -269,6 +271,7 @@ class JumpTests(ListCase):
         t.send(ESC, "> User deploy ignored, see line 2")
         self.assertIn("> web1", t.lines()[0])
 
+    @since(7, 8)
     def test_to_where_a_value_comes_from(self):
         t = self.form()
         self.pick(t, "Compress traffic", "")
@@ -277,6 +280,7 @@ class JumpTests(ListCase):
         self.assertIn("> Compress traffic [*] yes", t.redraw())
         self.assertIn("Defaults (Host *)", t.lines()[0])
 
+    @since(7, 8)
     def test_several_places(self):
         t = self.form()
         self.pick(t, "Local forwards", "l")
@@ -308,6 +312,7 @@ class JumpTests(ListCase):
             t.send("k")
             t.redraw()
 
+    @since(7, 8)
     def test_edit_over_there(self):
         """Undo there stops at its own changes, back here it can take those back too."""
         t = self.form()

@@ -283,6 +283,7 @@ class StandInTests(unittest.TestCase):
         self.assertIn("port 2", self.said(config, "x")[1])
         self.assertEqual(set(stands.values()), {inner, outer})
 
+    @since(7, 8)
     def test_errors_keep_their_line(self):
         a = self.file("a", "Host x\n")
         config, stands = self.stand_in("# top\nInclude a\nHost y\n", {a: "Host x\n  Port 1\n  Port nope\n"})

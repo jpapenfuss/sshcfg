@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from typing import Any
 
-from helpers import Tui, fake_ssh, load, write
+from helpers import Tui, fake_ssh, load, since, write
 from test_ui import UiCase
 
 m = load()
@@ -301,6 +301,7 @@ class ConfigTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
 
+    @since(7, 8)
     def test_ours_beat_theirs_except_the_timeout(self):
         theirs = b"Host web1\n  BatchMode no\n  ControlPath /tmp/x\n  LocalForward 1 a:1\n  ConnectTimeout 3"
         out = self.ssh(m.probe_config(theirs, None, False), "web1")

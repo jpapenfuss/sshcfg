@@ -70,6 +70,7 @@ class AcceptedTests(AppCase):
         self.assertTrue(app.quit())
         self.assertFalse(app.store.leave())  # or the next start offers the undone edit
 
+    @since(7, 8)
     def test_a_syntax_error_does_not_hide_it(self):
         # ssh gives up on those before it looks at any %
         app = self.app(TWO)
@@ -191,6 +192,7 @@ class SaveMessageTests(AppCase):
             self.assertIn(f"Can't save, ssh rejects {want}", note)
             self.assertEqual(at, focus)
 
+    @since(7, 8)
     def test_included_file(self):
         app = self.app("Host a\n")
         inc = write(os.path.join(self.dir, "inc"), "Host db1\n  Port 1\n")

@@ -328,6 +328,15 @@ class LookTests(Case):
         self.assertFalse(self.one("Host *\n  ForwardAgent yes\n").broken)
         self.none("Host a\n  ForwardAgent yes\nHost *\n  ForwardAgent no\n")
 
+    def test_no_jump_host_on_an_old_ssh(self):
+        text = "Host a\n  HostName h\n  ProxyJump none\nHost *\n  ProxyJump b\nHost b\n  HostName i\n"
+        d = doc(text)
+        self.assertFalse([f for f in m.find_mistakes(d, [], set()) if "called none" in f.what])
+        with mock.patch.object(m, "jumps_to_none", return_value=True):
+            found = next(f for f in m.find_mistakes(d, [], m.outdated(d)) if "called none" in f.what)
+        found.fix.change(d)
+        self.assertIn("Host a\n  HostName h\n  ProxyCommand none\nHost *\n", d.to_bytes().decode())
+
     def test_unedited_copy(self):
         f = self.one("Host a\n  HostName h\n  User x\nHost b\n  user x\n  hostname h\n")
         self.assertEqual((f.where, f.places[0].key), ("a, b", "hostname"))
@@ -411,6 +420,7 @@ class AgreesWithSsh(Case):
                 if "Shared socket path" in f.what and "ignored" not in f.what:
                     self.assertFalse([u for u in users if "controlpath" in u], text)
 
+    @since(7, 8)
     def test_random_configs(self):
         for seed in range(int(os.environ.get("SEEDS", 12))):
             with self.subTest(seed):

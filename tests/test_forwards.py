@@ -8,7 +8,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from helpers import Tui, doc, load, write
+from helpers import Tui, doc, load, since, write
 from test_edit import EditCase, needs_trailing_comments
 
 m = load()
@@ -240,6 +240,7 @@ class FormTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host web1\n  localforward=localhost:9090 [h]:http # x\n  LocalForward 2 b:2\n")
 
+    @since(7, 8)
     def test_looking_changes_nothing(self):
         t = self.list(text="Host web1\n  LocalForward 08080   [h]:http\n")
         t.send("\r", "> Port here")
