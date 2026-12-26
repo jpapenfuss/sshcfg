@@ -75,7 +75,7 @@ class SpellingTests(unittest.TestCase):
                           ("obscurekeystroketiming", "INTERVAL:80"), ("rekeylimit", "DEFAULT NONE"),
                           ("rekeylimit", "default none"), ("rekeylimit", "1T"), ("rekeylimit", "99999999999G"),
                           ("tunneldevice", "2147483647"), ("tunneldevice", "2147483645"), ("canonicaldomains", "-x"),
-                          ("canonicaldomains", "x.com"), ("canonicaldomains", "_x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!")):
+                          ("canonicaldomains", "x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!")):
             with self.subTest(key=key, text=text):
                 run = subprocess.run(["ssh", "-G", "-F", "/dev/null", "-o", f"{key}={text}", "127.0.0.1"],
                                      stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -101,6 +101,9 @@ class SpellingTests(unittest.TestCase):
                 self.assertTrue(m.check_value(key, bad))
                 self.assertIsNone(m.check_value(key, good))
         self.assertIn("calls it publickey", m.check_value("PreferredAuthentications", "pubkey"))
+
+    def test_a_domain_only_newer_ssh_takes(self):
+        m.means(m.WIDGETS["canonicaldomains"], "_x.com")  # an old one says no by itself
 
     def test_the_right_name_for_it(self):
         self.assertIn("calls it gssapi-with-mic", m.check_value("PreferredAuthentications", "gssapi"))
