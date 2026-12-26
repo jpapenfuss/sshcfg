@@ -1,6 +1,7 @@
 """Edits that outlive the program, and a config that changes while it's open."""
 from __future__ import annotations
 
+import difflib
 import errno
 import itertools
 import os
@@ -8,6 +9,7 @@ import random
 import re
 import signal
 import tempfile
+import time
 import unittest
 from types import FrameType
 from typing import Any
@@ -26,6 +28,31 @@ ABC = "\n".join((A, B, C))
 
 def merge(base: str, mine: str, theirs: str) -> str:
     return m.merge(base.encode(), mine.encode(), theirs.encode()).decode()
+
+
+class CompareTests(unittest.TestCase):
+    def test_random(self):
+        rng = random.Random(3)
+        for _ in range(3000):
+            a = [rng.choice("abcdefghijkl") for _ in range(rng.randrange(12))]
+            b = [rng.choice("abcxyz") if rng.random() < .2 else ln for ln in a if rng.random() < .8] + a[:rng.randrange(3)]
+            made = [ln for op, i, i2, j, j2 in m.compared(a, b).get_opcodes()
+                    for ln in (a[i:i2] if op == "equal" else b[j:j2])]
+            self.assertEqual(made, b)
+            said = m.line_changes(a, b)
+            self.assertEqual(bool(said), a != b)
+
+    def test_says_it_like_diff(self):
+        a = [f"line {n}" for n in range(30)]
+        b = a[:4] + ["new"] + a[4:20] + a[21:]
+        self.assertEqual(m.line_changes(a, b), list(difflib.unified_diff(a, b, lineterm=""))[2:])
+
+    def test_thousands_of_changes(self):
+        """Took seconds before every save after a change to all hosts."""
+        a = [ln for n in range(4000) for ln in (f"Host h{n}", f"  HostName h{n}.x", "  User a", "")]
+        start = time.process_time()
+        self.assertEqual(sum(ln[0] == "+" for ln in m.line_changes(a, [ln.replace("User a", "User b") for ln in a])), 4000)
+        self.assertLess(time.process_time() - start, 2)
 
 
 class MergeTests(unittest.TestCase):

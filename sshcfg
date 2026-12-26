@@ -32,12 +32,13 @@ import textwrap
 import time
 import tty
 import unicodedata
+from bisect import bisect_left
 from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from itertools import chain, count, islice, permutations, takewhile
-from typing import Callable, Container, Dict, Hashable, Iterable, Iterator, List, Mapping, NamedTuple, Optional, Sequence, Tuple, \
+from typing import Callable, Container, Dict, Hashable, Iterable, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, \
     TypedDict, Union
 
 VERSION = "0.1.0"
@@ -8305,6 +8306,58 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
 #
 # Compared a block at a time. Two edits to different hosts go together, two to the same one never do.
 
+def compared(a: Sequence[str], b: Sequence[str]) -> difflib.SequenceMatcher[str]:
+    """difflib on two lists of lines, but quick with thousands of changes all over a big file, where it takes seconds.
+
+    Lines that are in both exactly once, like most Host lines, get matched up first. That leaves only small pieces.
+    """
+    times_a, times_b = Counter(a), Counter(b)
+    at = {ln: j for j, ln in enumerate(b)}
+    pairs = [(i, at[ln]) for i, ln in enumerate(a) if times_a[ln] == 1 == times_b[ln]]
+    # the most of them that are in the same order in both: ends has the smallest last j for every length so far
+    ends: list[int] = []
+    last: list[int] = []  # their places in pairs
+    before: list[int] = []
+    for n, (_, j) in enumerate(pairs):
+        k = bisect_left(ends, j)
+        ends[k:k + 1], last[k:k + 1] = [j], [n]
+        before.append(last[k - 1] if k else -1)
+    fixed, n = [(len(a), len(b))], last[-1] if last else -1
+    while n >= 0:
+        fixed.append(pairs[n])
+        n = before[n]
+    out: list[tuple[Literal["replace", "delete", "insert", "equal"], int, int, int, int]] = []
+    i = j = 0
+    for x, y in reversed(fixed):
+        ops = difflib.SequenceMatcher(None, a[i:x], b[j:y], False).get_opcodes()
+        for op, i1, i2, j1, j2 in [(op, i1 + i, i2 + i, j1 + j, j2 + j) for op, i1, i2, j1, j2 in ops] + (
+                [("equal", x, x + 1, y, y + 1)] if x < len(a) and y < len(b) else []):
+            if out and out[-1][0] == op == "equal":
+                out[-1] = op, out[-1][1], i2, out[-1][3], j2
+            else:
+                out.append((op, i1, i2, j1, j2))
+        i, j = x + 1, y + 1
+    matcher = difflib.SequenceMatcher(None, a, b, False)
+    matcher.opcodes = out  # type: ignore[attr-defined]  # where it keeps them once it worked them out itself
+    return matcher
+
+
+def line_changes(a: Sequence[str], b: Sequence[str]) -> list[str]:
+    """What difflib.unified_diff() says, without the file names on top."""
+    def span(start: int, end: int) -> str:
+        return f"{start + (end > start)}" + f",{end - start}" * (end - start != 1)
+    out = []
+    for group in compared(a, b).get_grouped_opcodes(3):
+        first, last = group[0], group[-1]
+        out.append(f"@@ -{span(first[1], last[2])} +{span(first[3], last[4])} @@")
+        for op, i, i2, j, j2 in group:
+            if op == "equal":
+                out += [" " + ln for ln in a[i:i2]]
+            else:
+                out += ["-" + ln for ln in a[i:i2]] + ["+" + ln for ln in b[j:j2]]
+    return out
+
+
 class Clash(Exception):
     """Can't combine them. The text is what they both changed, for the user, and names has the blocks it's about."""
 
@@ -11409,7 +11462,7 @@ class App:
         """A diff in color, for confirm()."""
         a, b = (d.decode("utf-8", "surrogateescape").splitlines() for d in (old, new))
         colors = {"+": self.good, "-": self.bad, "@": self.dim}
-        lines = list(difflib.unified_diff(a, b, lineterm=""))[2:]
+        lines = line_changes(a, b)
         if sum(ln.startswith("@") for ln in lines) == 1:
             del lines[0]
         return [[(ln, colors.get(ln[:1], 0))] for ln in lines] or ["Only line endings change."]
@@ -11437,8 +11490,9 @@ class App:
     def reuse(doc: Document, data: bytes) -> list[Line]:
         """The lines of data. The ones doc has too keep their identity, so the selection can stay."""
         old, new = doc.lines, Document.from_bytes(data).lines
-        for a, b, n in difflib.SequenceMatcher(None, [ln.raw for ln in old], [ln.raw for ln in new]).get_matching_blocks():
-            new[b:b + n] = old[a:a + n]
+        for op, i, i2, j, j2 in compared([ln.raw for ln in old], [ln.raw for ln in new]).get_opcodes():
+            if op == "equal":
+                new[j:j2] = old[i:i2]
         return new
 
     def replace_all(self, data: bytes) -> None:
