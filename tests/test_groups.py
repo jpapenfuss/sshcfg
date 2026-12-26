@@ -1,9 +1,10 @@
 """Groups and deleting, next to blocks that several hosts share by name."""
 from __future__ import annotations
 
+import os
 import unittest
 
-from helpers import doc, load
+from helpers import doc, load, write
 from test_edit import EditCase
 
 m = load()
@@ -65,6 +66,12 @@ class HeadingTests(unittest.TestCase):
         self.assertEqual([str(t) for t in m.group_titles(d)], ["WORK", "PROD"])
         self.assertIn(self.BOX.format("PROD"), d.to_bytes().decode())
 
+    def test_a_heading_leaves_whats_below_alone(self):
+        for below in ("#Host old\n#  HostName x\n", "# Port 22\n"):
+            d = doc(f"# ------\n#### Work ####\n{below}Host a\n")
+            self.assertEqual(m.group_titles(d), ["Work"])
+            self.assertNotIn("Port", "".join(ln.raw for p in m.split_parts(d) if p.kind == "heading" for ln in p.lines))
+
     def test_a_thick_box_is_still_one(self):
         self.assertEqual(titles("####\n####\n# WORK #\n####\n####\nHost a\n"), ["WORK"])
 
@@ -85,3 +92,26 @@ class DeleteTests(EditCase):
         self.pick(t, "a", "d")
         t.wait_for("Delete a?")
         t.send("y", "There's another a on line")
+
+    def test_the_other_one_is_in_another_file(self):
+        inc = write(os.path.join(self.home, "work"), "Host c\n\nHost a\n  Port 1\n")
+        t = self.start(f"Include {inc}\n\nHost a\n  User x\n")
+        t.send("jj")  # the a in work
+        t.wait_for("From ~/work")
+        t.send("d", "Delete a?")
+        t.send("y", "There's another a on line 3")
+
+
+class OutsideTests(EditCase):
+    def test_the_same_change_twice_asks_twice(self):
+        old, new = "Host a\n\nHost b\n", "Host a\n\nHost b\n\nHost c\n"
+        t = self.start(old)
+        for _ in range(2):
+            write(self.config, new)
+            t.send("j", "The config changed on disk")
+            t.send("l", "> ")
+            t.until(lambda: "changed on disk" not in t.redraw(), "loaded")
+            self.pick(t, "c", "d")
+            t.send("y", "Deleted c")
+            self.save(t)
+            self.assertEqual(self.text().strip(), old.strip())

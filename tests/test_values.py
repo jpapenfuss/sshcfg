@@ -37,6 +37,14 @@ class NamesNobodyCanLookUp(unittest.TestCase):
         self.assertEqual(self.problems("Host a\n  HostName nas.home.invalid\nHost *\n  CanonicalizeHostname yes\n"
                                        "  CanonicalDomains example.invalid\n  CanonicalizeFallbackLocal no\n"), [])
 
+    def test_what_only_counts_after_dns_is_still_checked(self):
+        text = ("Host a\n  HostName localhost\nHost *\n  CanonicalizeHostname yes\n  CanonicalDomains example.invalid\n"
+                "Match canonical host a\n  ControlPath %z\n")
+        with tempfile.TemporaryDirectory() as d:
+            path = write(os.path.join(d, "config"), text)
+            run = subprocess.run(["ssh", "-G", "-F", path, "a"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual("%z" in run.stderr, any("%z" in p for p in self.problems(text)))
+
     def test_a_bad_value_still_counts(self):
         self.assertNotEqual(self.problems("Host *\n  CanonicalizeHostname maybe\n"), [])
 
@@ -67,7 +75,7 @@ class SpellingTests(unittest.TestCase):
                           ("obscurekeystroketiming", "INTERVAL:80"), ("rekeylimit", "DEFAULT NONE"),
                           ("rekeylimit", "default none"), ("rekeylimit", "1T"), ("rekeylimit", "99999999999G"),
                           ("tunneldevice", "2147483647"), ("tunneldevice", "2147483645"), ("canonicaldomains", "-x"),
-                          ("canonicaldomains", "x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!")):
+                          ("canonicaldomains", "x.com"), ("canonicaldomains", "_x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!")):
             with self.subTest(key=key, text=text):
                 run = subprocess.run(["ssh", "-G", "-F", "/dev/null", "-o", f"{key}={text}", "127.0.0.1"],
                                      stdin=subprocess.DEVNULL, capture_output=True, text=True)
@@ -85,12 +93,17 @@ class SpellingTests(unittest.TestCase):
                                ("PreferredAuthentications", "PublicKey", "keyboard-interactive"),
                                ("ControlPath", "$HOME/.ssh/cm-%C", "${HOME}/.ssh/cm-%C"),
                                ("UserKnownHostsFile", "$HOME/kh", "~/.ssh/kh"),
+                               ("PreferredAuthentications", "gssapi", "publickey,gssapi"),
+                               ("ControlPath", "$TMP/cm-%C", "/tmp/cm-$USER-%C"),
                                ("SendEnv", "LANG,LC_ALL", "LC_*"), ("SendEnv", "$LANG", "-LANG"),
                                ("SetEnv", "export FOO=1", "FOO=a,b")):
             with self.subTest(bad):
                 self.assertTrue(m.check_value(key, bad))
                 self.assertIsNone(m.check_value(key, good))
         self.assertIn("calls it publickey", m.check_value("PreferredAuthentications", "pubkey"))
+
+    def test_the_right_name_for_it(self):
+        self.assertIn("calls it gssapi-with-mic", m.check_value("PreferredAuthentications", "gssapi"))
 
     def test_version_addendum_has_no_comments(self):
         d = doc("Host a\n  VersionAddendum foo # q\n")

@@ -703,7 +703,7 @@ def _rekey(text: str) -> str:
     much = "as often as the cipher needs"
     if match:
         amount = float(match[1]) * 2 ** (10 * " kmgt".index(match[2].lower() or " "))
-        if amount >= 2 ** 63:
+        if amount > 2 ** 63:
             raise ValueError("That's more than ssh can count. 1G is common")
         if 0 < amount < 16:
             raise ValueError("The amount has to be 16 bytes or more. You probably want a G behind it")
@@ -769,7 +769,7 @@ def _domain(text: str) -> str:
     """One of CanonicalDomains."""
     if text == "none":
         return "no domains, the default"
-    if text[:1] and not re.match("[A-Za-z0-9]", text):
+    if text[:1] and not re.match("[A-Za-z0-9_]", text):
         raise ValueError("A domain starts with a letter or a number")
     if not text or text.startswith(".") or ".." in text or re.search(r"[\s,*/:]", text):
         raise ValueError("This takes a plain domain like example.com")
@@ -2168,7 +2168,8 @@ def _titles(run: list[Line]) -> list[tuple[int, int, Line, str]]:
         if not found:
             at = max(at, inside) + 1
             continue
-        end += end == n < len(run)
+        if end == n < len(run) and kinds[n] == "rule":
+            end += 1  # its own bottom line
         while end < len(run) and kinds[end] == "rule":
             if len(run) > end + 2 and kinds[end + 1] != "rule" and kinds[end + 2] == "rule" and _title(run[end + 1], True):
                 break  # the top of the next box
@@ -4158,10 +4159,16 @@ def command_lines(docs: Iterable[Document]) -> frozenset[str]:
                      or "match" in re.sub(r"[\"'\\]", "", ln.raw).lower() and ln.kind != "comment")
 
 
+def options_in(docs: Iterable[Document]) -> set[str]:
+    """Every option in there, and "canonical" if there's a Match for that. Those only count once ssh asked DNS."""
+    lines = [ln for d in docs for ln in d.lines]
+    return {ln.key for ln in lines} | {"canonical" for ln in lines if ln.key == "match" and "canonical" in ln.value.lower()}
+
+
 def scan_config(path: str, keys: set[str] | None = None) -> tuple[list[str], bool, frozenset[str]]:
     """Include errors, whether ssh might run commands just reading this, and the command_lines() that's about.
 
-    keys gets every option there is, if you want them.
+    keys gets the options_in() it, if you want them.
     """
     try:
         with open(path, "rb") as f:
@@ -4170,7 +4177,7 @@ def scan_config(path: str, keys: set[str] | None = None) -> tuple[list[str], boo
         doc = Document([])
     sources, errors, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"))
     if keys is not None:
-        keys.update(ln.key for d in [doc] + [s.doc for s in sources] for ln in d.lines)
+        keys.update(options_in([doc] + [s.doc for s in sources]))
     return errors, has_match_exec(doc, sources) or bool(notes), command_lines([doc] + [s.doc for s in sources])
 
 
@@ -4193,7 +4200,7 @@ def validate(path: str, alias: str | None, agreed: bool | None = None, out: list
         raise NotChecked(f"can't follow an Include: {errors[0]}")
     if risky and not agreed:
         raise NotChecked(NEEDS_CONSENT)
-    if not more and written & set(CANONICAL):
+    if not more and written & set(CANONICAL) and "canonical" not in written:
         more = no_dns(written)  # or a name nobody can look up right now makes it a bad config
     return _judge(path, alias, agreed, out, more)
 
@@ -4223,6 +4230,8 @@ def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | N
             problems.append(Problem(int(match[1]), match[2]))
         elif re.search(r"expand:? failed$|^invalid environment variable expansion$", text):
             continue  # same error again, less detail
+        elif out is None and text.lower().startswith("could not resolve hostname"):
+            refuses = True  # that's DNS, not the config
         elif text.strip() and ": terminating, " not in text:
             problems.append(Problem(None, text.strip()))
     return problems or ([] if refuses else [Problem(None, f"ssh exited with status {run.returncode}")])
@@ -4282,8 +4291,8 @@ def check_config(path: str, doc: Document, agreed: bool | None = None, also: tup
     if docs is None:
         docs = [doc] + [s.doc for s in load_includes(doc, os.path.join(ssh_home(), ".ssh"))[0]]
     names = list(dict.fromkeys(token_hosts(docs) + [a for a in also if a]))
-    written = {ln.key for d in [doc, *docs] for ln in d.lines}
-    more = no_dns(written) if written & set(CANONICAL) else ()
+    written = options_in([doc, *docs])
+    more = no_dns(written) if written & set(CANONICAL) and "canonical" not in written else ()
     # several at once, unless that would run their Match exec commands on top of each other
     size = 1 if agreed else AT_ONCE
     if names:
@@ -4466,12 +4475,14 @@ def check_value(key: str, value: str) -> str | None:
     if key.lower() == "preferredauthentications" and re.search(r"\s", value):
         return "can't contain spaces, ssh would skip the methods after them"
     if key.lower() == "preferredauthentications":
-        odd_one = next((m for m in value.split(",") if m and m not in METHODS), None)
-        if odd_one:
-            near = difflib.get_close_matches(odd_one.lower(), METHODS, 1, .5)
+        methods = [m for m in value.split(",") if m]
+        if methods and not set(methods) & set(METHODS):  # it skips the ones it doesn't know, so one good one is enough
+            odd_one = methods[0]
+            near = [m for m in METHODS if m.startswith(odd_one.lower())] or \
+                difflib.get_close_matches(odd_one.lower(), METHODS, 1, .5)
             return f"can't have {odd_one}, ssh " + (f"calls it {near[0]}" if near else "knows no such method")
     if key.lower() in ("controlpath", "userknownhostsfile"):
-        bare = re.search(r"\$(\w+)", value)
+        bare = re.match(r"\$(\w+)", value)  # further in it's odd, but it works
         if bare and not os.path.exists(os.path.expanduser(value)):
             return f"can't have ${bare[1]}, ssh only fills that in with braces: ${{{bare[1]}}}"
     if key.lower() == "sendenv":
@@ -7906,6 +7917,7 @@ class Store:
     def rebase(self, data: bytes) -> None:
         """data is what's on disk now, as far as we know. Edits count from here. Leaves both files alone."""
         self.original = self.theirs = data
+        self.answered = self.told = None  # if that version comes back, it's news again
         with signals_held():
             try:
                 self._write_base()
@@ -10274,8 +10286,8 @@ class App:
             return self.code()
         if key == "O" and time.monotonic() < self.split:  # arrows come like this too. But it's also a key of ours
             byte = self.byte(0.2)
-            if byte is not None and chr(byte) in ARROWS:
-                return ARROWS[chr(byte)]
+            if byte is not None and "A" <= chr(byte) <= "Z":  # F1 or Home if it's no arrow
+                return ARROWS.get(chr(byte), "")
             if byte is not None:
                 curses.ungetch(byte)
         if isinstance(key, str):
@@ -10322,7 +10334,12 @@ class App:
                     return ""
                 last = byte
         # alt and a letter is nothing we use
-        return ARROWS.get(chr(self.byte(2) or 0), "") if key == "O" else ""
+        if key != "O":
+            return ""
+        end = self.byte(0.5)
+        if end is not None and not "A" <= chr(end) <= "Z":
+            curses.ungetch(end)
+        return ARROWS.get(chr(end or 0), "")
 
     def code(self) -> Press:
         """The rest of an ESC [ code. Patient, since it may be the start of a paste."""
@@ -10777,6 +10794,14 @@ class App:
         size = max(cells(clean(i.text)) for i in items if isinstance(i.text, str)) + 4, len(items)
         at, find, typing = current or 0, "", False
         was = at  # before the search
+
+        def starts(option: str, text: str) -> bool:
+            """Whether text looks like the start of that option. An address has to match from its beginning, or
+            10.0.0.1 would mean the host at 10.0.0.10."""
+            name = option.partition("  ")[0]
+            return name.lower().startswith(text.lower()) or not re.search("[.:@,]", text) and bool(
+                re.search(r"(?<![^\W_])" + re.escape(text), name, re.I))
+
         with self.layer(caption, help):
             while True:
                 words = find.lower().split()
@@ -10787,7 +10812,7 @@ class App:
                 head = f"{title}: {find}{'' if shown or own else '  no match'}" if typing else title
                 mine = [Item(f'    Use "{find.strip()}"')] * own
                 # what they typed comes first, unless it's the start of a word in one
-                first = own and not any(re.search(r"(?<![^\W_])" + re.escape(find.strip()), options[i], re.I) for i in shown)
+                first = own and not any(starts(options[i], find.strip()) for i in shown)
                 rows = mine * first + [items[i] for i in shown] + mine * (not first)
                 at, key = self.popup(head, rows, footer, at, typing, size)
                 if key in ENTER or (key == " " and not typing):
@@ -12171,7 +12196,7 @@ class App:
         if not left:
             return ""
         header = left[0].block.header
-        where = f"in {tilde(left[0].source)}" if left[0].source else f"on line {self.doc.lineno(header)}" if header else "left"
+        where = f"in {tilde(left[0].source)}" if left[0].source else f"on line {left[0].doc.lineno(header)}" if header else "left"
         return f" There's another {left[0].alias} {where}."
 
     # order and groups
@@ -16958,8 +16983,8 @@ class App:
                 typing = False
                 if row:
                     self.connect(row)
-                elif not self.rows:
-                    self.message("No hosts yet. A adds one.")
+                else:
+                    self.message("Nothing matches the filter. Esc shows all hosts." if self.filter else "No hosts yet. A adds one.")
             elif key == ESC and marked and not typing:
                 self.unmark(marked)
             elif key == ESC:

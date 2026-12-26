@@ -57,6 +57,29 @@ class KeyTests(EditCase):
         self.save(t)
         self.assertIn("ProxyJump aws-bastion\n", self.text())
 
+    def test_picker_takes_an_address_as_typed(self):
+        for typed in ("10.0.0.1", "gw.example.com"):
+            with self.subTest(typed):
+                t = self.edit("nas", "Host nas\nHost aws-db\n  HostName 10.0.0.10\nHost old-gw.example.com\n")
+                self.pick(t, "Jump through")
+                t.send("/" + typed)
+                t.wait_for("Use")
+                t.send("\r", "Esc back")
+                self.save(t)
+                self.assertIn(f"ProxyJump {typed}\n", self.text())
+                t.close()
+
+    def test_other_keys_in_two_parts(self):
+        t = self.start("Host a\nHost b\n")
+        for rest in (b"OH", b"OP", b"[H"):
+            self.raw(t, b"\x1b", rest, wait=.4)
+            self.assertIn("Q quit", t.redraw())
+
+    def test_enter_when_nothing_matches(self):
+        t = self.start("Host a\n")
+        t.send("/zz\t", "Nothing matches")
+        t.send("\r", "Esc shows all hosts")
+
     def test_a_long_hint_is_all_there(self):
         t = self.edit("a", "Host a\n  RekeyLimit 1G\n")
         self.pick(t, "RekeyLimit")
