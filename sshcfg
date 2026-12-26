@@ -3626,6 +3626,10 @@ class Word(NamedTuple):
     fixed: int  # characters before the first thing only a shell can fill in
 
 
+# options that make ssh run or load something on this machine
+RUNS = {"proxycommand", "localcommand", "knownhostscommand", "pkcs11provider", "securitykeyprovider", "xauthlocation"}
+
+
 class Login(NamedTuple):
     """What an ssh command says about a host, in config terms. options always has a hostname."""
     name: str  # the host as given, could be an alias
@@ -6051,9 +6055,16 @@ def probe_config(live: bytes, system: str | None, fork: bool) -> bytes:
     return "".join(f"{ln}\n" for ln in first).encode() + text + last.encode("utf-8", "surrogateescape")
 
 
-def probe_arrived(text: str) -> bool:
-    """True once ssh is logged in at the last stop. text is what it said so far."""
-    return len(re.findall("^Authenticated to ", text, re.M)) > len(_JUMP.findall(text))
+def probe_arrived(own: str) -> bool:
+    """True once ssh is logged in at the last stop. own is what it wrote in its log so far."""
+    return bool(re.search("^Authenticated to ", own, re.M))
+
+
+def jump_stops(own: str, around: str) -> list[str]:
+    """The jump hosts in read_failure()'s two texts, in the order ssh gets to them."""
+    # all of them are named before the first server has a chance to say something
+    before = re.split("^(?:.*Remote protocol version|Authenticated to )", around, maxsplit=1, flags=re.M)[0]
+    return (_JUMP.findall(own) + _JUMP.findall(before))[::-1]
 
 
 def _why_unreachable(text: str) -> str:
@@ -6067,17 +6078,28 @@ def _why_unreachable(text: str) -> str:
     return ""
 
 
-def read_failure(text: str, target: str, path: str = "", late: bool = False) -> Failure:
+def read_failure(own: str, target: str, path: str = "", late: bool = False, around: str = "") -> Failure:
     """Make sense of ssh -v. path is the config it used, late means we stopped waiting for it.
+
+    own is ssh's log. around is what else came out: the ssh for each jump host, proxy commands, and what the servers
+    say before the login. Any of those can write lines that look like ssh's, about whatever host they like. So who the
+    target is and which key it has only ever comes from own, and a jump host only speaks for itself.
 
     Kinds: works, config, permissions, changed, revoked, unknown, algorithms, many, denied, proxy, not_ssh, closed,
     silent, other, and those of _why_unreachable().
     """
-    stops = _JUMP.findall(text)[::-1] + [target]
+    stops = jump_stops(own, around) + [target]
+    greeted = "Remote protocol version" in own
     # each ssh logs in before the next one gets anywhere, so logins split the output by stop
-    parts = re.split(r"^Authenticated to .*$", text, flags=re.M)
-    at = min(len(parts), len(stops)) - 1
-    f, now = Failure("other", stops[at], target, stops[at - 1] if at else ""), parts[at]
+    parts = re.split(r"^Authenticated to .*$", around, flags=re.M)
+    at, now = len(stops) - 1, own
+    if at and not greeted and len(parts) <= at:
+        at = len(parts) - 1
+        now = parts[at]
+        greeted = "Remote protocol version" in now
+    elif at and not greeted:  # the last jump host says why it gets no further
+        now += "\n".join(re.findall("^(?:debug1: channel_connect_stdio_fwd: |channel \\d+: open failed: ).*$", parts[-1], re.M))
+    f = Failure("other", stops[at], target, stops[at - 1] if at else "")
     lines = [ln for ln in now.split("\n") if ln.strip() and not ln.startswith(("debug", "OpenSSH_"))]
 
     def said(pattern: str) -> re.Match[str] | None:
@@ -6087,23 +6109,23 @@ def read_failure(text: str, target: str, path: str = "", late: bool = False) -> 
             f.said = m[0].strip()
         return m
 
-    if len(parts) > len(stops):
+    if probe_arrived(own):
         f.kind = "works"
         return f
-    if path and any(ln.startswith(path) for ln in lines):
-        line = next(ln for ln in lines if ln.startswith(path))
+    if path and any(ln.startswith(path) for ln in (own + "\n" + around).split("\n")):
+        line = next(ln for ln in (own + "\n" + around).split("\n") if ln.startswith(path))
         m = re.match(r":? line (\d+): (.*)", line[len(path):])
         f.kind = "config"
         f.said = m[2] if m else line[len(path):].strip(": ")
         return f
 
-    commands = re.findall("^debug1: Executing proxy command: (?:exec )?(.*)$", text, re.M)
+    commands = re.findall("^debug1: Executing proxy command: (?:exec )?(.*)$", own + "\n" + around, re.M)
     if at == 0 and len(commands) >= len(stops):  # the jump hosts take one each, so the last is theirs
-        f.command = commands[-1]
+        f.command = commands[len(stops) - 1]
+        lines = [ln for ln in around.split("\n") if ln.strip() and not ln.startswith(("debug", "OpenSSH_"))]
     m = re.search(r"^debug1: Authenticating to (.*):(\d+) as '(.*)'$", now, re.M)
     if m:
         f.address, f.port, f.user = m[1], m[2], m[3]
-    greeted = "Remote protocol version" in now
 
     m = re.search(r"^debug1: Server host key: \S+ (\S+)", now, re.M)
     f.fingerprint = m[1] if m else ""
@@ -6138,8 +6160,9 @@ def read_failure(text: str, target: str, path: str = "", late: bool = False) -> 
         f.kind = "changed"
         where = re.search(r"^Offending \S+ key in (.+):(\d+)$", now, re.M)
         named = re.search("^Host key for (.*) has changed", now, re.M)
-        # a server's welcome text ends up in here too, so don't let it name some other host
-        if where and name and (not named or named[1].lower() == name.lower()):
+        # the welcome text of a jump host ends up in here too, so don't let it name some other host
+        sure = now is own or at == 0 and not alias
+        if where and name and sure and (not named or named[1].lower() == name.lower()):
             f.known = where[1], int(where[2]), name
     elif said("^Host key verification failed.*$"):
         f.kind = "unknown"
@@ -6185,6 +6208,8 @@ def read_failure(text: str, target: str, path: str = "", late: bool = False) -> 
         m = re.search(r"^debug1: Connecting to (\S+) .*port (\d+)", now, re.M)
         f.address, f.port = (m[1], m[2]) if m else ("", "")
     f.said = f.said.strip()
+    if now is not own and at:  # the jump host before it could have written that
+        f.fingerprint = ""
     return f
 
 
@@ -7633,6 +7658,21 @@ def patterns_error(patterns: list[str], names: set[str]) -> str | None:
 
 # --- saving ---
 
+def raw_lines(data: bytes) -> list[str]:
+    """The lines as ssh sees them, without their endings. str.splitlines() also splits at a form feed and others."""
+    lines = data.decode("utf-8", "surrogateescape").split("\n")
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in (lines if lines[-1] else lines[:-1])]
+
+
+def make_dirs(path: str) -> None:
+    """os.makedirs() that lets nobody else in, also on the way there and whatever the umask."""
+    old = os.umask(0o077)
+    try:
+        os.makedirs(path, exist_ok=True)
+    finally:
+        os.umask(old)
+
+
 class ChangedOnDisk(Exception):
     """The live file isn't what the user agreed to replace. Nothing was saved."""
 
@@ -7772,7 +7812,7 @@ class Store:
 
     def diff(self, doc: Document) -> list[str]:
         """Against what's on disk now, since that's what a save replaces."""
-        old, new = (d.decode("utf-8", "surrogateescape").splitlines() for d in (self.live(), doc.to_bytes()))
+        old, new = (raw_lines(d) for d in (self.live(), doc.to_bytes()))
         return list(difflib.unified_diff(old, new, "saved", "edited", lineterm=""))
 
     def _backup(self, data: bytes) -> str:
@@ -7804,7 +7844,7 @@ class Store:
         data = doc.to_bytes()
         with signals_held():
             self.resolve()  # the link may point elsewhere by now
-            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+            make_dirs(self.dir)
             old = self._read()
             if seen is not None and (old or b"") != seen:
                 raise ChangedOnDisk
@@ -8216,7 +8256,7 @@ class Journal:
         files = [{"path": s.path, "old": None if s.old is None else base64.b64encode(s.old).decode(),
                   "new": base64.b64encode(s.new).decode(), "mode": s.mode} for s in swaps]
         path, lock = cls.name(store.target), -1
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        make_dirs(os.path.dirname(path))
         temp = store._temp(json.dumps({"version": 1, "files": files}).encode(), os.path.dirname(path))
         try:
             lock = os.open(temp, os.O_RDWR)
@@ -8380,7 +8420,7 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
     """
     with signals_held():
         config.resolve()
-        os.makedirs(config.dir, mode=0o700, exist_ok=True)
+        make_dirs(config.dir)
         # only two saves in the same instant could both get past this
         if os.path.lexists(Journal.name(config.target)):
             raise SaveCutOff("an earlier save isn't finished. Restart sshcfg to sort it out. If that doesn't help and your "
@@ -8398,7 +8438,7 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
                 mode = 0 if old is None else stat.S_IMODE(os.stat(store.target).st_mode)
                 swaps.append(Swap(store.target, old, doc.to_bytes(), mode))
             for (store, _), s in zip(changes, swaps):
-                os.makedirs(store.dir, mode=0o700, exist_ok=True)
+                make_dirs(store.dir)
                 temps.append(store._temp(s.new, store.dir))
                 os.chmod(temps[-1], _new_mode(s.mode))
                 backups.append(None if s.old is None else store._backup(s.old))
@@ -9263,7 +9303,7 @@ class History:
             if os.geteuid() == 0 != os.stat(above).st_uid:
                 # sudo can keep HOME, and a file of root's in there would lock them out
                 raise OSError(errno.EPERM, "the folder belongs to another user")
-            os.makedirs(self.dir, mode=0o700, exist_ok=True)
+            make_dirs(self.dir)
             with self._locked():
                 if not self.unsaved:
                     self.data = self._read()
@@ -10577,9 +10617,12 @@ class App:
             self.region = 1, room + 1
             return 2, room + 1
         if len(lines) > rows:
+            gone = len(lines) - rows
             lines = lines[:rows]
             if isinstance(lines[-1][0], str) and rows > notes:
                 lines[-1] = (fit(lines[-1][0], w - 7) + "...", 0)
+            elif rows > notes + 1:
+                lines[-1] = [(f"... and {gone + 1} more", self.warn)], 0
         y = 2 + room - rows
         self.put(y, self.h * (w - 2), self.dim, 1)
         if caption:
@@ -11660,7 +11703,7 @@ class App:
 
     def difference(self, old: bytes, new: bytes) -> list[Text]:
         """A diff in color, for confirm()."""
-        a, b = (d.decode("utf-8", "surrogateescape").splitlines() for d in (old, new))
+        a, b = (raw_lines(d) for d in (old, new))
         colors = {"+": self.good, "-": self.bad, "@": self.dim}
         lines = line_changes(a, b)
         if sum(ln.startswith("@") for ln in lines) == 1:
@@ -11918,8 +11961,10 @@ class App:
 
     def settings(self, login: Login) -> list[list[tuple[str, int]]]:
         """The options it would set, a line for each value, laid out like in the form."""
-        rows = [(FIELD[k].label if k in FIELD else k, v) for k, values in login.options.items() for v in values]
-        return [[(pad(label, LABEL - 1) + " ", self.dim), (value, 0)] for label, value in rows]
+        # what runs programs here goes first, so it's never what doesn't fit
+        order = sorted(login.options, key=lambda k: k.lower() not in RUNS)
+        rows = [(FIELD[k].label if k in FIELD else k, v, k.lower() in RUNS) for k in order for v in login.options[k]]
+        return [[(pad(label, LABEL - 1) + " ", self.warn if runs else self.dim), (value, 0)] for label, value, runs in rows]
 
     def new_options(self, name: str, login: Login) -> dict[str, list[str]]:
         """What to write for a new host. Leaves the address out if the config already has one for that name."""
@@ -11977,6 +12022,9 @@ class App:
             named[alias] = self.usable(login, False)
         wide = min(30, max(map(cells, named)))
         lines: list[Text] = [f"{pad(alias, wide)}  {login.text}" for alias, login in named.items()]
+        runs = [f"{a} also gets {k} {v}" for a, login in named.items() for k, values in login.options.items()
+                if k.lower() in RUNS for v in values]
+        lines += ["", *runs] if runs else []
         lost = list(dict.fromkeys(d for login in named.values() for d in login.dropped))
         lines += ["", "These are the aliases they get. To change one, press E on it later."]
         lines += ["", f"Left out: {', '.join(lost)}."] if lost else []  # plain, confirm() would open there
@@ -16555,32 +16603,34 @@ class App:
         folder = folder if re.fullmatch(r"[\w/.+-]+", folder) else "/tmp"
         env = {k: v for k, v in os.environ.items() if k not in ("SSH_ASKPASS", "DISPLAY", "WAYLAND_DISPLAY")}
         env["SSH_ASKPASS_REQUIRE"] = "never"
-        path = ""
+        scratch = ""
         ssh: subprocess.Popen[bytes] | None = None
         try:
             # what's on disk, that's what failed
             data = probe_config(self.store.live(), None if self.config_arg else system_config(), fork)
-            fd, path = tempfile.mkstemp(prefix="sshcfg-", dir=folder)
-            with open(fd, "wb") as f:
+            scratch = scratch_dir(where=folder)
+            path = os.path.join(scratch, "config")
+            with open(path, "xb") as f:
                 f.write(data)
-            ssh = subprocess.Popen(["ssh", "-v", "-N", "-T", "-F", path, "--", alias], stdin=subprocess.DEVNULL,
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env, start_new_session=True)
-            heard, late = self.listen(ssh, alias)
+            # its own log, or a server's welcome text could pass for it
+            ssh = subprocess.Popen(["ssh", "-v", "-N", "-T", "-F", path, "-E", path + ".log", "--", alias],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, env=env,
+                                   start_new_session=True)
+            own, around, late = self.listen(ssh, alias, path + ".log")
         except (OSError, ValueError) as e:  # ValueError is a NUL in the alias
             self.message(f"Can't find out: {e.strerror if isinstance(e, OSError) else e}")
             return None
         finally:
             if ssh:
                 self.stop_probe(ssh)
-            if path:
-                with suppress(OSError):
-                    os.unlink(path)
-        return None if heard is None else read_failure(heard, alias, path, late)
+            if scratch:
+                shutil.rmtree(scratch, ignore_errors=True)
+        return None if own is None else read_failure(own, alias, path, late, around)
 
-    def listen(self, ssh: subprocess.Popen[bytes], alias: str) -> tuple[str | None, bool]:
-        """What ssh says until it ends, gets in or takes too long, which is what the second value says.
+    def listen(self, ssh: subprocess.Popen[bytes], alias: str, log: str) -> tuple[str | None, str, bool]:
+        """What ssh says until it ends, gets in or takes too long, which is what the last value says.
 
-        None instead of the text if they pressed Esc.
+        First what it wrote in its log, None if they pressed Esc. Then everything else, see read_failure().
         """
         assert ssh.stderr  # we asked for it
         pipe, heard, start = ssh.stderr.fileno(), b"", time.monotonic()
@@ -16601,16 +16651,19 @@ class App:
                 self.scr.refresh()
                 ready = select.select([pipe, 0], [], [], 0.5)[0]
                 if 0 in ready and self.ask() == ESC:
-                    return None, False
+                    return None, "", False
                 got = os.read(pipe, 65536) if pipe in ready else b""
                 heard = (heard + got)[:PROBE_MAX]
-                text = heard.decode("utf-8", "replace").replace("\r", "")
+                around = heard.decode("utf-8", "replace").replace("\r", "")
+                own = ""
+                with suppress(OSError), open(log, "rb") as f:
+                    own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r", "")
                 # something it started can hold the pipe open, so don't count on the end of it
                 over = not got and (pipe in ready or ssh.poll() is not None)
-                if over or probe_arrived(text) or len(heard) == PROBE_MAX:
-                    return text, False
-                if time.monotonic() - start > PROBE_WAIT * (1 + len(_JUMP.findall(text))):
-                    return text, True
+                if over or probe_arrived(own) or len(heard) == PROBE_MAX:
+                    return own, around, False
+                if time.monotonic() - start > PROBE_WAIT * (1 + len(jump_stops(own, around))):
+                    return own, around, True
 
     @staticmethod
     def stop_probe(ssh: subprocess.Popen[bytes]) -> None:
@@ -17330,7 +17383,9 @@ class App:
         if answer == "w":
             try:
                 # x, so it never replaces one that turned up meanwhile
-                with open(pub, "x", encoding="utf-8", errors="surrogateescape") as f:
+                with open(pub, "x", encoding="utf-8", errors="surrogateescape",
+                          opener=lambda name, flags: os.open(name, flags, 0o644)) as f:
+                    os.fchmod(f.fileno(), 0o644)
                     f.write(public.line + "\n")
             except OSError as e:
                 self.message(f"Can't write {tilde(pub)}: {e.strerror}. You can still use the key this time.")

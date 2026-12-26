@@ -48,9 +48,9 @@ def denied(user: str = "deploy", host: str = "10.0.0.5", methods: str = "publick
     return f"debug1: No more authentication methods to try.\n{user}@{host}: Permission denied ({methods}).\n"
 
 
-def read(text: str, **more: Any) -> m.Failure:
-    """read_failure() for a connection to web1."""
-    return m.read_failure(text.replace("\r", ""), "web1", **more)
+def read(own: str, around: str = "", **more: Any) -> m.Failure:
+    """read_failure() for a connection to web1. own is ssh's log, around what jump hosts and servers print."""
+    return m.read_failure(own.replace("\r", ""), "web1", around=around.replace("\r", ""), **more)
 
 
 def words(f: m.Failure, algorithm: str = "", **config: str) -> tuple[str, list[m.Try]]:
@@ -157,7 +157,7 @@ class ReadTests(unittest.TestCase):
 
     def test_silence_behind_a_jump_host_is_no_answer(self):
         # ssh words it the same when the jump host is still trying
-        f = read(START + JUMP.format("b") + IN.format("b") + "Connection timed out during banner exchange\n")
+        f = read(START + JUMP.format("b") + "Connection timed out during banner exchange\n", IN.format("b"))
         self.assertEqual(f.kind, "timeout")
 
     def test_which_setting_turns_it_off(self):
@@ -242,14 +242,14 @@ class ReadTests(unittest.TestCase):
 
     def test_proxy_command(self):
         f = read(START + "debug1: Executing proxy command: exec nosuch 10.0.0.5\n"
-                 "zsh:1: command not found: nosuch\n" + HUNG_UP)
+                 + HUNG_UP, "zsh:1: command not found: nosuch\n")
         self.assertEqual((f.kind, f.command, f.said), ("proxy", "nosuch 10.0.0.5", "zsh:1: command not found: nosuch"))
         self.assertIn("no program called nosuch", words(f)[0])
 
     def test_proxy_command_that_is_ssh(self):
         # its login failed, not ours
-        f = read(START + "debug1: Executing proxy command: exec ssh -W 10.0.0.5:22 gate\n" + denied("me", "gate") +
-                 HUNG_UP)
+        f = read(START + "debug1: Executing proxy command: exec ssh -W 10.0.0.5:22 gate\n" + HUNG_UP,
+                 denied("me", "gate"))
         self.assertEqual((f.kind, f.said), ("proxy", "me@gate: Permission denied (publickey)."))
 
     def test_something_else_on_the_port(self):
@@ -283,22 +283,41 @@ class ReadTests(unittest.TestCase):
 
     def test_jump_host_that_fails(self):
         # ssh starts at the far end, so the nearest one comes last
-        two = START + JUMP.format("inner") + START + JUMP.format("outer") + START
-        f = read(two + "ssh: connect to host 10.0.0.1 port 22: Connection refused\n" + HUNG_UP * 2)
+        own, two = START + JUMP.format("inner"), START + JUMP.format("outer") + START
+        f = read(own + HUNG_UP, two + "ssh: connect to host 10.0.0.1 port 22: Connection refused\n" + HUNG_UP)
         self.assertEqual((f.kind, f.host, f.via), ("refused", "outer", ""))
         self.assertIn("jump host on the way to web1", words(f)[0])
-        f = read(two + HELLO.format("o", 22, "ops") + IN.format("o") + HELLO.format("i", 22, "me") + denied("me", "i"))
+        f = read(own + HUNG_UP, two + HELLO.format("o", 22, "ops") + IN.format("o") + HELLO.format("i", 22, "me") +
+                 denied("me", "i"))
         self.assertEqual((f.kind, f.host, f.via), ("denied", "inner", "outer"))
-        self.assertFalse(m.probe_arrived(two + IN.format("o") + IN.format("i")))
-        self.assertTrue(m.probe_arrived(two + IN.format("o") + IN.format("i") + IN.format("web1")))
+        self.assertFalse(m.probe_arrived(own))
+        self.assertTrue(m.probe_arrived(own + IN.format("web1")))
+
+    def test_a_jump_host_cant_speak_for_others(self):
+        own = START + JUMP.format("evil")
+        fake = HELLO.format("bank", 22, "me").replace(PRINT, "SHA256:FORGED") + changed("/k", 2, "bank")
+        real = HELLO.format("evil.example", 22, "x")
+        for lie in (IN.format("evil") + fake, JUMP.format("other") + IN.format("evil") + fake + IN.format("web1"),
+                    "debug1: using hostkeyalias: bank\n" + fake):
+            f = read(own + HUNG_UP, real + lie + denied("x", "evil"))
+            self.assertIsNone(f.known, lie)
+            self.assertNotIn("FORGED", f.fingerprint)
+            self.assertNotEqual(f.kind, "works")
+        # its own changed key is still fine to forget
+        f = read(own + HUNG_UP, real + changed("/k", 2, "evil.example"))
+        self.assertEqual((f.kind, f.known, f.fingerprint), ("changed", ("/k", 2, "evil.example"), PRINT))
+
+    def test_a_welcome_text_is_no_log(self):
+        f = read(hello() + denied(), "debug1: using hostkeyalias: bank\n" + changed("/k", 2, "bank"))
+        self.assertEqual((f.kind, f.known), ("denied", None))
 
     def test_jump_host_that_gets_no_further(self):
         for reason, kind in (("connect failed: Connection refused", "refused"),
                              ("administratively prohibited: open failed", "forbidden"),
                              ("connect failed: Name or service not known", "name")):
-            f = read(START + JUMP.format("gate") + HELLO.format("g", 22, "ops") + IN.format("g") +
+            f = read(START + JUMP.format("gate") + HUNG_UP, HELLO.format("g", 22, "ops") + IN.format("g") +
                      "debug1: channel_connect_stdio_fwd: 10.0.0.5:22\n"
-                     f"channel 0: open failed: {reason}\nstdio forwarding failed\n" + HUNG_UP)
+                     f"channel 0: open failed: {reason}\nstdio forwarding failed\n")
             self.assertEqual((f.kind, f.host, f.via, f.address), (kind, "web1", "gate", "10.0.0.5"))
             self.assertIn("gate", words(f)[0])
 
@@ -339,7 +358,7 @@ echo "$@" >> "$FAKE_LOG"
 case " $* " in *" -v -N -T "*)
   cp "$5" "$HOME/probed"; echo "${{SSH_ASKPASS-none}} $SSH_ASKPASS_REQUIRE" > "$HOME/env"
   (: < /dev/tty) 2>/dev/null && echo tty >> "$HOME/env"
-  cat "$HOME/says" >&2; eval "$PROBE_DO"; exit 255;;
+  cat "$HOME/says" >> "$7"; [ ! -f "$HOME/around" ] || cat "$HOME/around" >&2; eval "$PROBE_DO"; exit 255;;
 esac
 echo kaboom >&2
 exit 255
@@ -417,8 +436,8 @@ class ScreenTests(FailedCase):
         t.until(lambda: "  User deploy\n  KexAlgorithms +diffie-hellman-group14-sha1\n" in self.text(), "not saved")
 
     def test_jump_host(self):
-        t = self.explain(START + JUMP.format("gate") + "ssh: connect to host 10.0.0.1 port 22: Connection refused\n",
-                         "gate refuses connections")
+        write(os.path.join(self.home, "around"), START + "ssh: connect to host 10.0.0.1 port 22: Connection refused\n")
+        t = self.explain(START + JUMP.format("gate") + HUNG_UP, "gate refuses connections")
         t.send("j\r", "> Address 10.0.0.1")
         self.assertIn("config > gate", t.redraw())
 

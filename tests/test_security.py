@@ -12,6 +12,7 @@ import unittest
 from unittest import mock
 
 from helpers import SCRIPT, doc, load, write
+from test_edit import EditCase
 from test_ui import UiCase
 
 m = load()
@@ -157,3 +158,32 @@ class HostileTextTests(UiCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HonestScreenTests(EditCase):
+    """What somebody else wrote has to be visible as what it is."""
+
+    def test_a_pasted_command_that_runs_something(self):
+        t = self.start("Host a\n")
+        many = " ".join(f"-o {o}" for o in (
+            "Compression=yes", "ForwardAgent=no", "ServerAliveInterval=5", "ServerAliveCountMax=3", "ConnectTimeout=9",
+            "TCPKeepAlive=yes", "HashKnownHosts=yes", "AddressFamily=inet", "LogLevel=ERROR", "VisualHostKey=yes",
+            "RequestTTY=yes", "Tunnel=no"))
+        t.send("a", "New host")
+        self.type(t, f"ssh {many} -o PermitLocalCommand=yes -o 'LocalCommand=touch /nowhere/x' u@srv.example")
+        t.wait_for("What it sets")
+        self.assertIn("touch /nowhere/x", t.redraw())
+        self.assertRegex(t.screen(), r"\.\.\. and \d+ more")
+
+    def test_a_form_feed_is_no_line_ending(self):
+        self.assertEqual(m.raw_lines(b"a\x0cb\r\nc\xe2\x80\xa8d\n"), ["a\x0cb", "c\u2028d"])
+        self.assertEqual((m.raw_lines(b""), m.raw_lines(b"a"), m.raw_lines(b"\n")), ([], ["a"], [""]))
+
+    def test_folders_on_the_way_are_private_too(self):
+        old = os.umask(0)
+        try:
+            m.make_dirs(os.path.join(self.home, "x/y/z"))
+        finally:
+            os.umask(old)
+        for part in ("x", "x/y", "x/y/z"):
+            self.assertEqual(os.stat(os.path.join(self.home, part)).st_mode & 0o777, 0o700, part)
