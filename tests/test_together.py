@@ -142,7 +142,8 @@ class ColumnTests(unittest.TestCase):
 
     def test_filter_finds_shared_users_and_keys(self):
         own = self.OWN.replace("a.x\n", "a.x\n  IdentityFile ~/.ssh/mine\n")
-        f = m.Finder(m.host_rows(doc(own + self.BOTH), []))
+        d = doc(own + self.BOTH)
+        f = m.Finder(m.host_rows(d, []), m.Order(d, "config", []))
         for text, names in (("user:sam", ["a", "b"]), ("key:work", ["a", "b"]), ("key:mine", ["a"])):
             with self.subTest(text):
                 self.assertEqual([r.alias for r in f.rows if r.alias and f.rank(r, f.words(text)) is not None], names)

@@ -40,7 +40,8 @@ Host *
 
 
 def finder(text: str) -> m.Finder:
-    return m.Finder(m.host_rows(doc(text), []))
+    d = doc(text)
+    return m.Finder(m.host_rows(d, []), m.Order(d, "config", []))
 
 
 def find(text: str, filter: str) -> list[str]:
@@ -98,14 +99,34 @@ class TermTests(unittest.TestCase):
         self.assertEqual(find(HOSTS, "key:second"), ["web"])
         self.assertEqual(find(HOSTS, "user: old"), ["old-web", "web-old"])
 
+    def test_user_and_key_from_elsewhere(self):
+        text = "Host a\n  HostName x\n\nHost b\n  User sam\n  IdentityFile ~/.ssh/mine\n\n" \
+               "Host c.lan\n\nHost *.lan\n  User pi\n\nHost *\n  User root\n  IdentityFile ~/.ssh/all\n"
+        self.assertEqual(find(text, "user:root"), ["a", "Defaults (Host *)"])
+        self.assertEqual(find(text, "user:pi"), ["c.lan", "*.lan"])
+        self.assertEqual(find(text, "user:sam"), ["b"])
+        self.assertEqual(find(text, "key:all"), ["a", "b", "c.lan", "Defaults (Host *)"])
+
+    def test_across_files(self):
+        with tempfile.TemporaryDirectory() as home:
+            work = write(os.path.join(home, "work"), "Host db\n  ProxyJump gate\n\nHost web\n\nHost *.in\n  User pi\n")
+            d = doc(f"Include {work}\n\nHost gate\n  ProxyJump outer\n\nHost a.in\n\nHost b\n  ProxyJump db\n\n"
+                    "Host *\n  User root\n")
+            sources = m.load_includes(d, home)[0]
+            f = m.Finder(m.host_rows(d, sources), m.Order(d, "config", sources))
+            for text, names in (("via:outer", {"db", "gate", "b"}), ("via:gate", {"db", "b"}), ("user:pi", {"a.in"}),
+                                ("user:root", {"db", "web", "gate", "b"})):
+                with self.subTest(text):
+                    self.assertEqual({r.alias for r in f.rows if r.alias and f.rank(r, f.words(text)) is not None}, names)
+
     def test_other_colons_are_text(self):
         self.assertEqual(find("Host a\n  HostName fe80::1\n\nHost b\n", "fe80::1"), ["a"])
 
     def test_reach_agrees_with_the_slow_way(self):
         d = doc("Port 1\n" + self.CHAIN + "\nHost a in.1 !b\n  Port 2\n\nHost * !a\n  Port 3\n")
-        f = m.Finder(m.host_rows(d, []))
+        f = m.Finder(m.host_rows(d, []), m.Order(d, "config", []))
         for r in f.rows:
-            self.assertEqual([b.index for b in f.reach(d, r.block, r.alias)],
+            self.assertEqual([b.index for b in f.reach(r)],
                              [b.index for b in m.relevant(d.blocks(), r.block, r.alias)], r.label)
 
 
@@ -127,6 +148,20 @@ class MarkTests(unittest.TestCase):
         self.assertEqual(self.marked("Host a\n  HostName b\n  User web\n", "web b"), [["b", "web"]])
         self.assertEqual(self.marked("Host a\n  User web\n", "user:we"), [["we"]])
         self.assertEqual(self.marked("Host abc\n", "ab bc"), [["ab", "c"]])
+
+    def test_from_elsewhere_fills_the_column(self):
+        f = finder("Host a\n  HostName x\n\nHost b\n  User sam\n\nHost *\n  User root\n  IdentityFile ~/.ssh/all\n")
+        widths, lines = f.layout(("Alias", "Address", "User", "Key"), 70)
+
+        def shown(n: int, filter: str) -> tuple[str, list[str]]:
+            """A row's text and what stands out in it."""
+            line = f.marked(f.rows[n], lines[id(f.rows[n])], widths, f.words(filter), 7)
+            parts = [(line, 0)] if isinstance(line, str) else line
+            return " ".join("".join(t for t, _ in parts).split()), [t for t, attr in parts if attr]
+        self.assertEqual(shown(0, "user:root"), ("a x root", ["root"]))
+        self.assertEqual(shown(0, "key:al"), ("a x all", ["al"]))
+        self.assertEqual(shown(0, "x"), ("a x", ["x"]))
+        self.assertEqual(shown(1, "user:sam key:all"), ("b sam all", ["sam", "all"]))
 
     def test_wide_and_folded(self):
         text = "Host a\n  HostName \u6f22\u5b57\u6f22\n  User xJose\u0301y\n"
@@ -426,9 +461,10 @@ class SpeedTests(unittest.TestCase):
         text = "".join(f"Host web{i}.prod-{i % 7}\n  HostName 10.0.{i % 256}.{i % 200}\n  User u{i % 9}\n"
                        f"  ProxyJump web{i // 2}.prod-{i // 2 % 7}\n" for i in range(5000))
         f = finder(text)
-        for word in ("web", "10.0", "via:web1"):
+        for word in ("web", "10.0", "via:web1", "user:u1"):
             for r in f.rows:
                 f.rank(r, f.words("via:"))  # works out the jumps
+                f.used_by(r)
             start = time.process_time()
             words = f.words(word)
             self.assertTrue([r for r in f.rows if f.rank(r, words) is not None])

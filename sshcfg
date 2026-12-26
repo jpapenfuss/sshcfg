@@ -2853,6 +2853,11 @@ class Order:
         walk(self.doc)
         return out if found else None
 
+    def all_for(self, alias: str) -> list[Block]:
+        """The same for any name, also one that no block lists."""
+        # its first block applies to everybody, and any that does will do
+        return self.near(self.doc, self.reach(self.doc, alias)[0], alias) or []
+
 
 def stand_in(doc: Document, edited: Mapping[str, bytes], ssh_dir: str, folder: str) -> tuple[Document, dict[str, str]]:
     """The config with its Include lines leading to edited files, so ssh can judge them before they're saved.
@@ -8419,35 +8424,38 @@ class Finder:
     # what can go before a colon. user and key are where the columns are, the others have none
     TERMS = ("via", "user", "key", "group")
 
-    def __init__(self, rows: list[Row]) -> None:
+    def __init__(self, rows: list[Row], order: Order) -> None:
         """Fold everything there is to search in once, typing a filter goes over all of it for every key."""
         self.rows = rows
+        self.order = order  # of the same files as the rows
         self.columns = {id(r): tuple(map(fold, r.text())) for r in rows}  # folded, like the notes
         self.notes = {id(r): fold(" ".join(r.note)) for r in rows}
         # the rest fills up as it's needed
-        # by document: all blocks, those with only plain aliases by alias, and the others
-        self.docs: dict[int, tuple[list[Block], dict[str, list[Block]], list[Block]]] = {}
-        self.hops: dict[tuple[int, str], list[str]] = {}  # by document and alias, only the direct ones
+        self.hops: dict[str, list[str]] = {}  # by alias, only the direct ones
+        self.vias: dict[int, list[str]] = {}  # by id() of the row, like the next one
+        self.gets: dict[int, tuple[list[str], list[str]]] = {}  # users and keys, see used_by()
+        # how many lines what a host gets from elsewhere can take in the preview
+        docs = {id(d): d for d in [order.doc] + [r.doc for r in rows]}
+        shared = [b for d in docs.values() for b in d.blocks()
+                  if b.kind == "preamble" or b.kind == "host" and not all(map(is_concrete, b.patterns))]
+        self.gets_up_to = max(1, sum(any(get_values(b, k) for b in shared) for k in ("proxyjump", "user", "identityfile")))
         self.layouts: dict[int, tuple[list[int], dict[int, str]]] = {}  # by screen width, just the last one
         # what ordered() last returned, and the order and history it was for
         self.listed: tuple[tuple[str, dict[str, tuple[float, int]]] | None, list[Row]] = (None, [])
 
-    def reach(self, doc: Document, block: Block, alias: str | None) -> list[Block]:
-        """Same as relevant(), without trying every block for every host."""
-        if id(doc) not in self.docs:
-            named: dict[str, list[Block]] = {}
-            blocks, loose = doc.blocks(), []
-            for b in blocks:
-                if b.kind == "host" and all(map(is_concrete, b.patterns)):
-                    for p in set(b.patterns):
-                        named.setdefault(p, []).append(b)
-                else:
-                    loose.append(b)
-            self.docs[id(doc)] = blocks, named, loose
-        blocks, named, loose = self.docs[id(doc)]
-        if not alias:
-            return relevant(blocks, block, alias)
-        return sorted(named.get(alias, []) + [b for b in loose if applies(b, alias)], key=lambda b: b.index)
+    def reach(self, row: Row) -> list[Block]:
+        """The blocks that decide what the row gets, in the order ssh reads them. From other files too."""
+        return self.order.near(row.doc, row.block, row.alias) or [row.block]
+
+    def used_by(self, row: Row) -> tuple[list[str], list[str]]:
+        """The users and the keys to find a row by: its own, and what it gets from wildcards and defaults."""
+        if id(row) not in self.gets:
+            users, keys = [row.user], list(row.keys)
+            for b in self.reach(row) if row.alias else []:
+                users += get_values(b, "user") if len(users) == 1 else []
+                keys += get_values(b, "identityfile")
+            self.gets[id(row)] = list(dict.fromkeys(filter(None, users))), list(dict.fromkeys(keys))
+        return self.gets[id(row)]
 
     @staticmethod
     def first_hops(blocks: list[Block]) -> list[str]:
@@ -8463,11 +8471,13 @@ class Finder:
         """Every host on the way to this one, folded."""
         def direct(name: str) -> list[str]:
             """The hops this name's own ProxyJump lists, without theirs."""
-            if (id(row.doc), name) not in self.hops:
-                self.hops[id(row.doc), name] = self.first_hops(self.reach(row.doc, row.block, name))
-            return self.hops[id(row.doc), name]
+            if name not in self.hops:
+                self.hops[name] = self.first_hops(self.order.all_for(name))
+            return self.hops[name]
 
-        way = direct(row.alias) if row.alias else self.first_hops([row.block])
+        if id(row) in self.vias:
+            return self.vias[id(row)]
+        way = self.first_hops(self.reach(row) if row.alias else [row.block])
         seen = {row.alias}
         out = []
         while way:
@@ -8477,6 +8487,7 @@ class Finder:
                 break
             seen.add(way[0])
             way = direct(way[0])
+        self.vias[id(row)] = out
         return out
 
     def words(self, text: str) -> list[tuple[str, str]]:
@@ -8493,8 +8504,8 @@ class Finder:
         out, columns = [], self.columns[id(row)]
         for term, word in words:
             if term:
-                has = self.via(row) if term == "via" else [columns[2]] if term == "user" else \
-                    [fold(row.group)] if term == "group" else [fold(v) for v in row.keys]
+                has = self.via(row) if term == "via" else [fold(row.group)] if term == "group" else \
+                    [fold(v) for v in self.used_by(row)[term == "key"]]
                 if not any(v and word in v for v in has):
                     return None
                 continue
@@ -8549,13 +8560,24 @@ class Finder:
         """The row's line with what matched standing out in attr.
 
         line and widths are from layout(), words from words(). A via: or group: match has no column to show it in.
+        What user: or key: found in the defaults or a wildcard fills the column, that's empty otherwise.
         """
-        columns, spans = row.text(), []
+        columns: tuple[str, ...] = row.text()
+        spans = []
+        folded = self.columns[id(row)]
+        for term, word in words:
+            at = self.TERMS.index(term) + 1 if term in ("user", "key") else 0
+            if at and word and not columns[at]:
+                got = next((v for v in self.used_by(row)[term == "key"] if word in fold(v)), "")
+                got = os.path.basename(got) if term == "key" else got
+                columns = (*columns[:at], got, *columns[at + 1:])
+        if columns != row.text():
+            line, folded = self.line(columns, widths), tuple(map(fold, columns))
         for term, word in words:
             if not word or term in ("via", "group"):
                 continue
             tries = [self.TERMS.index(term) + 1] if term else range(len(columns))
-            n = next((n for n in tries if word in self.columns[id(row)][n]), None)
+            n = next((n for n in tries if word in folded[n]), None)
             found = span(columns[n], word) if n is not None else None
             if n is None or not found:
                 continue
@@ -9557,10 +9579,14 @@ class App:
 
         doc is the file block is in. Just block if ssh only gets to that file for some hosts.
         """
+        return self.reading().near(doc, block, alias) or [block]
+
+    def reading(self) -> Order:
+        """The order ssh reads all files in, as they are now."""
         now = [self.main.lines[:], *(s.doc.lines[:] for s in self.sources)]
         if not self.order or self.order[0] != now:
             self.order = now, Order(self.main, self.config.target, self.sources)
-        return self.order[1].near(doc, block, alias) or [block]
+        return self.order[1]
 
     def setting_from(self, index: Index, key: str, alias: str | None) -> list[str]:
         """What a form's block gets for an option from elsewhere, see inherited()."""
@@ -11139,12 +11165,20 @@ class App:
                 return True
         return False
 
+    def home_of_new(self, row: Row | None) -> Document:
+        """The file a new host goes in: the highlighted one's if we can edit it, or else the config itself."""
+        if row and row.source and not self.locked(row.doc) and not _GENERATED.search(row.doc.top_comment()):
+            return row.doc
+        return self.main
+
     def add(self) -> None:
         """Ask for an alias or a whole ssh command, until one works or they back out. Then open the new host's form."""
         name = ""
         while True:
             group = self.group_here()
-            where = f" in {fit(group_titles(self.doc)[group], 20)}" if group is not None and group >= 0 else ""
+            into = [fit(group_titles(self.doc)[group], 20)] if group is not None and group >= 0 else []
+            into += [fit(self.file_name(self.doc), 30)] if self.away else []
+            where = f" in {', '.join(into)}" if into else ""
             name = self.prompt(f"New host{where}: alias, a short name you make up", name, "Alias",
                                "A short name you make up for this host, not the address or the user. "
                                "With the alias web1 you connect with: ssh web1. "
@@ -11271,7 +11305,7 @@ class App:
         first = next(iter(named))
         if not self.apply(self.in_group(change, *named), first, f"adding {len(named)} hosts", every=True):
             return False
-        self.focus, self.filter = next(r for r in self.rows if r.alias == first and not r.source), ""
+        self.focus, self.filter = next(r for r in self.rows if r.alias == first and r.doc is self.doc), ""
         if not self.note:
             self.message(f"Added {len(named)} hosts. S saves them, U takes them back.", good=True)
         return True
@@ -15973,7 +16007,7 @@ class App:
     def finder(self) -> Finder:
         """The Finder for the current rows, a new one after an edit."""
         if not self.found or self.found.rows is not self.rows:
-            self.found = Finder(self.rows)
+            self.found = Finder(self.rows, self.reading())
         return self.found
 
     def visible(self) -> list[Row]:
@@ -16071,7 +16105,10 @@ class App:
             ", read-only" * bool(self.locked(row.doc))
 
     def preview(self, row: Row) -> list[Text]:
-        """The bottom of the host list: note, settings, a jump host from elsewhere. At most PREVIEW lines."""
+        """The bottom of the host list: note, settings, a jump host from elsewhere. At most PREVIEW lines.
+
+        If that leaves room, also the user and key it gets from elsewhere, the columns only have its own.
+        """
         options, extra, note = row.block.options, [], self.note_preview(row)
         blocks = self.near(row.doc, row.block, row.alias)
         if row.alias and not get_values(row.block, "proxyjump"):
@@ -16089,6 +16126,11 @@ class App:
             lines.append([(ln.keyword + " ", self.dim), (ln.value, 0), *self.ignored(winner, row.doc)])
         if len(options) > room:
             lines[-1] = [(f"... {len(options) - room + 1} more, press E to see them", self.dim)]
+        for key in ("user", "identityfile") if row.alias else ():
+            if len(options) < room and not get_values(row.block, key):
+                got, where = inherited(row.doc, row.block, key, row.alias, blocks)
+                extra += [[(f"{FIELD[key].name} {', '.join(got)}, from {where}", self.dim)]] * bool(got)
+                room -= bool(got)
         return note + (lines + extra or [[("Nothing set.", self.dim)]])
 
     def run(self, find: str = "") -> None:
@@ -16143,7 +16185,7 @@ class App:
             # one line for both, the problems matter more
             above = "" if typing or self.filter or marked else "  ".join(filter(None, (self.problem_count(), order)))
             previews: dict[int, list[Text]] = {}  # same reason, and only for rows they get to
-            room = min(PREVIEW if self.scr.getmaxyx()[0] >= 20 else 2, max((len(r.block.options) + bool(r.alias) + min(len(r.note), NOTE_ROWS)
+            room = min(PREVIEW if self.scr.getmaxyx()[0] >= 20 else 2, max((len(r.block.options) + finder.gets_up_to * bool(r.alias) + min(len(r.note), NOTE_ROWS)
                                      for r in self.rows), default=0))
 
             def paint(item: Item | None) -> tuple[int, int, int, int]:
@@ -16227,7 +16269,7 @@ class App:
         elif key == "c" and row:
             self.in_file(row.doc, partial(self.copy, row))
         elif key == "a":
-            self.add()
+            self.in_file(self.home_of_new(row), self.add)
         elif key == "v":
             self.view(row and row.alias, row and row.block)
         elif key == "y" and row:

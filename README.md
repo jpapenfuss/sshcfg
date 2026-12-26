@@ -172,7 +172,7 @@ Press `/`, type part of the name and press `Enter`. The best match is on top and
 With several words all of them have to match, and the first one decides the order. What matched is underlined. `Ctrl-N` and `Ctrl-P` move while you type, in pickers and in the form's search too. `Tab` keeps the filter so you can use the other keys.
 
 - `via:bastion` finds the hosts you reach through `bastion`, also when the jump comes from your defaults or from another jump host. `via:` alone finds everything behind a jump host.
-- `user:root` and `key:id_work` look only at the user or the keys, all of a host's keys and not just the one in the list.
+- `user:root` and `key:id_work` look only at the user or the keys, all of a host's keys and not just the one in the list. They also find hosts that get theirs from your defaults or a wildcard, and show it in the column.
 - `group:prod` finds the hosts in a [group](#order-and-groups). `group:` alone finds every host that's in one.
 
 ### Recently used
@@ -206,7 +206,7 @@ Lines of four or more `#`, titles between dashes like `# --- work ---` and boxed
 
 Hosts from `Include`d files are in the list too, below the name of their file. You edit them like the others: changes go to the file the host is in, and one `S` saves everything, with a diff for each file. `U` and `H` cover all files.
 
-- `A`, `I` and `G` are for the config itself. `C` puts the copy next to the original, in the same file.
+- `A` adds to the file of the highlighted host. If that's one another program writes, or one you can't edit, the new host goes in the config itself. `I` and `G` are always for the config itself. `C` puts the copy next to the original, in the same file.
 - `M` takes a host into another file: go past the end of the list, or press `F` to pick one. The bottom of the screen says what that changes for ssh.
 - Renaming a host offers to update the hosts that jump through it, in any file. Deleting one warns about them.
 - Each file has its own backups, next to it. If several have some, `B` asks which ones you want to see.
@@ -636,7 +636,7 @@ compdef _sshcfg sshcfg
 ## Limits
 
 - `Match` blocks are read-only, and so are [some included files](#included-files).
-- The "from" and "ignored" notes in the form don't take `Match` blocks into account, and `via:` neither those nor included files. `V` does.
+- The "from" and "ignored" notes in the form, and the filter, don't take `Match` blocks into account. `V` does.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
 - `B` can delete backups over 1 MB, but not show or restore them.
 - The smallest usable terminal is 60x10. The help text needs a few more rows than that.
