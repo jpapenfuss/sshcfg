@@ -478,6 +478,17 @@ class IndentedTests(unittest.TestCase):
             d = doc(text)
             self.assertIn("# Port", "".join(ln.raw for ln in d.lines[d.blocks()[1].start:d.blocks()[1].end]))
 
+    def test_loose_comments_stay_loose(self):
+        d = doc("  Host a\n    Port 1\n  Host b\n\n  # loose\n")
+        m.delete_block(d, d.blocks()[2])
+        a = d.blocks()[1]
+        self.assertNotIn("loose", "".join(ln.raw for ln in d.lines[a.first:a.end]))
+
+    def test_unset_below_mixed_comments(self):
+        d = doc("  Host a\n  # mine\n    Port 1\n# his\n  Host b\n")
+        m.set_values(d, d.blocks()[1], "port", [])
+        self.assertEqual(m.get_note(d, d.blocks()[2]), ["his"])
+
     def test_new_note_and_copy_line_up(self):
         d = doc("  Host a\n    Port 1\n")
         m.set_note(d, d.blocks()[1], "ask Sam")

@@ -155,6 +155,22 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(f.kind, "mute")
         self.assertNotIn("machine is off", words(f)[0])
 
+    def test_silence_behind_a_jump_host_is_no_answer(self):
+        # ssh words it the same when the jump host is still trying
+        f = read(START + JUMP.format("b") + IN.format("b") + "Connection timed out during banner exchange\n")
+        self.assertEqual(f.kind, "timeout")
+
+    def test_which_setting_turns_it_off(self):
+        f = read(hello() + AUTH + offer("/k/a") + denied(methods="publickey,password"))
+        config = {"preferredauthentications": "publickey,password", "pubkeyauthentication": "no"}
+        self.assertEqual(words(f, **config)[1][0].key, "pubkeyauthentication")
+        f = read(hello() + offer("/k/a").replace(AUTH, "") + denied(methods="publickey,gssapi-with-mic"))
+        self.assertNotIn("password too", words(f, preferredauthentications="publickey")[0])
+        f = read(hello() + AUTH + 'Authenticated using "publickey" with partial success.\n' + denied(methods="password"))
+        said, tries = words(f, passwordauthentication="no")
+        self.assertIn("not to use one", said)
+        self.assertEqual(tries[0].key, "passwordauthentication")
+
     def test_shared_socket_that_cant_be(self):
         with tempfile.TemporaryDirectory() as folder:
             def trouble(path: str, master: str = "auto") -> str:

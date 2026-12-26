@@ -261,6 +261,17 @@ class CommandTests(IncludedCase):
         t.send("y", "U brings it back")
         self.assertEqual(self.saved(t).count("User admin"), 2)
 
+    def test_copy_of_one_left_out_over_there(self):
+        t = self.both("Host * !hop\n  ProxyJump hop\n", "Host hop\n  HostName h\n")
+        self.pick(t, "hop", "c")
+        t.wait_for("new alias")
+        self.type(t, "hop2")
+        t.wait_for("> Address")
+        t.send(ESC, "Enter connect")
+        t.send("s", "Save these changes to 2 files?")
+        t.send("y", "Saved 2 files")
+        self.assertIn("Host * !hop !hop2\n", read(self.work))
+
     def test_rename_follows_jumps_in_the_other_file(self):
         t = self.both(rest="Host a\n  ProxyJump db1\n")
         self.pick(t, "db1", "e")
@@ -887,13 +898,22 @@ class CutOffTests(IncludedCase):
         t = self.start(None, "Finish the save, or take it back?")
         t.send("f\r", "Done, everything is saved, except for ~/more.")
 
+    @no_root
+    def test_one_file_cant_be_read_now(self):
+        self.cut()
+        os.chmod(self.work, 0)
+        self.addCleanup(os.chmod, self.work, 0o600)
+        t = self.start(None, "Press Enter")
+        self.assertIn(b"can't read ~/work", t.out)
+        self.assertNotIn(b"delete", t.out)
+
     def test_one_we_cant_use(self):
         self.cut()
         folder = os.path.join(self.home, "state", "sshcfg")
         journal = next(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".journal"))
         os.chmod(journal, 0o644)
         t = self.start(None, "Press Enter")
-        self.assertIn(b"can't be used: others can change it", t.out)
+        self.assertIn(b"can't be used: it isn't private to you", t.out)
         self.assertIn(b"delete ~/state/sshcfg/save-", t.out)
         t.send("\r", "Q quit")
         self.change(t, "new", "Port", "7")

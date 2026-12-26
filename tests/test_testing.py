@@ -111,6 +111,18 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(self.judge(no.replace(",password", ""), pubkeyauthentication="false").text, "keys are turned off")
         self.assertEqual(self.judge(no.replace("publickey,", ""), passwordauthentication="no").text, "passwords are turned off")
 
+        half = self.MET + 'Authenticated using "publickey" with partial success.\r\nu@x: Permission denied (password).\r\n'
+        self.assertEqual(self.judge(half, preferredauthentications="publickey").text, "wants a password too")
+        self.assertEqual(self.judge(half).kind, "asks")
+        v = self.judge(self.MET + "u@x: Permission denied (publickey,gssapi-with-mic).\r\n", preferredauthentications="publickey")
+        self.assertNotIn("turns that off", v.why)
+
+    def test_broken_key_next_to_a_locked_one(self):
+        with tempfile.NamedTemporaryFile() as key:
+            v = self.judge(self.MET + f"debug1: Trying private key: /junk\r\nLoad key \"/junk\": error in libcrypto\r\n"
+                           f"debug1: Trying private key: {key.name}\r\nu@x: Permission denied (publickey).\r\n")
+            self.assertEqual(v.text, "needs a passphrase")
+
     def test_works_but_cant_share(self):
         v = self.judge(self.MET + 'Authenticated to x ([1.1.1.1]:22) using "publickey".\r\n', controlmaster="auto",
                        controlpath="/nowhere/at/all/x")

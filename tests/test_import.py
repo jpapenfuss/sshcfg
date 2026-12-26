@@ -129,6 +129,8 @@ class ReadTests(unittest.TestCase):
     def test_prompts_come_along(self):
         for prompt in ("$ ", "u@mac ~ % ", "\u279c  ~ ", "root@box:~# ", "~/src \u276f "):
             self.assertEqual(options(prompt + "ssh u@h.example.com"), {"hostname": ["h.example.com"], "user": ["u"]}, prompt)
+        for text in ("make deploy # ssh root@1.2.3.4", "cat x > ssh notes"):
+            self.assertIsNone(m._COMMAND.fullmatch(text))
 
     def test_friends(self):
         self.assertEqual(options("scp -rP 23 -i k *.txt jo@h:/a/*"),

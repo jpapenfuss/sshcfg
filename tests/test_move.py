@@ -250,11 +250,17 @@ class OrderTests(unittest.TestCase):
             self.assertIn(f"looks at {label}", maybe[0])
         self.assertEqual(changes("Host a\n  HostName x\nMatch originalhost a\n  Port 2\n", "a", 1), ({}, []))
 
+    def test_names_on_a_match_are_no_criteria(self):
+        for header in ("originalhost host1", "originalhost user", "!localuser host", "final originalhost tagged"):
+            self.assertEqual(changes(f"Host a\n  HostName x\n  User u\nMatch {header}\n  Port 2\n", "a", 1), ({}, []), header)
+        self.assertEqual(len(changes("Host a\n  HostName x\nMatch final host=h1\n  Port 2\n", "a", 1)[1]), 1)
+
     def test_taking_out_of_sendenv(self):
         found, _ = changes("Host a\n  SendEnv -LC_*\nHost *\n  SendEnv LANG LC_*\n", "a", 1)
         self.assertEqual(list(found.values()), [["a"]])
 
     def test_spelling_is_no_change(self):
+        self.assertEqual(changes("Host a\n  ConnectTimeout 60\nHost *\n  ConnectTimeout 1m\n", "a", 1), ({}, []))
         self.assertEqual(changes("Host a\n  LogLevel ERROR\nHost *\n  loglevel ERROR\n", "a", 1), ({}, []))
         self.assertEqual(m.share_value(m.parse_line("ServerAliveInterval 1m")), m.share_value(m.parse_line("ServerAliveInterval 60")))
 

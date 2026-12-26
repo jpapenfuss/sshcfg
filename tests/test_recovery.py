@@ -118,6 +118,10 @@ class MergeTests(unittest.TestCase):
         self.clash(base, "\n".join((A, C, "Host d\n")), "\n".join((A, C, "Host d\n", B)), "b")
         self.clash(ABC, "\n".join((A, C)), "\n".join((B, A, C)), "b")
 
+    def test_both_moved_a_wildcard(self):
+        wild, new = "Host *.corp\n  User old\n", "Host *.corp\n  User new\n"
+        self.clash("\n".join((A, wild, B, C)), "\n".join((wild, A, B, C)), "\n".join((A, B, C, new)), "*.corp")
+
     def test_same_heading_twice(self):
         base = "Host z\n\n#### WEB ####\nHost a\n"
         self.clash(base, base.replace("####\nHost", "####\nHost b\n\nHost"), base.replace("####\nHost", "####\nHost c\n\nHost"),

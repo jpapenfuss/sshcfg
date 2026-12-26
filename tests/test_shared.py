@@ -472,18 +472,23 @@ class FollowTests(SharedCase):
 
     def test_another_name_gets_other_settings(self):
         t = self.rename("Host db1\n  HostName h\n\nHost web*\n  User www\n", "db1", "web9")
-        t.wait_for("other shared settings go by its name: User www, was unset.")
+        t.wait_for("because of its name or its place in the file: User www, was unset.")
 
     def test_another_name_is_another_address(self):
         t = self.rename("Host db1\n  HostName %h.example.com\n", "db1", "db2")
         t.wait_for("db2 connects to db2.example.com, db1 to db1.example.com.")
+
+    def test_loses_one_wildcard_and_gains_another(self):
+        t = self.rename("Host web1\n  HostName h\n\nHost web*\n  User x\n\nHost db*\n  Port 99\n", "web1", "db1")
+        t.wait_for("db1 no longer gets the shared settings of web-*".replace("-", ""))
+        t.wait_for("Port 99, was unset")
 
     def test_copy_says_what_it_doesnt_get(self):
         t = self.start("Host web-1\n  HostName h\n\nHost web-*\n  User www\n")
         self.pick(t, "web-1", "c")
         t.wait_for("new alias")
         self.type(t, "app")
-        t.wait_for("app doesn't get the same as web-1, other shared settings go by its name: User unset, was www.")
+        t.wait_for("app doesn't get the same as web-1, because of its name or its place in the file: User unset, was www.")
 
     def test_delete(self):
         t = self.marked("d", self.LIST)
