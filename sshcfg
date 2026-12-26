@@ -7322,6 +7322,7 @@ class Store:
         self.copy = ""  # its path. write() can move it, so don't hold on to this
         self.lock = -1  # open file that holds the copy's lock, -1 for none
         self.finished = False  # the user saved or gave up what's in the copy
+        self.behind = False  # the last write() failed, so the copy still has what was there before
         self.resolve()
         if os.path.exists(self.target):
             if not os.path.isfile(self.target):
@@ -7396,7 +7397,7 @@ class Store:
         one in place, and being killed right then can leave half. If the copy or its folder is gone, starts a new one in
         the system's temp folder. OSError if nothing works.
         """
-        data = doc.to_bytes()
+        data, self.behind = doc.to_bytes(), True
         with signals_held():
             try:
                 try:
@@ -7407,6 +7408,7 @@ class Store:
                         f.truncate()
             except FileNotFoundError:
                 self._publish(data, None)
+        self.behind = False
 
     def modified(self, doc: Document) -> bool:
         """Unsaved edits? Compares bytes, so undoing them all counts as none."""
@@ -8027,7 +8029,8 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
         os.makedirs(config.dir, mode=0o700, exist_ok=True)
         # only two saves in the same instant could both get past this
         if os.path.lexists(Journal.name(config.target)):
-            raise SaveCutOff("an earlier save isn't finished. Restart sshcfg to sort it out")
+            raise SaveCutOff("an earlier save isn't finished. Restart sshcfg to sort it out. If that doesn't help and your "
+                             f"files look right, delete {tilde(Journal.name(config.target))}")
         swaps: list[Swap] = []
         temps: list[str] = []
         backups: list[str | None] = []
@@ -8081,7 +8084,11 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
 # Compared a block at a time. Two edits to different hosts go together, two to the same one never do.
 
 class Clash(Exception):
-    """Can't combine them. The text is what they both changed, for the user."""
+    """Can't combine them. The text is what they both changed, for the user, and names has the blocks it's about."""
+
+    def __init__(self, text: str, names: Iterable[str] = ()) -> None:
+        super().__init__(text)
+        self.names = list(names)
 
 
 class Piece(NamedTuple):
@@ -8187,7 +8194,7 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
                 i = at  # two neighbors deleted, along with the same empty line
             if i < at:
                 both = [n for n in names[0] if n in names[1]] or names[0] + names[1]
-                raise Clash(and_so_on(list(dict.fromkeys(both))) or "the lines between hosts")
+                raise Clash(and_so_on(list(dict.fromkeys(both))) or "the lines between hosts", dict.fromkeys(both))
             if i == at:
                 # new hosts in the same spot. Which goes first is a guess, so it can't matter
                 ours, others = ([p for p in e[3] if p.block and p.name not in [o.name for o in old[e[0]:e[1]]]]
@@ -8207,11 +8214,41 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
     for name, n in have.items():
         if n > max(h[name] for h in had):
             raise Clash(name)
+    # a move is a delete and an add, so the add can outlive a delete by the other one
+    there = [{p.name for p in ps if p.block} for ps in (old, *sides, pieces(doc))]
+    for name in sorted(there[0] & there[3]):
+        if name not in there[1] or name not in there[2]:
+            raise Clash(name)
+    # a heading goes with the host below it, and both can have put another one first
+    groups, had_groups = Counter(group_titles(doc)), [Counter(group_titles(d)) for d in docs]
+    for title, n in groups.items():
+        if n > max(h[title] for h in had_groups):
+            raise Clash(f"the group {title}")
     for name in set(had[1]) | set(had[2]):
         if name not in have and jumpers(doc, name) and not any(
                 name not in h and jumpers(d, name) for d, h in zip(docs[1:], had[1:])):
             raise Clash(name)
     return data
+
+
+def merge_over(base: bytes, mine: bytes, theirs: bytes) -> tuple[bytes, list[str]]:
+    """merge(), but mine wins on the blocks that both changed. Also returns the names of those.
+
+    Raises Clash if that's not enough, like when they deleted one.
+    """
+    lost: list[str] = []
+    old = [p for p in pieces(Document.from_bytes(base)) if p.block]
+    while True:
+        try:
+            return merge(base, mine, theirs), lost
+        except Clash as e:
+            names = [n for n in e.names if n not in lost]
+            now = pieces(Document.from_bytes(theirs))
+            if not names or any(sum(p.name == n for p in ps if p.block) != 1 for n in names for ps in (old, now)):
+                raise
+            back = {p.name: p.text for p in old if p.name in names}
+            theirs = "".join(back.get(p.name, p.text) if p.block else p.text for p in now).encode("utf-8", "surrogateescape")
+            lost += names
 
 
 # --- backups ---
@@ -9647,6 +9684,8 @@ class App:
             data = new.to_bytes()
         elif new:
             edited[next(p for p, d in self.files.items() if d is self.doc)] = new.to_bytes()
+        if data is None and self.config.behind:
+            data = self.main.to_bytes()
         if not edited and data is None:
             yield self.config.copy, lambda text: text
             return
@@ -10899,12 +10938,14 @@ class App:
         self.saved_all()
         kept = [tilde(b) for b in backups if b]
         self.message(f"Saved. Backup: {kept[0]}" if len(todo) == 1 and kept else
-                     f"Saved {len(todo)} files, with a backup next to each." if kept and len(todo) > 1 else "Saved.", good=True)
+                     f"Saved {len(todo)} files, with a backup next to each." if len(kept) == len(todo) > 1 else
+                     f"Saved {len(todo)} files. Backup: {few(kept)}" if kept else "Saved.", good=True)
         return True
 
     def saved_all(self) -> None:
         """After a save: edits count from here."""
         self.changed, self.saved = None, len(self.undos)
+        self.refresh_rows()  # a file that was gone is back, or its hosts would count as deleted
         self.carry_history()
 
     def may_replace(self, store: Store, doc: Document) -> str:
@@ -10950,6 +10991,8 @@ class App:
     def quit(self) -> bool:
         """Whether it's fine to leave. Asks about unsaved changes first, and saves them if they want that."""
         if not self.modified():
+            for store, _ in self.open_files():
+                store.finished = True  # a copy we couldn't update may still have an undone edit
             return True
         self.quitting = True  # a second ctrl-c cancels instead of asking again
         try:
@@ -11083,12 +11126,14 @@ class App:
                 todo: list[tuple[Document, bytes]] = []
                 for store, doc, old in parts:
                     name = self.call(store)
-                    now, new, clash = doc.to_bytes(), old.data, None
+                    now, new, clash = doc.to_bytes(), old.data, ""
                     if old.base is not None:
                         try:
-                            new = merge(old.base, old.data, now)
+                            new, lost = merge_over(old.base, old.data, now)
+                            if lost:
+                                clash = f"also {and_so_on(lost)}. Continuing undoes that, other changes stay"
                         except Clash as e:
-                            clash = str(e)
+                            clash = f"also {e}. Continuing undoes all of it. {summary(old.base, now)}"
                     if new == now:
                         continue
                     todo.append((doc, new))
@@ -11096,7 +11141,7 @@ class App:
                     said.append(f"{name}: " * far + f"{summary(now if old.base is None else old.base, old.data)}.")
                     diff += [[(tilde(store.target), curses.A_BOLD)]] * far + self.difference(now, new)
                     if clash:
-                        warnings.append([(f"{name} has changed since, also {clash}. Continuing undoes that.", self.warn)])
+                        warnings.append([(f"{name} has changed since, {clash}.", self.warn)])
                     elif old.base is None:
                         warnings.append([(f"Can't tell if {self.call(store, False)} changed since. If it did, continuing "
                                           "undoes that.", self.warn)])
@@ -11231,7 +11276,10 @@ class App:
         if self.store.gone():
             self.message(f"Something deleted {self.call(self.store, False)}. S creates it again.")
         elif live == self.doc.to_bytes():
-            self.save()  # says so
+            self.store.rebase(live)
+            if not self.modified():
+                self.saved_all()
+            self.message(f"{title} and has your edits in it now.", good=True)
         elif not self.store.modified(self.doc):
             why = self.refused(live)
             if why:
@@ -17499,10 +17547,16 @@ def settle_save(config: str) -> None:
     """If a save of several files got cut off, ask whether to finish it or take it back. config is the real path."""
     try:
         journal = Journal.find(config)
-    except (BlockingIOError, PermissionError):
-        return  # another sshcfg is at it right now, or it's not ours to touch
+    except BlockingIOError:
+        return  # another sshcfg is at it right now
     except (OSError, ValueError) as e:
-        fail(f"can't read {tilde(Journal.name(config))}, which a save left behind: {e}")
+        if not os.path.lexists(Journal.name(config)):
+            return  # we can't get into our own folder, so there's no telling and nothing in the way either
+        why = "others can change it" if isinstance(e, PermissionError) else e.strerror if isinstance(e, OSError) else e
+        fail(f"a save of several files got cut off, and what it left behind can't be used: {why}")
+        print(f"\nLook at your config and the files it includes. If they're right, delete {clean(tilde(Journal.name(config)))}\n"
+              "Until then sshcfg can only save one file at a time.")
+        input("Press Enter to go on. ")
         return
     if not journal:
         return
@@ -17516,8 +17570,9 @@ def settle_save(config: str) -> None:
             answer = input("Finish the save, or take it back? [f/t] ").strip().lower()
             if answer in ("f", "t"):
                 break
-        journal.settle(answer == "f")
-        print("Done, everything is saved." if answer == "f" else "Done, everything is as it was before the save.")
+        left = journal.settle(answer == "f")
+        print(("Done, everything is saved" if answer == "f" else "Done, everything is as it was before the save") +
+              (f", except for {clean(few([tilde(p) for p in left]))}." if left else "."))
     except OSError as e:
         fail(f"that didn't work: {e.strerror}. You can try again")
     finally:

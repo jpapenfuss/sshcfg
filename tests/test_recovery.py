@@ -5,6 +5,7 @@ import errno
 import itertools
 import os
 import random
+import re
 import signal
 import tempfile
 import unittest
@@ -83,6 +84,31 @@ class MergeTests(unittest.TestCase):
         text = ABC.replace("Port 1", "ProxyJump gone")
         self.both(text, text.replace("Port 2", "Port 20"), text.replace("Port 3", "Port 30"),
                   text.replace("Port 2", "Port 20").replace("Port 3", "Port 30"))
+
+    def test_deleted_and_moved(self):
+        # to a diff a move is a delete and an add, and only the delete is the same
+        base = ABC + "\nHost d\n"
+        self.clash(base, "\n".join((A, C, "Host d\n")), "\n".join((A, C, "Host d\n", B)), "b")
+        self.clash(ABC, "\n".join((A, C)), "\n".join((B, A, C)), "b")
+
+    def test_same_heading_twice(self):
+        base = "Host z\n\n#### WEB ####\nHost a\n"
+        self.clash(base, base.replace("####\nHost", "####\nHost b\n\nHost"), base.replace("####\nHost", "####\nHost c\n\nHost"),
+                   "WEB")
+
+    def over(self, mine: str, theirs: str) -> tuple[str, list[str]]:
+        text, lost = m.merge_over(ABC.encode(), mine.encode(), theirs.encode())
+        return text.decode(), lost
+
+    def test_mine_wins_only_where_both_changed(self):
+        mine, theirs = ABC.replace("Port 2", "Port 20"), ABC.replace("Port 2", "Port 5").replace("Port 3", "User x") + "\nHost d\n"
+        self.assertEqual(self.over(mine, theirs), (theirs.replace("Port 5", "Port 20"), ["b"]))
+        self.assertEqual(self.over("\n".join((A, C)), theirs),
+                         ("\n".join((A, C.replace("Port 3", "User x"), "Host d\n")), ["b"]))
+
+    def test_mine_cant_win_against_a_delete(self):
+        with self.assertRaises(m.Clash):
+            self.over(ABC.replace("Port 2", "Port 20"), "\n".join((A, C)))
 
     def test_line_endings_and_odd_bytes(self):
         base = ABC.replace("\n", "\r\n").encode() + b"# \xff\r\n"
@@ -409,6 +435,20 @@ class ScreenTests(EditCase):
         self.kill(self.edited())
         t = self.start(CONFIG.replace("User deploy", "User them"), "also web1. Continuing undoes that")
         t.send("v", "- User them")
+
+    def test_the_rest_of_what_changed_stays(self):
+        self.kill(self.edited())
+        t = self.start(CONFIG.replace("User deploy", "User them") + "\nHost new\n  Port 7\n", "undoes that, other")
+        t.send("c", "are back")
+        self.save(t)
+        self.assertEqual(self.text(), CONFIG.replace("10.0.0.5", "10.9.9.9") + "\nHost new\n  Port 7\n")
+
+    def test_says_what_goes_if_it_cant(self):
+        self.kill(self.edited("10.9.9.9"))
+        gone = re.sub(r"Host web1\n(  .*\n)+", "", CONFIG)
+        self.assertNotEqual(gone, CONFIG)
+        t = self.start(gone + "\nHost new\n  Port 7\n", "Continuing undoes all of it")
+        t.wait_for("Added: new")
 
     def test_several(self):
         one = self.edited()

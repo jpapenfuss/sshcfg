@@ -66,6 +66,32 @@ class SaveTests(IncludedCase):
                          (WORK.replace("Port 1", "Port 22"), self.full.replace("Port 5", "Port 6")))
         self.assertFalse([n for n in os.listdir(os.path.dirname(self.config)) if "journal" in n])
 
+    def test_deleted_and_saved_again(self):
+        t = self.both()
+        self.pick(t, "db1", "\r")
+        t.wait_for("used just now")
+        self.change(t, "db2", "Port", "22")
+        self.change(t, "a", "Port", "6")
+        os.unlink(self.work)
+        t.send("j", "Something deleted")
+        t.send("s", "is gone")
+        t.send("o", "Save these changes to 2 files?")
+        t.send("y", "Saved 2 files. Backup: ~/.ssh/.config.bak-")  # nothing to back up for the other one
+        screen = t.redraw()
+        self.assertIn("db1", screen)
+        self.assertIn("db2", screen)
+        self.assertIn('"db1"', read(os.path.join(self.home, "state", "sshcfg", "state.json")))
+
+    def test_somebody_else_made_the_same_edit(self):
+        t = self.both()
+        self.change(t, "db2", "Port", "22")
+        self.change(t, "a", "Port", "6")
+        write(self.work, WORK.replace("Port 1", "Port 22"))
+        t.send("j", "has your edits in it now")
+        self.assertNotIn("Save these", t.redraw())
+        self.assertIn("unsaved changes", t.redraw())  # the other file's
+        t.send("sy", "Saved. Backup: ~/.ssh/")
+
     def test_undo_goes_to_the_right_file(self):
         t = self.both()
         self.change(t, "db2", "Port", "22")
@@ -821,7 +847,7 @@ class ConsentTests(AppCase):
 
 
 class CutOffTests(IncludedCase):
-    def cut(self) -> None:
+    def cut(self, third: bool = False) -> None:
         """A save of both files that died after the first."""
         self.work = write(os.path.join(self.home, "work"), WORK)
         self.full = f"Include {self.work}\nHost a\n"
@@ -838,7 +864,9 @@ class CutOffTests(IncludedCase):
             m.Store._move = staticmethod(move)
             main, work = m.Store(self.config), m.Store(self.work)
             m.Store._move = staticmethod(move)
-            m.save_together(main, [(work, doc("Host new\n")), (main, doc(self.full + "Host b\n"))])
+            files = [(work, doc("Host new\n")), (main, doc(self.full + "Host b\n"))]
+            more = write(os.path.join(self.home, "more"), "Host c\n")
+            m.save_together(main, [(m.Store(more), doc("Host cc\n"))] * third + files)
             os._exit(1)
         os.waitpid(pid, 0)
 
@@ -852,6 +880,26 @@ class CutOffTests(IncludedCase):
             t.send(answer + "\r", "Q quit")
             self.assertEqual((read(self.work), self.text()), (work, self.full + more))
             t.close()
+
+    def test_says_what_it_left(self):
+        self.cut(third=True)
+        write(os.path.join(self.home, "more"), "Host by-hand\n")
+        t = self.start(None, "Finish the save, or take it back?")
+        t.send("f\r", "Done, everything is saved, except for ~/more.")
+
+    def test_one_we_cant_use(self):
+        self.cut()
+        folder = os.path.join(self.home, "state", "sshcfg")
+        journal = next(os.path.join(folder, n) for n in os.listdir(folder) if n.endswith(".journal"))
+        os.chmod(journal, 0o644)
+        t = self.start(None, "Press Enter")
+        self.assertIn(b"can't be used: others can change it", t.out)
+        self.assertIn(b"delete ~/state/sshcfg/save-", t.out)
+        t.send("\r", "Q quit")
+        self.change(t, "new", "Port", "7")
+        self.change(t, "a", "Port", "6")
+        t.send("sy", "Can't save: an earlier save isn't finished")
+        t.wait_for("delete ~/state")
 
 
 if __name__ == "__main__":
