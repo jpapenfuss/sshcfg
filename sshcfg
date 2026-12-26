@@ -4663,6 +4663,14 @@ def _origins(lines: list[tuple[Origin, bool]], values: dict[str, list[str]], nam
     found: dict[str, list[Origin | None]] = {}
     for key, got in values.items():
         mine = sure.get(key, [])
+        if len(mine) > len(got):  # ssh drops a line that's there twice
+            once: dict[str, Origin] = {}
+            for o in mine:
+                once.setdefault(" ".join(split_args(o.line.value)), o)
+            mine = list(once.values())
+        if key == "ignoreunknown" and mine and split_args(mine[0].line.value)[:1] == got:
+            found[key] = [mine[0]]  # we had to ask with our own
+            continue
         here: list[Origin | None] = []
         for n, value in enumerate(got):
             if not mine or value not in alone.get(key, []) or (not adds_up(key) and alone[key] != got):

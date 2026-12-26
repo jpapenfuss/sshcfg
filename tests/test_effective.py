@@ -41,6 +41,16 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual([self.origin(found, k) for k in ("user", "port", "compression", "loglevel")],
                          [(None, 1), (None, 4), (None, 7), None])
 
+    def test_a_line_thats_there_twice(self):
+        found = self.ask("Host a\n  LocalForward 80 a:80\n  LocalForward 81 a:80\nHost *\n  LocalForward 80 a:80\n"
+                         "  LocalForward 82 a:80\n")
+        self.assertEqual([self.origin(found, "localforward", f"{n} [a]:80") for n in (80, 81, 82)],
+                         [(None, 2), (None, 3), (None, 6)])
+
+    def test_ignore_unknown_too(self):
+        found = self.ask("IgnoreUnknown Foo\nHost a\n  Foo 1\n")
+        self.assertEqual(self.origin(found, "ignoreunknown"), (None, 1))
+
     def test_defaults_are_marked(self):
         found = self.ask("Host a\n  Compression yes\n  ForwardAgent no\n")
         default = {s.key: s.default for s in found.settings}
