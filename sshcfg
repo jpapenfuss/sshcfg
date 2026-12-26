@@ -2168,7 +2168,10 @@ def _titles(run: list[Line]) -> list[tuple[int, int, Line, str]]:
         if not found:
             at = max(at, inside) + 1
             continue
+        end += end == n < len(run)
         while end < len(run) and kinds[end] == "rule":
+            if len(run) > end + 2 and kinds[end + 1] != "rule" and kinds[end + 2] == "rule" and _title(run[end + 1], True):
+                break  # the top of the next box
             end += 1
         out.append((at, end, found, _title(found, True)))
         at = end
@@ -2309,11 +2312,13 @@ class MovePlan:
     Only good until the next edit.
     """
 
-    def __init__(self, doc: Document, moving: set[int], guests: Sequence[Part] = ()) -> None:
+    def __init__(self, doc: Document, moving: set[int], guests: Sequence[Part] = (), more: Iterable[str] = ()) -> None:
         """moving has the indexes of the blocks to move. They stay in file order, and end up next to each other.
 
         guests come from another file instead, that plan's moving. Then start is only where to begin looking.
+        more is as for name_lists().
         """
+        self.shared = {b.index for b in name_lists(doc.blocks(), more)}
         self.doc, self.parts, self.guests = doc, split_parts(doc), bool(guests)
         if guests:
             self.moving = [replace(p, lines=[self._ours(ln) for ln in p.lines], after=[], group=-1) for p in guests]
@@ -2333,6 +2338,10 @@ class MovePlan:
         """A line with the line ending this file uses."""
         return line if line.eol == self.doc.eol else parse_line(line.raw.rstrip("\r\n") + self.doc.eol)
 
+    def _is_host(self, part: Part) -> bool:
+        """Whether it's somebody's own block. What several share by name has to stay below those, like a wildcard."""
+        return bool(part.hosts) and not (part.block and part.block.index in self.shared)
+
     def group_at(self, at: int) -> int:
         """Which group a place is in, -1 for none. at is one of places()."""
         above = self.anchors[at - 1] if at else None
@@ -2341,7 +2350,7 @@ class MovePlan:
     def end_of(self, group: int) -> int:
         """The place below the last host of a group, -1 for no group. Wildcards there stay below it, or they'd win."""
         first = next((i + 1 for i, p in enumerate(self.anchors) if p.kind == "heading" and p.group == group), 0)
-        return max([i + 1 for i, p in enumerate(self.anchors) if p.group == group and p.hosts and (
+        return max([i + 1 for i, p in enumerate(self.anchors) if p.group == group and self._is_host(p) and (
             group >= 0 or not any(q.kind == "heading" for q in self.anchors[:i]))], default=first)
 
     def places(self, new: bool = False) -> list[int]:
@@ -2352,13 +2361,13 @@ class MovePlan:
         out, free = [], True
         for at in reversed(every):
             below = self.anchors[at] if at < len(self.anchors) else None
-            free = not below or below.kind == "heading" or (free and below.kind == "block" and not below.hosts)
+            free = not below or below.kind == "heading" or (free and below.kind == "block" and not self._is_host(below))
             out += [at] * free
         return out[::-1]
 
     def new_place(self) -> int:
-        """Where a new group goes to start with: below all hosts, but above the wildcards and defaults."""
-        last = max((i + 1 for i, p in enumerate(self.anchors) if p.hosts or p.kind != "block"), default=0)
+        """Where a new group goes to start with: below all hosts, but above shared settings and defaults."""
+        last = max((i + 1 for i, p in enumerate(self.anchors) if self._is_host(p) or p.kind != "block"), default=0)
         return next(at for at in self.places(True) if at >= last)
 
     def order(self, at: int) -> list[Block]:
@@ -2462,7 +2471,8 @@ class MovePlan:
                     above.after = part.after
             else:  # what sets a group apart stays, not what was between two hosts
                 usual = usual or (len(above.after) if above.kind == "block" else 0)
-                above.after = part.after
+                if above.lines:  # or the file starts with it
+                    above.after = part.after
             del parts[i]
         return parts, moving, met, usual or int(any(gaps))
 
@@ -12137,13 +12147,32 @@ class App:
                 self.message(gone, good=True)
             return
         lines: list[Text] = [ln.raw.rstrip("\r\n") for ln in delete_lines(self.doc, row.block)]
+        also = self.shared_with_nobody(gone_names, {index})
+        if also:
+            lines += ["", "And what only it still used:"]
+            lines += [ln.raw.rstrip("\r\n") for ln in also]
         if any(ln.key == "include" for ln in row.block.options):
             lines = ["This also removes an Include.", ""] + lines
         actions = {"y": "delete", "n": "cancel"}
         if self.confirm(f"Delete {row.label}?", warning + lines, actions) == "y" and self.apply(
                 lambda: self.follow_names(lambda: delete_block(
                     self.doc, self.doc.blocks()[index]), gone_names), None, f"deleting {row.label}", row):
-            self.message(gone, good=True)
+            self.message(gone + self.another_one([row.alias] if row.alias else []), good=True)
+
+    def shared_with_nobody(self, new: Mapping[str, list[str]], but: Container[int]) -> list[Line]:
+        """The shared settings that go along with the last host they're for. new is from leaving(), but the blocks that
+        go anyway."""
+        return [ln for b in name_lists(self.doc.blocks(), self.other_names())
+                if b.index not in but and all(new.get(p) == [] for p in b.patterns) for ln in delete_lines(self.doc, b)]
+
+    def another_one(self, names: list[str]) -> str:
+        """What to say if a deleted host has another block, "" if not."""
+        left = [r for r in self.rows if r.alias in names]
+        if not left:
+            return ""
+        header = left[0].block.header
+        where = f"in {tilde(left[0].source)}" if left[0].source else f"on line {self.doc.lineno(header)}" if header else "left"
+        return f" There's another {left[0].alias} {where}."
 
     # order and groups
 
@@ -12186,7 +12215,7 @@ class App:
         blocks = [b for b in self.doc.blocks() if b.index in moving]
         names = [block_label(b) or "a host without a name" for b in blocks]
         name = names[0] if len(names) == 1 else count_hosts(len(names))
-        home = plan = MovePlan(self.doc, moving)
+        home = plan = MovePlan(self.doc, moving, (), self.other_names())
         docs = {id(d): d for d in [self.main] + [s.doc for s in self.sources if s.listed]}
         # a block with an Include could end up in the file it includes, and take that out of the config
         stuck = any(ln.key == "include" for b in blocks for ln in b.options)
@@ -12209,7 +12238,8 @@ class App:
                 else:  # past the last place, or the first
                     to = n + 1 if key == curses.KEY_DOWN else n - 1 if key == curses.KEY_UP else None
                 if to is not None and to != n:
-                    plan = home if files[to] is self.doc else MovePlan(files[to], set(), home.moving)
+                    plan = home if files[to] is self.doc else MovePlan(
+                        files[to], set(), home.moving, listed_names(self.sources, files[to], self.main))
                     check, title = self.move_check(home, plan), ""
                     at = 0 if key == curses.KEY_DOWN else len(plan.anchors) if key == curses.KEY_UP else \
                         plan.end_of(-1) if plan.guests else plan.start
@@ -12225,8 +12255,9 @@ class App:
                     elif self.outlived(plan.doc):
                         return
                     if done:
-                        home = MovePlan(self.doc, moving)
-                        plan = MovePlan(plan.doc, set(), home.moving) if plan.guests else home
+                        home = MovePlan(self.doc, moving, (), self.other_names())
+                        plan = MovePlan(plan.doc, set(), home.moving, listed_names(
+                            self.sources, plan.doc, self.main)) if plan.guests else home
                         check = self.move_check(home, plan)
                 elif key in ENTER and self.keep_place(home, plan, check, at, title, name, rows[0]):
                     return
@@ -13146,7 +13177,9 @@ class App:
         names = [r.label for r in rows]
         lines += [", ".join(names)]
         lines += [f"The settings of {', '.join(doomed[i])} stay for {' '.join(rest[i])}." for i in sorted(keep)]
+        going = self.leaving(names, doomed)
         cut = [ln for i in doomed if i not in keep for ln in delete_lines(self.doc, blocks[i])]
+        cut += self.shared_with_nobody(going, doomed)
         if any(ln.key == "include" for ln in cut):
             lines.append([("This also removes an Include.", self.warn)])
         if cut:
@@ -13161,13 +13194,12 @@ class App:
                     delete_block(self.doc, blocks[i])
         was = row if row and self.is_marked(row) else None
         them = count_hosts(len(rows))
-        going = self.leaving(names, doomed)
         far = self.naming(going)
         if far and not all(map(self.open_file, far)):
             return
         if self.confirm(f"Delete {them}?", lines, {"y": "delete", "n": "cancel"}) == "y" and self.apply(
                 lambda: self.follow_names(change, going), None, f"deleting {them}", was):
-            self.message(f"Deleted {them}: {few(names)}. U brings them back.", good=True)
+            self.message(f"Deleted {them}: {few(names)}. U brings them back." + self.another_one(names), good=True)
 
     # settings several hosts share
 

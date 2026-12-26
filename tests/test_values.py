@@ -12,6 +12,12 @@ from test_edit import EditCase
 m = load()
 
 
+def refusal() -> str:
+    """What this ssh says about RefuseConnection x."""
+    return subprocess.run(["ssh", "-G", "-F", "/dev/null", "-o", "RefuseConnection=x", "h"], stdin=subprocess.DEVNULL,
+                          capture_output=True, text=True).stderr
+
+
 class NamesNobodyCanLookUp(unittest.TestCase):
     """A config is fine even if a name in it can't be resolved right now."""
 
@@ -114,7 +120,7 @@ class FormTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host a\n  UserKnownHostsFile ~/.ssh/kh2\n")
 
-    @since(9, 9)
+    @unittest.skipUnless("Bad configuration option" not in refusal(), "no RefuseConnection")
     def test_refused_on_purpose(self):
         t = self.start('Host a\n  RefuseConnection "moved to web2"\n')
         self.pick(t, "a", "v")
