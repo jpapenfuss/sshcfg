@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import unittest
+from unittest import mock
 
 from helpers import STUB, Tui, load, write
 from test_focus import ListCase
@@ -19,6 +20,15 @@ COPY = """\
 [ "$1" = -h ] && { echo '%s' >&2; exit 1; }
 printf '%%s\\n' "$*" >> "$FAKE_LOG.copy"
 eval "$COPY_DO"
+"""
+# sshcfg with $HOME as the account's home folder, which it is for everybody but these tests
+REAL_HOME = f"""\
+import os, sys
+sys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r})
+from helpers import load
+m = load()
+m.ssh_home = lambda: os.environ["HOME"]
+sys.exit(m.main(sys.argv[1:]))
 """
 ADDED = 'echo; echo "Number of key(s) added:        1"'
 # runs the remote command here, with SERVER as the home folder there
@@ -345,6 +355,51 @@ class DirectTests(InstallCase):
         t.send("s", "+ IdentityFile ~/.ssh/id_work")
 
 
+    def test_offers_to_set_it_if_the_hosts_own_is_gone(self):
+        """ssh doesn't fall back to its standard names once the config says something, even if that leads nowhere."""
+        standard = os.path.join(self.ssh_dir, "id_ed25519")
+        os.rename(self.key, standard)
+        os.rename(self.key + ".pub", standard + ".pub")
+        script = write(os.path.join(self.home, "home.py"), REAL_HOME)
+        for value in ("~/.ssh/id_work", "none"):
+            with self.subTest(value), mock.patch("helpers.SCRIPT", script):
+                shutil.rmtree(os.path.join(self.server, ".ssh"), ignore_errors=True)
+                t = self.begin(f"Host web1\n  IdentityFile {value}\n")
+                t.send("y", "Install a key")
+                t.send("i", "id_ed25519 is on web1 now")
+                t.send("n", "Use id_ed25519 for web1?")
+                t.send("y", "S saves")
+                self.save(t)
+                self.assertEqual([ln for ln in self.text().splitlines() if "none" in ln], [])
+                self.assertIn("IdentityFile ~/.ssh/id_ed25519", self.text())
+
+    def test_set_but_not_saved(self):
+        t = self.begin("Host web1\n  Port 22\n")
+        t.send("e", "Esc back")
+        self.pick(t, "Private keys")
+        t.wait_for("New key")
+        t.send("\r", "Only offer the chosen")
+        t.send("n", "Esc back")
+        t.send("\x1b", "Q quit")
+        t.send("y", "Save first?")
+        t.send("n", "Install a key")
+        t.send("i", "id_work is on web1 now")
+        t.send("n", "is set to use it, S saves that")
+
+    def test_through_a_link(self):
+        os.mkdir(os.path.join(self.home, "keys"))
+        for end in ("", ".pub"):
+            os.rename(self.key + end, os.path.join(self.home, "keys", "id_work" + end))
+            os.symlink("../keys/id_work" + end, self.key + end)
+        t = self.begin("Host web1\n  IdentityFile ~/keys/id_work\n")
+        t.send("K", "> Keys")
+        t.send("y", "Install id_work on")
+        t.send("\r", "Install a key on web1")
+        t.send("i", "id_work is on web1 now")
+        t.send("n", "> Keys")
+        self.assertNotIn("isn't set to use", t.redraw())
+
+
 class ConsentTests(InstallCase):
     """They agreed to run the commands in the config they opened, not to ones that turn up later."""
     def test_match_exec_added_from_outside(self):
@@ -381,6 +436,8 @@ class PickTests(InstallCase):
         os.unlink(self.key + ".pub")
         t = self.begin("Host a\n")
         t.send("y", "no key")
+        t.wait_for("Enter a path...")
+        t.send("\x1b[B\r", "File name for the new key")
 
     def test_never_a_private_key(self):
         shutil.copy(self.key, self.key + ".pub")

@@ -777,6 +777,9 @@ def _path(needed: str = "", full: bool = False) -> Callable[[str], str]:
         """Follow it the way ssh will, as far as that's possible without knowing the host."""
         if not text:
             raise ValueError("This takes the path to a file")
+        name = re.search(r"\$(\w+)", text)
+        if name:
+            raise ValueError(f"ssh only fills that in with braces: ${{{name[1]}}}")
         if "%" in text or "$" in text:
             return "ssh fills this in when it connects, so it can't be checked here"
         if not text.startswith("/") and (full or not text.startswith("~")):
@@ -3029,17 +3032,9 @@ def _key_info(pub: str) -> str:
 def find_keys(ssh_dir: str) -> list[Key]:
     """The private keys in a folder, sorted by name. Goes by what's in the file, any name will do."""
     keys = []
-    for name in sorted(os.listdir(ssh_dir)) if os.path.isdir(ssh_dir) else []:
-        path = os.path.join(ssh_dir, name)
-        if not os.path.isfile(path):  # opening a fifo would hang
-            continue
-        try:
-            with open(path, "rb", buffering=0) as f:  # just the header, never the key
-                head = f.read(100)
-        except OSError:
-            continue
-        if re.match(rb"-----BEGIN ([A-Z0-9]+ )*PRIVATE KEY-----", head):
-            keys.append((path, name))
+    with suppress(OSError):  # not there, or not ours to look at
+        keys = [(path, name) for name in sorted(os.listdir(ssh_dir)) for path in [os.path.join(ssh_dir, name)]
+                if KEY_HEADER.match(key_head(path))]
     if not keys:
         return []
     # here because it's slow to import. One ssh-keygen per key adds up, so run several at once
@@ -3159,12 +3154,15 @@ def known_users(doc: Document, sources: list[Source]) -> list[str]:
 
 # --- key files ---
 #
-# What the keys screen knows. Fingerprints come from the .pub files, a private key only gives up its first 100 bytes.
+# What the keys screen knows. Fingerprints come from the .pub files, a private key only gives up its first 100 bytes,
+# or the 100 where it starts if there's something on top of it.
 # Those say what cipher it's locked with, so we know about a passphrase without going any further in.
 
 KEY_NAMES = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA", "sk-ssh-ed25519@openssh.com": "ED25519-SK",
              "sk-ecdsa-sha2-nistp256@openssh.com": "ECDSA-SK"}
 KEY_HEADER = re.compile(rb"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY-----\s*")
+# openssl puts curve parameters or a description on top. ssh skips that, but not in its own format
+_LATE_HEADER = re.compile(rb"^-----BEGIN (?!OPENSSH )(?:[A-Z0-9]+ )*PRIVATE KEY-----", re.M)
 
 
 class PublicKey(NamedTuple):
@@ -3216,14 +3214,22 @@ def load_public(path: str) -> PublicKey | None:
 
 
 def key_head(path: str) -> bytes:
-    """The first bytes of a file, as many as find_keys() takes. Empty if there's no reading it."""
-    if not os.path.isfile(path):
+    """The first bytes of a private key, from where it starts. Of any other file just the first ones.
+
+    Empty if there's no reading it.
+    """
+    if not os.path.isfile(path):  # opening a fifo would hang
         return b""
     try:
         with open(path, "rb", buffering=0) as f:
-            return f.read(100)
+            head = f.read(100)
+            if KEY_HEADER.match(head):
+                return head
+            more = head + f.read(1 << 13)
     except OSError:
         return b""
+    late = _LATE_HEADER.search(more)
+    return more[late.start():][:100] if late else head
 
 
 def has_passphrase(head: bytes) -> bool | None:
@@ -3348,22 +3354,31 @@ class KeyFile:
             self.state, self.why = "not a key", "It doesn't look like a private key, so ssh can't use it."
 
 
+def _key_file(path: str) -> KeyFile:
+    """The row for a private key, nobody uses it yet."""
+    # % means something to ssh
+    return KeyFile(tilde(path).replace("%", "%%"), path, {}, key_head(path), load_public(path + ".pub"))
+
+
 def private_files(ssh_dir: str) -> dict[str, KeyFile]:
     """The private keys in a folder by path, the same ones find_keys() has."""
     found = {}
     with suppress(OSError):
         for name in sorted(os.listdir(ssh_dir)):
             path = os.path.join(ssh_dir, name)
-            head = key_head(path)
-            if KEY_HEADER.match(head):
-                # % means something to ssh
-                found[path] = KeyFile(tilde(path).replace("%", "%%"), path, {}, head, load_public(path + ".pub"))
+            if KEY_HEADER.match(key_head(path)):
+                found[path] = _key_file(path)
     return found
 
 
-def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row]) -> list[KeyFile]:
-    """Every private key in ssh_dir and every other one the config names, with who uses it. rows are host_rows()'s."""
+def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row],
+              more: Iterable[str] = ()) -> list[KeyFile]:
+    """Every private key in ssh_dir and every other one the config names, with who uses it.
+
+    rows are host_rows()'s. more are paths to list too, if there's a key.
+    """
     keys = private_files(ssh_dir)
+    keys.update((p, _key_file(p)) for p in sorted(more) if p not in keys and KEY_HEADER.match(key_head(p)))
     same: dict[tuple[int, int], KeyFile] = {}  # links, and other spellings where case doesn't matter
     for key in keys.values():
         with suppress(OSError, TypeError):
@@ -3377,7 +3392,7 @@ def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row
             return known[value]
         path, each = os.path.expanduser(value), re.search("%[^%dui]", value.replace("%%", "")) is not None
         if "%" in value or "${" in value:
-            host = first("hostname").replace("%h", name).replace("%%", "%") or name
+            host = (first("hostname").replace("%h", name).replace("%%", "%") or name).lower()  # ssh does that too
             filled = None if each and not name else fill_tokens(
                 value, name, {"hostname": [host], "user": [first("user") or local_user()],
                               "port": [first("port") or "22"]})
@@ -13625,12 +13640,12 @@ class App:
         # existing values keep their own spelling, even when we know the key
         rows: list[list[str]] = []  # name, value, info, and * if it's ticked
         for value in old:
-            known = next((k for k in found if k.path == os.path.expanduser(value)), None)
+            known = next((k for k in found if k.path == os.path.expanduser(value.replace("%%", "%"))), None)
             if known:
                 found.remove(known)
             info = known.info if known else "not found" if key_missing(value) else ""
             rows.append([known.name if known else value, value, info, "*"])
-        rows += [[k.name, tilde(k.path), k.info, ""] for k in found]
+        rows += [[k.name, tilde(k.path).replace("%", "%%"), k.info, ""] for k in found]
         at, touched = 0, None  # last row toggled
         dropped = None  # old keys that went without being unticked one by one
         if not rows:
@@ -13656,6 +13671,12 @@ class App:
                             continue
                         if path.endswith(".pub"):
                             self.message(f"That's the public half. Space unticks it, then enter {path[:-4]} instead.")
+                        there = next((i for i, r in enumerate(rows)
+                                      if os.path.expanduser(r[1]) == os.path.expanduser(path)), None)
+                        if there is not None:
+                            at = touched = there
+                            rows[at][3] = "*"
+                            continue
                         touched = at
                         rows.append([path, path, "not found" if key_missing(path) else "", "*"])
                 elif at == len(rows) + 1 and (key in ENTER or key == " "):
@@ -13680,7 +13701,8 @@ class App:
                                   bool(self.setting_from(index, field.key, alias)))
             return
         only = FIELD["identitiesonly"]
-        if not get_values(self.block(self.doc, index), only.key) and self.confirm(
+        if not get_values(self.block(self.doc, index), only.key) and not self.setting_from(index, only.key, alias) \
+                and self.confirm(
                 "Only offer the chosen keys?",
                 ["Otherwise ssh also tries any others in your ssh-agent.",
                  "Too many wrong ones and the server hangs up, so if unsure pick only these."],
@@ -15240,7 +15262,7 @@ class App:
                 self.floor = floor  # forms move it
                 if scanned is not self.rows:
                     scanned = self.rows
-                    keys = scan_keys(os.path.expanduser("~/.ssh"), self.doc, self.sources, self.rows)
+                    keys = scan_keys(os.path.expanduser("~/.ssh"), self.doc, self.sources, self.rows, self.made)
                     at = next((i for i, k in enumerate(keys) if (k.path or k.value) == on), at)
                 for k in keys:  # one without a .pub goes by its path, that's what ssh-add calls old ones
                     k.public = k.public or learned.get(k.path or "") or next(
@@ -15309,7 +15331,7 @@ class App:
                     scanned = None
                 elif key in ("a", "A"):
                     if silent:
-                        self.message(f"{silent} {self.agent_hint(off)}".strip())
+                        self.message(f"{silent} {self.agent_hint(socket, off)}".strip())
                         continue
                     before = inside
                     if now.public and now.public.text in inside:
@@ -15322,6 +15344,9 @@ class App:
                     came = [h for h in held if h.text not in before and not h.certificate]
                     if now.path and not now.public and len(came) == 1:
                         learned[now.path] = came[0]
+                    elif now.path and not now.public and said[1]:
+                        said = f"Your ssh-agent has {now.name}. Without its .pub there's no telling which one that is " \
+                            "in there, so A can't take it out again.", True
                     self.message(said[0], good=said[1])
                 elif key in ("y", "Y"):
                     self.send_key(now)
@@ -15329,10 +15354,8 @@ class App:
 
     def key_agent(self) -> tuple[str, str]:
         """The socket of the agent ssh asks for a host without its own Agent socket, and why there's none to ask."""
-        value = ""
-        for d in [self.main] + [s.doc for s in self.sources if s.listed]:
-            value = value or next((v for b in d.blocks() if applies(b, None)
-                                   for v in get_values(b, "identityagent") if v), "")
+        value = next((v for b in self.near(self.main, self.main.blocks()[0], None)
+                      for v in get_values(b, "identityagent") if v), "")
         if value.lower() == "none":
             return "", "Agent socket is none in your defaults, so ssh doesn't use an agent."
         if value and value != "SSH_AUTH_SOCK":
@@ -15342,8 +15365,10 @@ class App:
         return os.environ.get("SSH_AUTH_SOCK", ""), ""
 
     @staticmethod
-    def agent_hint(off: str) -> str:
-        """How to get an agent going. off is from key_agent(), when the config is why there's none."""
+    def agent_hint(socket: str, off: str) -> str:
+        """How to get an agent going. socket and off are from key_agent(), off when the config is why there's none."""
+        if socket != os.environ.get("SSH_AUTH_SOCK", "") and not off:
+            return f"Agent socket in your defaults says {tilde(socket)}, so start the program that belongs to."
         return "" if off else "To start one, quit, run: eval \"$(ssh-agent)\" and open sshcfg again from that window."
 
     @staticmethod
@@ -15406,7 +15431,8 @@ class App:
             help += fold("There's no .pub file next to it, so its fingerprint isn't known.")
         locked = has_passphrase(key.head)
         facts = [] if locked is None else ["Has a passphrase."] if locked else [
-            "No passphrase, so anybody who gets the file can use it."]
+            "No passphrase, but it only works with the hardware key it was made on." if key.public and "-SK" in key.public.kind
+            else "No passphrase, so anybody who gets the file can use it."]
         if key.public and not silent:
             facts.append("In your ssh-agent." if key.public.text in inside else "Not in your ssh-agent.")
         help += fold(" ".join(facts))
@@ -16397,7 +16423,7 @@ class App:
             pick = path and self.public_half(path)
             if not pick:
                 return False
-            others = [k for k in own if k != pick.path]
+            others = [k for k in own if os.path.realpath(k) != os.path.realpath(pick.path)]
             command, send, how = self.installer(alias, pick, values, others if found else None)
             answer = self.confirm(f"Install a key on {alias}", self.install_lines(alias, pick, found, how, unchecked),
                                   {"i": "install it", "o": "other key", "n": "cancel"})
@@ -16413,7 +16439,7 @@ class App:
             said = f"{alias} already had {pick.name}, and logging in with it works."
         else:
             said = self.offer_check(alias, pick, values, there)
-        self.offer_to_set(ready, pick, own if found else None, said)
+        self.offer_to_set(ready, pick, own if found else None, not self.names_keys(found), said)
         return True
 
     def saved_for_ssh(self, row: Row) -> Row | None:
@@ -16440,15 +16466,20 @@ class App:
             self.message(f"{row.alias} isn't in the config anymore.")
         return now
 
+    @staticmethod
+    def names_keys(found: Effective | None) -> bool:
+        """Whether the config says which keys to use, even if that's none. If not, ssh goes through its standard names."""
+        settings = [s for s in found.settings if s.key == "identityfile"] if found else []
+        return bool(settings) and (settings[0].default is not None or settings[0].origin is not None)
+
     def keys_for(self, row: Row, found: Effective | None) -> list[str]:
         """Paths of the keys the config sets for a host, if they exist. ssh's standard names don't count."""
         if not found:
             paths: list[str | None] = [os.path.expanduser(v) for v in get_values(row.block, "identityfile")]
         else:
-            settings = [s for s in found.settings if s.key == "identityfile"]
-            if settings and settings[0].default is None and not settings[0].origin:
+            if not self.names_keys(found):
                 return []
-            paths = [fill_tokens(s.value, found.name, found.values) for s in settings]
+            paths = [fill_tokens(s.value, found.name, found.values) for s in found.settings if s.key == "identityfile"]
         full = [os.path.expanduser(p) for p in paths if p and p.lower() != "none"]
         full = [p[:-4] if p.endswith(".pub") else p for p in full]
         return [p for p in dict.fromkeys(full) if os.path.isfile(p) or os.path.isfile(p + ".pub")]
@@ -16461,20 +16492,21 @@ class App:
         rows = [(tilde(p), _key_info(p + ".pub"), f"used for {alias}") for p in own]
         rows += [(k.name, k.info, "") for k in found]
         if not rows:
-            self.message("You have no key in ~/.ssh yet, and it takes one to log in without a password. "
-                         "ssh-keygen in a terminal makes one.")
-            return None
+            self.message("You have no key in ~/.ssh yet, and it takes one to log in without a password.")
         # the fingerprint is long, and what it's used for matters more
-        widths = column_widths([(name, info.split(" ")[0], used) for name, info, used in rows],
+        widths = column_widths([(name, info.split(" ")[0], used) for name, info, used in rows or [("", "", "")]],
                                self.scr.getmaxyx()[1] - 16)
         options = [(" " * GAP).join(pad(c, w) for c, w in zip((name, info.split(" ")[0], used), widths)).rstrip()
                    for name, info, used in rows]
-        n = self.choose("Which key?", options + ["Enter a path..."], None, "Install a key",
+        n = self.choose("Which key?", options + ["Enter a path...", "New key..."], None, "Install a key",
                         "Only the public half goes to the server, the .pub file. The private key stays here.")
         if n is None:
             return None
         if n < len(rows):
             return own[n] if n < len(own) else found[n - len(own)].path
+        if n > len(rows):
+            made = self.new_key(alias)
+            return os.path.expanduser(made) if made else None
         path = self.prompt("Path to a key", "~/.ssh/", "Install a key", "The private key or its .pub, either will do.")
         return re.sub(r"^~/\.ssh/(?=[~/])", "", path) if path else None  # typed after the prefill
 
@@ -16675,17 +16707,21 @@ class App:
             return f"{done}. Logging in with it works."
         return f"{done}. ssh got in with another key this time, so there's no telling if this one works."
 
-    def offer_to_set(self, row: Row, pick: Installing, own: list[str] | None, said: str) -> None:
+    def offer_to_set(self, row: Row, pick: Installing, own: list[str] | None, standard: bool, said: str) -> None:
         """Offer to put the key in the host's settings if ssh wouldn't use it there. Then say how it all went.
 
-        own are the keys it uses now, None if we don't know. said is about the install.
+        own are the keys it uses now, None if we don't know. standard: it has none set, so ssh goes through its
+        standard names. said is about the install.
         """
         good = "didn't work" not in said and "didn't start" not in said
-        standard = [os.path.join(ssh_home(), ".ssh", n) for n in STANDARD_KEYS]
-        # with no key set ssh goes through its standard names
-        used = own is None or pick.path in own or (not own and os.path.realpath(pick.path) in
-                                                   map(os.path.realpath, standard))
-        path = tilde(pick.path)
+        tried = [os.path.join(ssh_home(), ".ssh", n) for n in STANDARD_KEYS] if standard else own or []
+        used = own is None or os.path.realpath(pick.path) in map(os.path.realpath, tried)
+        path = tilde(pick.path).replace("%", "%%")  # % means something to ssh
+        old = get_values(self.block(row.doc, row.block.index), "identityfile")
+        if not used and good and any(os.path.realpath(os.path.expanduser(v.replace("%%", "%"))) ==
+                                     os.path.realpath(pick.path) for v in old):  # ssh only knows what's saved
+            self.message(f"{said} {row.alias} is set to use it, S saves that.", good=True)
+            return
         if used or not good:
             self.message(said, good=good)
             return
@@ -16700,7 +16736,7 @@ class App:
         if self.confirm(f"Use {pick.name} for {row.alias}?", lines, {"y": "use it", "n": "leave it"}) == "n":
             self.message(said, good=True)
             return
-        old = get_values(self.block(row.doc, row.block.index), "identityfile")
+        old = [v for v in old if v.lower() != "none"]
         if self.set_on(row, {"identityfile": old + [path]}) and not self.note:
             self.message(f"{said} {row.alias} uses it now. S saves that, U undoes it.", good=True)
 

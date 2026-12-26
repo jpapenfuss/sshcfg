@@ -71,6 +71,32 @@ class ReadingTests(Case):
                 path = keygen(f"{self.ssh}/{kind}{len(more) and more[1]}{len(secret)}", kind, secret, *more)
                 self.assertIs(m.has_passphrase(m.key_head(path)), bool(secret), path)
 
+    def test_something_on_top_of_a_pem(self):
+        """What openssl writes. ssh reads these, but nothing may be on top of its own format."""
+        plain = keygen(self.ssh + "/plain", "rsa", "", "-b", "2048", "-m", "PEM")
+        locked = keygen(self.ssh + "/locked", "rsa", "hunter22", "-b", "2048", "-m", "PEM")
+        own = keygen(self.ssh + "/own")
+        for path, key, secret in ((plain, True, False), (locked, True, True), (own, False, None)):
+            with open(path) as f:
+                text = f.read()
+            for top in ("\n", "Bag Attributes\n    friendlyName: me\n" + "x" * 200 + "\n"):
+                with self.subTest(path, top=top):
+                    write(path, top + text)
+                    os.chmod(path, 0o600)
+                    self.assertIs(m.has_passphrase(m.key_head(path)), secret)
+                    self.assertIs(path in [k.path for k in m.find_keys(self.ssh)], key)
+                    if not secret:
+                        run = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True)
+                        self.assertIs(run.returncode == 0, key)
+
+    def test_no_access_to_the_folder(self):
+        os.chmod(self.ssh, 0o300)
+        try:
+            if not os.access(self.ssh, os.R_OK):  # root may
+                self.assertEqual(m.find_keys(self.ssh), [])
+        finally:
+            os.chmod(self.ssh, 0o700)
+
     def test_unknown_passphrase(self):
         for head in (b"", b"hello", b"-----BEGIN OPENSSH PRIVATE KEY-----\nxx", b"-----BEGIN RSA PRIVATE KEY-----\n",
                      b"-----BEGIN OPENSSH PRIVATE KEY-----\n!!!!"):
@@ -348,6 +374,62 @@ class ScreenTests(EditCase):
         sock = self.agent()
         t = self.keys(TEXT + f"\nHost *\n  IdentityAgent {sock}\n")
         t.wait_for("holds no keys")
+
+    def test_agent_from_an_included_file(self):
+        """ssh goes by where the Include is, not by which file it's in."""
+        there = write(self.home + "/inc", "Host *\n  IdentityAgent /included\n")
+        d = doc(f"Include {there}\n\nHost *\n  IdentityAgent /main\n")
+        order = m.Order(d, "config", m.load_includes(d, self.ssh_dir)[0])
+        self.assertEqual(m.App.key_agent(mock.Mock(main=d, near=order.near)), ("/included", ""))
+
+    def test_dead_agent_from_the_defaults(self):
+        t = self.keys("Host a\n\nHost *\n  IdentityAgent ~/gone.sock\n", SSH_AUTH_SOCK=self.agent())
+        t.send("a", "start the program that belongs to")
+
+    def test_in_the_agent_without_a_pub(self):
+        sock = self.agent()
+        os.remove(self.ssh_dir + "/spare.pub")
+        subprocess.run(["ssh-add", "-q", self.ssh_dir + "/spare"], env={**os.environ, "SSH_AUTH_SOCK": sock}, check=True,
+                       capture_output=True)
+        t = self.keys(SSH_AUTH_SOCK=sock)
+        self.pick(t, "spare", "a")
+        t.wait_for("can't take it out again")
+
+    def test_new_key_outside_of_ssh(self):
+        os.mkdir(self.home + "/keys")
+        t = self.keys()
+        t.send("n", "File name")
+        self.type(t, "~/keys/id_new")
+        t.wait_for("Type of key")
+        t.send("\r", "Comment")
+        t.send("\r")
+        for ask in (b"Enter passphrase", b"same passphrase"):
+            t.until(lambda: ask in t.out, ask.decode())
+            t.pump(0.3)
+            t.send("\r")
+        t.wait_for("Made ")
+        t.send("h", "Use id_new for")
+
+    def test_picker_and_a_percent_in_the_name(self):
+        for end in ("", ".pub"):
+            os.rename(self.ssh_dir + "/spare" + end, self.ssh_dir + "/100%ok" + end)
+        t = self.start("Host a\n\nHost *\n  IdentitiesOnly yes\n")
+        t.send("e", "Esc back")
+        self.pick(t, "Private keys")
+        t.wait_for("New key")
+        t.send("\r", "100%%ok")
+        self.assertNotIn("Only offer", t.redraw())  # it's in the defaults already
+        self.pick(t, "Private keys")
+        t.wait_for("[*] 100%ok")
+
+    def test_picker_ticks_a_key_it_has(self):
+        t = self.start("Host a\n  IdentityFile ~/.ssh/id_work\n")
+        t.send("e", "Esc back")
+        self.pick(t, "Private keys")
+        t.wait_for("New key")
+        t.send("jj\r", "Path to")
+        t.send("id_work\r", "[*] id_work")
+        self.assertEqual(t.redraw().count("[*] "), 1)
 
     def test_no_agent(self):
         t = self.keys(SSH_AUTH_SOCK=self.home + "/nothing")
