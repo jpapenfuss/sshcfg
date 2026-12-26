@@ -621,7 +621,8 @@ class LiveTests(IncludedCase):
 
     def test_test_uses_the_edits(self):
         self.work = write(os.path.join(self.home, "work"), WORK)
-        t = self.start(f"Include {self.work}\nHost a\n", FAKE_DO='ssh -G "$@" | grep "^port" > "$HOME/port"')
+        t = self.start(f"Include {self.work}\nHost a\n", TMPDIR=self.home,
+                       FAKE_DO='ssh -G "$@" | grep "^port" > "$HOME/port"')
         self.change(t, "db2", "Port", "22")
         self.pick(t, "db2", "t")
         t.wait_for("With your unsaved changes.")
