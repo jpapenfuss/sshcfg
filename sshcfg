@@ -6150,7 +6150,7 @@ class Tester:
         # ssh pastes our path into a shell command for jump hosts, without quotes
         where = tempfile.gettempdir()
         safe = re.fullmatch(r"[\w/.+-]+", where, re.A)
-        self.dir = tempfile.mkdtemp(prefix="sshcfg-test-", dir=where if safe else "/tmp")
+        self.dir = scratch_dir("sshcfg-test-", where if safe else "/tmp")
         try:
             self.load(data, commands, edited)
         except BaseException:
@@ -6556,10 +6556,10 @@ def why_changed(before: Ledger, after: Ledger, name: str, key: str) -> str:
 class FarCheck:
     """OrderCheck for blocks that go to another file. Looks at what everybody gets before and after."""
 
-    def __init__(self, root: Document, ssh_dir: str, files: Mapping[str, Document], moved: list[Block]) -> None:
-        """root is the config, files the included ones by real path and moved the blocks."""
+    def __init__(self, root: Document, ssh_dir: str, files: Callable[[str], Document], moved: list[Block]) -> None:
+        """root is the config, files gives the included ones by real path, always the same one. moved are the blocks."""
         self.root, self.ssh_dir, self.files, self.moved = root, ssh_dir, files, moved
-        self.sources = load_includes(root, ssh_dir, files.__getitem__)[0]
+        self.sources = load_includes(root, ssh_dir, files)[0]
         self.before = Ledger(root, self.sources)
         known = every_name(root, self.sources)
         self.names = {n: n for n in known if self.before.twice or any(applies(b, n) for b in moved)}
@@ -6577,8 +6577,12 @@ class FarCheck:
     def changes(self, new: Mapping[int, Document]) -> tuple[dict[str, list[str]], list[str]]:
         """Like OrderCheck.changes(). new has the documents to use in place of others, by id()."""
         root = new.get(id(self.root), self.root)
-        after = Ledger(root, load_includes(root, self.ssh_dir, lambda path: new.get(
-            id(self.files[path]), self.files[path]))[0])
+
+        def read(path: str) -> Document:
+            """The new version, if there is one."""
+            doc = self.files(path)
+            return new.get(id(doc), doc)
+        after = Ledger(root, load_includes(root, self.ssh_dir, read)[0])
         out: dict[str, list[str]] = {}
         maybe: dict[str, None] = {}
         for name, keys in compare_gets(self.before, after, self.names).items():
@@ -7249,15 +7253,15 @@ class Store:
         raise BlockingIOError(errno.EWOULDBLOCK, "busy")
 
     @staticmethod
-    def traces(path: str) -> bool:
-        """Whether there may be a working copy of a file, for the ones nobody has opened yet. path is the real one."""
+    def traces(path: str) -> set[str]:
+        """The tokens of any working copies of a file, for one nobody has opened yet. path is the real one."""
         folder, name = os.path.split(path)
         tag = hashlib.sha256(os.fsencode(path)).hexdigest()[:12]
-        for where, start in ((folder, f".{name}.sshcfg"), (tempfile.gettempdir(), f".{name}.sshcfg-{tag}-")):
+        out = set()
+        for where, start in ((folder, f".{name}.sshcfg-"), (tempfile.gettempdir(), f".{name}.sshcfg-{tag}-")):
             with suppress(OSError):
-                if any(n.startswith(start) for n in os.listdir(where)):
-                    return True
-        return False
+                out |= {Store.token(n) for n in os.listdir(where) if n.startswith(start) and not n.endswith(".tmp")}
+        return out
 
     def leftovers(self) -> tuple[list[Leftover], bool, list[str]]:
         """Edits from sessions that died, newest first and locked, so forget() or release() each one.
@@ -7399,23 +7403,31 @@ class Leftover(NamedTuple):
     lock: int  # open file, forget() and release() close it
 
 
+SCRATCH = ".made-by-sshcfg"  # in every temp folder of ours, the name alone could be somebody else's
+
+
+def scratch_dir(prefix: str = "sshcfg-", where: str | None = None) -> str:
+    """A private folder for copies ssh gets to read, None for the system's temp folder. The caller removes it."""
+    folder = tempfile.mkdtemp(prefix=prefix, dir=where)
+    with open(os.path.join(folder, SCRATCH), "wb"):
+        pass
+    return folder
+
+
 def sweep_temp() -> None:
-    """Remove the folders in the system's temp folder that an sshcfg died over. They're only copies."""
-    folder = tempfile.gettempdir()
+    """Remove the scratch folders that an sshcfg died over. They only hold copies."""
+    where = tempfile.gettempdir()
     with suppress(OSError):
-        for name in os.listdir(folder):
-            if not re.fullmatch(r"sshcfg-(test-)?[a-z0-9_]{8}", name):
-                continue
-            path = os.path.join(folder, name)
+        for name in os.listdir(where):
+            path = os.path.join(where, name)
             with suppress(OSError):
+                if not name.startswith("sshcfg-") or not os.path.isfile(os.path.join(path, SCRATCH)):
+                    continue
                 st = os.lstat(path)
                 # tests can stay on screen for a while, the others only last as long as ssh takes
-                if st.st_uid != os.geteuid() or time.time() - st.st_mtime < (7 * 86400 if "test-" in name else 3600):
-                    continue
-                if stat.S_ISDIR(st.st_mode):
+                old = time.time() - st.st_mtime > (7 * 86400 if name.startswith("sshcfg-test-") else 3600)
+                if old and stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077:
                     shutil.rmtree(path, ignore_errors=True)
-                elif stat.S_ISREG(st.st_mode):
-                    os.unlink(path)
 
 
 # --- saving several files ---
@@ -8927,7 +8939,8 @@ class App:
     Every edit goes through apply(). Nothing touches the real config before save().
     """
     # defaults for what tests leave out when they skip __init__, or what's only known later
-    agreed: bool | None = None  # may ssh run the commands in Match exec? None if nobody asked. See validate()
+    said_yes: bool | None = None  # get it from agreed
+    vetted: frozenset[str] | None = None  # the lines that was about, see risky()
     recent: History | None = None  # which hosts got used, O sorts by it. Always there after __init__
     found: Finder | None = None  # get it from finder(), this one can be about old rows
     not_here: set[str] | None = None  # options this ssh doesn't have, once somebody wants the list
@@ -8962,7 +8975,6 @@ class App:
         self.scr = stdscr
         self.store = store
         self.config_arg = config_arg
-        self.agreed = agreed
         self.checked = agreed is not False  # did ssh get to look last time
         self.doc = store.load()  # the config as edited so far. Its lines get replaced, the Document stays
         self.note, self.note_good, self.note_bad = "", False, False  # set by message(), gone with the next key
@@ -8997,6 +9009,7 @@ class App:
         self.rejects = 0  # how many of mistakes() are ssh's
         self.counted: tuple[list[Row] | None, int, int] = None, 0, 0  # rows they're for, broken, worth a look
         self.refresh_rows()
+        self.agreed = agreed
         curses.raw()  # ctrl-c arrives as a key, and ssh still gets the real thing
         self.cursor(0)
         self.layers: list[Layer] = []  # bottom one first, the last one gets the keys
@@ -9036,6 +9049,36 @@ class App:
     def config(self) -> Store:
         """The store of the config itself."""
         return self.away[1] if self.away else self.store
+
+    @property
+    def agreed(self) -> bool | None:
+        """May ssh run the commands in Match exec? None if nobody asked, see validate().
+
+        They said yes to the commands there were. So look again every time, somebody may have added one since.
+        """
+        if self.said_yes and self.vetted is not None:
+            docs = [self.main] + [s.doc for s in load_includes(self.main, os.path.join(ssh_home(), ".ssh"), self.peek)[0]]
+            if self.risky(docs) - self.vetted:
+                self.said_yes = None
+        return self.said_yes
+
+    @agreed.setter
+    def agreed(self, answer: bool | None) -> None:
+        """A yes is for what's in the files right now, the first time."""
+        self.said_yes = answer
+        if answer and self.vetted is None:
+            self.vetted = self.risky([self.main] + [s.doc for s in self.sources])
+
+    @staticmethod
+    def risky(docs: Iterable[Document]) -> frozenset[str]:
+        """The lines that can make ssh run a command just from reading them, or read another file that does."""
+        return frozenset(ln.raw.strip() for d in docs for ln in d.lines if ln.key in ("include", "match")
+                         or "match" in re.sub(r"[\"'\\]", "", ln.raw).lower() and ln.kind != "comment")
+
+    def peek(self, path: str) -> Document:
+        """An included file as ssh gets to see it now: with our edits, or else from the disk. Doesn't hold on to it."""
+        store = self.stores.get(path)
+        return self.files[path] if store and store.modified(self.files[path]) else read_document(path)
 
     def open_files(self) -> list[tuple[Store, Document]]:
         """Every file that can have edits, the config first."""
@@ -9156,7 +9199,10 @@ class App:
         """
         if any(d is doc for _, d in self.open_files()):
             return True
-        path = next(p for p, d in self.files.items() if d is doc)
+        path = next((p for p, d in self.files.items() if d is doc), "")
+        if not path:
+            self.message("That file just changed on disk, try again.")
+            return False
         why = self.locked(doc)
         if why:
             self.message(f"{tilde(path)} is read-only here: {why}.")
@@ -9212,7 +9258,7 @@ class App:
         folder = ""
         try:
             if edited:
-                folder = tempfile.mkdtemp(prefix="sshcfg-")
+                folder = scratch_dir()
                 doc = self.main if data is None else Document.from_bytes(data)
                 try:
                     main, stands = stand_in(doc, edited, os.path.join(ssh_home(), ".ssh"), folder)
@@ -10334,8 +10380,7 @@ class App:
         True if the file now has everything, also when there was nothing to save. False if they backed out,
         ssh rejects it or it can't be written, and the edits are still here then.
         """
-        gone = self.config.gone()
-        todo = [(s, d) for s, d in self.open_files() if s.modified(d) or (gone and s is self.config)]
+        todo = [(s, d) for s, d in self.open_files() if s.modified(d) or s.gone()]
         if not todo:
             self.message("Nothing to save.")
             return True
@@ -10442,12 +10487,11 @@ class App:
     def step_works(self, done: Mapping[str, bytes]) -> bool:
         """For swap_order(): whether ssh takes the config with only some files saved. If it can't say, that's a yes."""
         far = {path: data for path, data in done.items() if path != self.config.target}
-        folder = tempfile.mkdtemp(prefix="sshcfg-")
+        folder = scratch_dir()
         try:
-            data, agreed = done.get(self.config.target), self.agreed
-            if data is None:
-                data = self.config.live()  # may have changed since they agreed to run what's in it
-                agreed = self.trust(data)
+            # the others come from the disk, and may have changed since they agreed to run what's in them
+            live = {s.target: s.live() for s, _ in self.open_files() if s.target not in done}
+            data, agreed = done.get(self.config.target) or live.get(self.config.target, b""), self.trust(*live.values())
             new, _ = stand_in(Document.from_bytes(data), far, os.path.join(ssh_home(), ".ssh"), folder)
             return not validate(self.config._temp(new.to_bytes(), folder), None, agreed)
         except (_BadInclude, NotChecked, OSError):
@@ -10544,9 +10588,15 @@ class App:
         sweep_temp()
         found, busy, unsure = self.config.leftovers()
         mine = [(self.config, self.main, old) for old in found]
+        away: dict[str, list[str]] = {}  # files we can't get at that may have some too, by token
         try:
             for path, doc in list(self.files.items()):
-                if self.locked(doc) or not Store.traces(path) or not self.open_file(doc, ask=False):
+                traces = Store.traces(path)
+                if not traces:
+                    continue
+                if self.locked(doc) or not self.open_file(doc, ask=False):
+                    for token in traces:
+                        away.setdefault(token, []).append(path)
                     continue
                 more, used, odd = self.stores[path].leftovers()
                 mine += [(self.stores[path], doc, old) for old in more]
@@ -10558,7 +10608,8 @@ class App:
             for n, parts in enumerate(sessions.values()):
                 left = len(sessions) - n
                 mine = [p for p in mine if p not in parts]
-                self.offer(parts, f", {left} left" if left > 1 else "")
+                self.offer(parts, f", {left} left" if left > 1 else "", away.pop(Store.token(parts[0][2].path), []))
+            unsure += [path for paths in away.values() for path in paths]
         finally:
             for store, _, old in mine:
                 store.release(old)
@@ -10570,16 +10621,19 @@ class App:
             self.message(f"{tilde(unsure[0])} may hold unsaved edits, or another sshcfg is using it. Can't tell here.")
         return True
 
-    def offer(self, parts: list[tuple[Store, Document, Leftover]], nth: str) -> None:
+    def offer(self, parts: list[tuple[Store, Document, Leftover]], nth: str, missing: list[str]) -> None:
         """Ask what to do with the edits of a session that died. Lets go of them, one way or the other.
 
-        parts has the files it had edits in, nth goes in the title, it says how many are left.
+        parts has the files it had edits in, nth goes in the title, it says how many are left. missing are files with
+        more of its edits that we can't bring back.
         """
         when = time.strftime("%Y-%m-%d %H:%M", time.localtime(max(old.when for *_, old in parts)))
         kept = False
         try:
             while True:
-                warnings: list[Text] = []  # on top, small screens only show the first few lines
+                # on top, small screens only show the first few lines
+                warnings: list[Text] = [[(f"There are more in {few([tilde(p) for p in missing])}, which sshcfg can't edit "
+                                          "now. Without those a host that was moving can get lost.", self.warn)]] if missing else []
                 said: list[Text] = []
                 after: list[Text] = []
                 diff: list[Text] = []
@@ -10676,16 +10730,10 @@ class App:
         """Make this what the file says."""
         self.doc.lines[:] = self.reuse(self.doc, data)
 
-    def trust(self, data: bytes, ours: bool = True) -> bool | None:
-        """agreed for a config from outside. They said yes to the commands in ours, not to ones somebody just added.
-
-        ours: data is the config itself, not the included file being edited.
-        """
-        def risky(doc: Document) -> set[str]:
-            return {ln.raw.strip() for ln in doc.lines if ln.key == "include" or ln.kind == "header" and ln.key == "match"}
-        doc, store = (self.main, self.config) if ours else (self.doc, self.store)
-        known = risky(doc) | risky(store.load())
-        return None if self.agreed and risky(Document.from_bytes(data)) - known else self.agreed
+    def trust(self, *versions: bytes) -> bool | None:
+        """agreed for when ssh gets to read these versions of our files too."""
+        docs = map(Document.from_bytes, versions)
+        return None if self.agreed and self.risky(docs) - (self.vetted or frozenset()) else self.agreed
 
     def check_as(self, new: Document, agreed: bool | None, also: tuple[str | None, ...] = ()) -> list[Problem]:
         """What ssh rejects with new in place of the file being edited. Raises NotChecked, or OSError if we can't write.
@@ -10701,7 +10749,7 @@ class App:
     def judge(self, data: bytes) -> tuple[list[Problem], bool]:
         """What ssh thinks of a version of this file that isn't ours yet, and whether it got to look."""
         try:
-            return self.check_as(Document.from_bytes(data), self.trust(data, self.doc is self.main)), True
+            return self.check_as(Document.from_bytes(data), self.trust(data)), True
         except (NotChecked, OSError):
             return [], False
 
@@ -10760,7 +10808,7 @@ class App:
     def load(self, live: bytes) -> None:
         """Switch to the version on disk. Only without unsaved edits to this file, and undo starts over."""
         before = list(self.doc.lines)
-        checked, agreed = self.judge(live)[1], self.trust(live, self.doc is self.main)
+        checked, agreed = self.judge(live)[1], self.trust(live)
         self.replace_all(live)
         try:
             self.store.write(self.doc)
@@ -10791,7 +10839,7 @@ class App:
 
     def combine(self, live: bytes, both: bytes) -> bool:
         """Our edits on top of the new version, as one step."""
-        agreed, self.agreed = self.agreed, self.trust(both, self.doc is self.main)
+        agreed, self.agreed = self.agreed, self.trust(both)
         if not self.apply(lambda: self.replace_all(both), None, every=True):
             self.agreed = agreed
             return False
@@ -11172,7 +11220,9 @@ class App:
         name = names[0] if len(names) == 1 else count_hosts(len(names))
         home = plan = MovePlan(self.doc, moving)
         docs = {id(d): d for d in [self.main] + [s.doc for s in self.sources if s.listed]}
-        files = [d for d in docs.values() if d is self.doc or not self.locked(d)]
+        # a block with an Include could end up in the file it includes, and take that out of the config
+        stuck = any(ln.key == "include" for b in blocks for ln in b.options)
+        files = [d for d in docs.values() if d is self.doc or not (stuck or self.locked(d))]
         check = self.move_check(home, plan)
         at, title = plan.start, ""  # title is for a group that isn't there yet
         with self.layer() as layer:
@@ -11182,7 +11232,8 @@ class App:
                     return
                 n = next(n for n, d in enumerate(files) if d is plan.doc)
                 if key in ("f", "F") and len(files) == 1:
-                    self.message("There's no other file it could go to.")
+                    self.message("Has an Include in it, so it stays in this file." if stuck else
+                                 "There's no other file it could go to.")
                     continue
                 if key in ("f", "F"):
                     to = self.choose("Move to a file", [self.file_name(d) for d in files], n, "Files",
@@ -11203,6 +11254,8 @@ class App:
                     if self.open_file(plan.doc):
                         with self.editing(plan.doc):
                             done = self.ask_rename(plan.group_at(at))
+                    elif self.outlived(plan.doc):
+                        return
                     if done:
                         home = MovePlan(self.doc, moving)
                         plan = MovePlan(plan.doc, set(), home.moving) if plan.guests else home
@@ -11219,7 +11272,9 @@ class App:
         if plan is home:
             order, ours = OrderCheck(self.doc, self.sources), {b.index for b in moved}
             return lambda at, title: order.changes(plan.order(at), ours)
-        far = FarCheck(self.main, os.path.join(ssh_home(), ".ssh"), self.files, moved)
+        # one can be new since we read the config
+        far = FarCheck(self.main, os.path.join(ssh_home(), ".ssh"), lambda path: self.files.get(path) or self.read_file(path),
+                       moved)
 
         def changes(at: int, title: str) -> tuple[dict[str, list[str]], list[str]]:
             """Try it on copies of both files."""
@@ -11247,7 +11302,7 @@ class App:
                 {"y": "move anyway", "n": "pick another place"}) == "n":
             return False
         if not self.open_file(plan.doc):
-            return False
+            return self.outlived(plan.doc)
         group = title or next(iter(plan.titles[plan.group_at(at):][:1]), "") * (plan.group_at(at) >= 0)
         was = plan.titles[plan.moving[0].group] if plan.moving[0].group >= 0 else ""
         what = f"{name} to {group}" if group and (title or group != was) else name
@@ -11272,6 +11327,10 @@ class App:
                 self.message(f"Moved {what}. U puts {them} back.{hint}", good=True)
             return True
         return False
+
+    def outlived(self, doc: Document) -> bool:
+        """Whether a file changed on disk and we read it again, so what's planned with this version is off."""
+        return doc is not self.main and not any(d is doc for d in self.files.values())
 
     def pick_place(self, layer: Layer, plan: MovePlan, check: Callable[[int, str], tuple[dict[str, list[str]], list[str]]],
                    at: int, title: str, name: str, files: list[Document]) -> tuple[int, Press]:
@@ -11604,7 +11663,7 @@ class App:
         problems: list[Problem] = []
         try:
             known = {p.text for p in self.problems}
-            problems = [p for p in self.check_as(new, self.agreed, (alias,)) if p.text not in known]
+            problems = [p for p in self.check_as(new, self.trust(new.to_bytes()), (alias,)) if p.text not in known]
         except NotChecked as e:
             if self.agreed is not False:
                 lines = [f"{NOT_CHECKED}: {e}", ""]
@@ -15795,8 +15854,10 @@ class App:
             row = rows[selected] if rows else None
             if self.rows is not shown:  # ctrl-c tried to save, and that read them again
                 self.focus = self.focus or (row and self.follow(row, shown))
-                if not self.focus:
+                # follow() can settle for whatever took its place, that's not what they pressed the key for
+                if self.held and row and (not self.focus or (self.focus.label, self.focus.source) != (row.label, row.source)):
                     self.held = None
+                    self.message(f"{tilde(row.source or self.config.target)} changed on disk, so that key did nothing.")
                 continue
             self.focus = row
             if key in ENTER:
