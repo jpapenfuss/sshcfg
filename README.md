@@ -345,7 +345,7 @@ The bottom of the screen says why and what to do. `Enter` goes to the setting, o
 
 - settings an earlier line overrides for every host they're meant for, also one in another file
 - key files that are missing, unreadable, a folder, or that others can read
-- hosts that jump through themselves or in a circle
+- hosts that jump through themselves or in a circle. sshcfg doesn't connect to those, ssh would start one process after the other
 - an address with a user, port or `https://` in it
 - aliases with a comma or `@`, or a `Host` line with nothing but `!` names
 - shared connections with no socket path, a missing folder for it, or the same socket for different hosts
@@ -451,7 +451,7 @@ The bottom of the screen says what a result means. `Enter` connects if that can 
 
 - It's a real login with your own ssh, so jump hosts, `Match` and included files count. It stops as soon as the server lets you in: no shell, no command, no forwards, no shared connection.
 - Unsaved changes count too, so you can test before you save.
-- ssh and sshcfg never ask for anything here. A host that wants a password or passphrase says so. If your agent confirms every use of a key, it still will.
+- ssh and sshcfg never ask for anything here. A host that wants a password or passphrase says so, and so does a jump host on the way. If your agent confirms every use of a key, it still will.
 - Unknown host keys are reported and never added.
 - Eight run at once, three per server or jump host. With more than five hosts it asks first: servers log every login, and some block you for a while after too many failed ones.
 - `works` means the login works. It doesn't check that a shell starts.
@@ -568,7 +568,7 @@ Dates come from the file names. If your clock was wrong when you saved, so is th
 - **Edits in place.** Only the lines you change are touched. Comments, order, indentation and options it doesn't know stay as they are.
 - **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first.
 - **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `B` lists them, see [Backups](#backups). They're never cleaned up on their own.
-- **Saves are atomic.** The new file is swapped in whole. With several files that's one swap each, see [If it gets killed](#if-it-gets-killed). If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version.
+- **Saves are atomic.** The new file is swapped in whole. With several files that's one swap each, see [If it gets killed](#if-it-gets-killed). If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version. The file keeps its permissions, except that nobody else gets to write. Access lists and extended attributes are lost.
 - **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error and the line, offers to open `$VISUAL`, `$EDITOR` or vi there, and checks again after.
 - **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the first few bytes, to recognize them.
 

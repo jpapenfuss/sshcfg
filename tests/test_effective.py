@@ -41,6 +41,7 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual([self.origin(found, k) for k in ("user", "port", "compression", "loglevel")],
                          [(None, 1), (None, 4), (None, 7), None])
 
+    @since(8, 0)
     def test_a_line_thats_there_twice(self):
         found = self.ask("Host a\n  LocalForward 80 a:80\n  LocalForward 81 a:80\nHost *\n  LocalForward 80 a:80\n"
                          "  LocalForward 82 a:80\n")

@@ -37,6 +37,7 @@ class SeveralValuesTests(unittest.TestCase):
 
 
 class LoopTests(Case):
+    @unittest.skipUnless(loops("Host b\n  ProxyJump b\n", "b"), "this ssh doesn't look for loops")
     def test_agrees_with_ssh(self):
         gw = "Host gw\n  HostName 203.0.113.1\n"
         for text, name in (
