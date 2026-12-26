@@ -196,6 +196,13 @@ class CommandTests(WaysCase):
     def test_a_forward_stays_on_this_machine(self):
         _, got = self.result("GatewayPorts yes\n", m.Way(port="5432:localhost:5432"))
         self.assertEqual(got["localforward"], ["[localhost]:5432 [localhost]:5432"])
+        args, _ = self.result("GatewayPorts yes\n", m.Way(port="http-alt:localhost:80"))
+        self.assertIn("localhost:http-alt:localhost:80", args)
+        for text, bare in (("80:h:80", True), ("http:h:80", True), ("0.0.0.0:80:h:80", False), ("*:80:h:80", False),
+                           ("[::]:80:h:80", False), (":80:h:80", False), ("/s:h:80", False)):
+            self.assertEqual(m.no_address(text), bare, text)
+        with self.assertRaises(ValueError):
+            m.way_forward("nosuchport:h:80")
 
     @since(9, 2)
     def test_ssh_refuses(self):

@@ -278,7 +278,8 @@ class Tui:
                "XDG_STATE_HOME": os.path.join(home, "state"),
                "PATH": path_dir + ":/usr/bin:/bin:/usr/sbin:/sbin",
                # these lead to the real shell history
-               "HISTFILE": "", "ZDOTDIR": "", "XDG_DATA_HOME": "", "SSH_AUTH_SOCK": "", **env}
+               "HISTFILE": "", "ZDOTDIR": "", "XDG_DATA_HOME": "", "SSH_AUTH_SOCK": "",
+               "VISUAL": "/nowhere", **env}  # or it offers to open theirs
         for name in ("LINES", "COLUMNS", "ESCDELAY"):
             env.pop(name, None)
         self.pid, self.fd = pty.fork()

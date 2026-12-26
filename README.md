@@ -338,7 +338,7 @@ ssh accepts a lot that can't work. When sshcfg finds some, a line above the host
    web2            jumps through bastoin, which isn't in your list
 ```
 
-The bottom of the screen says why and what to do. `Enter` goes to the setting, or asks which one if there are several. Where one fix is clearly right, `F` makes it. `U` undoes and `S` saves, as everywhere.
+The bottom of the screen says why and what to do. `Enter` goes to the setting, or asks which one if there are several. Where one fix is clearly right, `F` makes it, and for a key file that others can read that's its permissions. `U` undoes and `S` saves, as everywhere.
 
 **Doesn't work**
 
@@ -349,11 +349,14 @@ The bottom of the screen says why and what to do. `Enter` goes to the setting, o
 - aliases with a comma or `@`, or a `Host` line with nothing but `!` names
 - shared connections with no socket path, a missing folder for it, or the same socket for different hosts
 - `Keepalive misses` without `Keepalive interval`
+- `ForwardAgent` with something that's neither yes nor no
 
 **Worth a look**
 
 - jumps through a name that isn't in your list
 - a host that's set up twice, and copies that were never changed
+- two forwards on the same port
+- an `Include` that finds no file
 - `Only offer these keys` with no key to offer
 - a key setting that points at the `.pub` file, and missing keys in the defaults
 - trusting changed host keys, and forwarding your agent to every host
@@ -564,7 +567,7 @@ Dates come from the file names. If your clock was wrong when you saved, so is th
 - **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first.
 - **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `B` lists them, see [Backups](#backups). They're never cleaned up on their own.
 - **Saves are atomic.** The new file is swapped in whole. With several files that's one swap each, see [If it gets killed](#if-it-gets-killed). If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version.
-- **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error so you can fix the file by hand.
+- **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error and the line, offers to open `$VISUAL`, `$EDITOR` or vi there, and checks again after.
 - **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the first few bytes, to recognize them.
 
 ### If it gets killed
