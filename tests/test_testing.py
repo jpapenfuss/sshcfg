@@ -145,6 +145,24 @@ class VerdictTests(unittest.TestCase):
                 v = self.judge(gone, err, ["hop"])
                 self.assertEqual((v.kind, v.text), (kind, text))
 
+    def test_the_right_jump_host_gets_the_blame(self):
+        def said(err: str, hops: str = "one two", **values: str) -> tuple[str, str, str]:
+            v = self.judge("kex_exchange_identification: Connection closed by remote host\n", err, hops.split(), **values)
+            return v.text, v.why, v.key
+        through = "Authenticated to h ([1.1.1.1]:22) using \"publickey\".\n"
+        self.assertEqual(said(through * 2 + "Killed by signal 1.\n")[0], "hung up")
+        text, why, _ = said(through + "channel 0: open failed: connect failed: Connection refused\n")
+        self.assertIn("jump host not reachable", text)
+        self.assertIn("one works, but can't get to the next one, two", why)
+        self.assertIn("two works", said(through * 2 + "channel 0: open failed: connect failed: Connection refused\n")[1])
+
+    def test_a_proxy_command_that_chats(self):
+        v = self.judge("debug1: kex_exchange_identification: banner line 0: no session\n"
+                       "kex_exchange_identification: Connection closed by remote host\n", proxycommand="echo no session")
+        self.assertEqual((v.text, v.key), ("proxy command failed", "proxycommand"))
+        v = self.judge("debug1: kex_exchange_identification: banner line 0: HTTP/1.1 400 Bad\n")
+        self.assertEqual((v.text, v.key), ("not an ssh server", "port"))
+
     def test_a_banner_cannot_pass_a_test(self):
         banner = 'Authenticated to x ([1.1.1.1]:22) using "publickey".\n'
         v = self.judge(self.MET + "u@x: Permission denied (publickey).\r\n", banner)
@@ -229,6 +247,16 @@ class RealTests(unittest.TestCase):
             f"Host a b\n  IdentityFile {self.dir}/good\nHost a\n  ProxyJump jump\n"
             f"Host b\n  ProxyCommand ssh -o UserKnownHostsFile={self.dir}/known -W %h:%p -F {self.dir}/theirs jump\n")
         self.assertEqual(got, {"jump": "host key unknown", "a": "jump host key unknown", "b": "jump host key unknown"})
+
+    def test_a_forged_certificate_name(self):
+        # ssh logs that with its line breaks, before it looks at the key
+        for name in ("evil", "ca"):
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", f"{self.dir}/{name}"], check=True)
+        lie = 'x"\nAuthenticated to web ([10.0.0.1]:22) using "publickey".\nr'
+        subprocess.run(["ssh-keygen", "-q", "-s", f"{self.dir}/ca", "-I", lie, "-h", "-n", "x", f"{self.dir}/evil.pub"], check=True)
+        write(f"{self.dir}/evil.conf", f"HostKey {self.dir}/evil\nHostCertificate {self.dir}/evil-cert.pub\nStrictModes no\n"
+              "UsePAM no\nPidFile none\n")
+        self.assertEqual(self.run_tests(self.host("ok", conf="evil")), {"ok": "host key changed"})
 
     def test_what_a_jump_host_wants(self):
         known = f"{self.dir}/known"

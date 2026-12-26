@@ -7,6 +7,7 @@ import stat
 import subprocess
 import time
 import unittest
+from unittest import mock
 
 from helpers import SCRIPT, Tui, doc, load, write
 from test_edit import EditCase
@@ -69,11 +70,18 @@ class QuietTests(Case):
             self.none(second + "Host web\n  HostName web.x.com\n  ServerAliveCountMax 5\n"
                       "Host *.x.com\n  ServerAliveInterval 30\n")
 
+    def test_but_what_it_cant_bring_stays(self):
+        for second in ("CanonicalizeHostname yes\nCanonicalDomains x.com\n", "Match final host nas\n  Compression yes\n"):
+            for text in ("Host a\n  ProxyJump b\nHost b\n  ProxyJump a\n", "Host web\n  ServerAliveCountMax 5\n",
+                         "Host gw\n  HostName 1.2.3.4\nHost *\n  ProxyJump gw\n"):
+                self.assertTrue(self.one(second + text).broken)
+
     def test_a_match_can_tell_copies_apart(self):
         two = "Host a\n  HostName x.com\nHost b\n  HostName x.com\n"
         self.assertEqual(self.one(two).what, "have exactly the same settings")
         self.none(two + "Match originalhost b\n  Port 2222\n")
         self.none(two, "Host b\n  Port 2222\n")
+        self.assertTrue(self.find(two + "Match user root\n  Port 2222\n"))
 
     def test_unknown_token_in_a_key(self):
         path = self.key("a%b")
@@ -118,7 +126,8 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(login.options["hostname"], ["foo.bar.example.com"])
 
     def test_redirects_dont_end_it(self):
-        for text in ("ssh 2>/dev/null bob@foo", "ssh >log -p 22 bob@foo", "ssh bob@foo 2>&1 uptime"):
+        for text in ("ssh 2>/dev/null bob@foo", "ssh >log -p 22 bob@foo", "ssh bob@foo 2>&1 uptime",
+                     "ssh bob@foo > log-$(date +%F).txt", "ssh bob@foo > a,b"):
             self.assertEqual(m.read_command(text).name, "foo", text)
 
     def test_an_empty_bind_address(self):
@@ -134,8 +143,15 @@ class WayTests(WaysCase):
         self.assertEqual((plan.error, plan.notes), ("", []))
 
     def test_a_jump_that_leads_back(self):
-        plan = self.ways("Host web1\n  HostName h\nHost gate\n  HostName g\n  ProxyJump web1\n").plan(m.Way(jump="gate"))
-        self.assertIn("leads back here", plan.error)
+        text = "Host web1\n  HostName h\nHost gate\n  HostName g\n  ProxyJump web1\n"
+        self.assertEqual(self.ways(text).plan(m.Way(jump="gate")).error, "")  # web1 goes direct, so it ends there
+        text = text.replace("HostName h\n", "HostName h\n  ProxyJump gate\n")
+        for way in (m.Way(), m.Way(user="root"), m.Way(jump="gate")):
+            self.assertIn("leads back here", self.ways(text).plan(way).error)
+        self.assertEqual(self.ways(text).plan(m.Way(jump="none")).error, "")
+
+    def test_a_user_with_a_percent_sign(self):
+        self.result("Host web1\n  HostName h\n  User a%%b\n  IdentityFile ~/x\n", m.Way(key=self.new))
 
 
 class ScreenTests(EditCase):
@@ -157,7 +173,25 @@ class ScreenTests(EditCase):
     def test_a_circle_never_starts(self):
         t = self.start("Host a\n  HostName h\n  ProxyJump b\nHost b\n  HostName g\n  ProxyJump a\n")
         t.send("\r", "leads back here")
+        t.send("w", "leads back here")
+        t.send("\r", "ssh won't take this")
+        t.send("\x1b", "Q quit")
+        t.send("y", "leads back here")
         self.assertEqual(t.connects(), [])
+
+    def test_a_circle_from_a_match(self):
+        t = self.start("Host gw\n  HostName h\n\nMatch originalhost *\n  ProxyJump gw\n")
+        t.send("\r", "leads back here")
+        self.assertEqual(t.connects(), [])
+
+    def test_a_wildcard_alias_gains_something(self):
+        t = self.start("Host db-*\n  User postgres\n")
+        t.send("a", "New host")
+        self.type(t, "ssh 10.0.0.5")
+        t.wait_for("What it sets")
+        self.type(t, "db-1")
+        t.wait_for("doesn't get the same")
+        t.wait_for("User postgres, was unset")
 
     def test_a_key_with_a_percent_sign(self):
         path = os.path.join(self.ssh_dir, "a%b")
@@ -229,13 +263,56 @@ class FileTests(EditCase):
         t = self.start(None, "Unsaved edits from")
         self.assertIn("There are more in ~/extra", t.redraw())
 
+    def test_group_is_kept_or_shut_out(self):
+        path, temp = write(self.home + "/f", "x"), write(self.home + "/t", "x")
+        group = os.stat(path).st_gid
+        for fails, mode, want in ((False, 0o640, 0o640), (True, 0o640, 0o600), (True, 0o644, 0o644)):
+            with mock.patch.object(m.os, "chown", side_effect=OSError if fails else None) as chown, \
+                    mock.patch.object(m.os, "stat", side_effect=lambda p, *a, **k: mock.Mock(st_gid=group + (p == path))):
+                m._dress(temp, path, mode)
+            self.assertEqual(chown.call_args[0], (temp, -1, group + 1))
+            self.assertEqual(stat.S_IMODE(os.stat(temp).st_mode), want)
+
+    def test_no_warning_after_an_undone_move(self):
+        inc = write(self.home + "/extra", "Host x\n")
+        t = self.start(f"Include {inc}\n\nHost mv\n  HostName h\n")
+        self.pick(t, "mv", "m")
+        t.wait_for("Move mv")
+        t.send("f", "Move to a file")
+        t.send("j\r")
+        t.until(lambda: "Move to a file" not in t.redraw(), "file picked")
+        t.send("\r", "Moved mv")
+        folder = os.path.join(self.home, "state", "sshcfg")
+        there = lambda: [n for d, _, names in os.walk(self.home) for n in names if n.startswith("edits-")]
+        self.assertEqual(len(there()), 1, folder)
+        t.send("u", "Undid")
+        self.assertEqual(there(), [])
+
+    def test_edits_of_an_included_file_that_became_a_link(self):
+        inc = write(self.home + "/extra", "Host x\n  Port 1\n")
+        t = self.start(f"Include {inc}\n")
+        self.pick(t, "x", "e")
+        self.pick(t, "Port")
+        self.type(t, "2")
+        t.wait_for("unsaved changes")
+        self.crash(t)
+        os.mkdir(self.home + "/dots")
+        os.rename(inc, self.home + "/dots/extra")
+        os.symlink(self.home + "/dots/extra", inc)
+        t = self.start(None, "Unsaved edits from")
+        t.send("c", "edits are back")
+        t.send("s", "Port 2")
+        t.send("y", "Saved")
+        with open(self.home + "/dots/extra") as f:
+            self.assertEqual(f.read(), "Host x\n  Port 2\n")
+        self.assertTrue(os.path.islink(inc))
+
     def test_notes_dont_pile_up(self):
         with_state = os.path.join(self.home, "s")
         os.makedirs(with_state + "/sshcfg")
         path = write(with_state + "/sshcfg/edits-abc_1.json", json.dumps({self.home + "/gone": "x"}))
         old = time.time() - 9999
         os.utime(path, (old, old))
-        from unittest import mock
         with mock.patch.dict(os.environ, XDG_STATE_HOME=with_state):
             m.Session.sweep()
         self.assertFalse(os.path.exists(path))

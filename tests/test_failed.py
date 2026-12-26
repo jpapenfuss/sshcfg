@@ -316,6 +316,17 @@ class ReadTests(unittest.TestCase):
             self.assertEqual((f.fingerprint, f.address), ("", ""))
         self.assertEqual(len(m.jump_stops(hello() + JUMP.format("x") * 99, HELLO.format("a", 1, "b") + JUMP.format("y"))), 0)
 
+    def test_the_name_in_a_host_certificate(self):
+        real = HELLO.format("10.0.0.5", 22, "me").rpartition("debug1: Server host key")[0]
+        cert = f'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com {PRINT}, serial 0 ID "x"\n'
+        f = read(START + real + cert + "debug1: Server host key: ssh-ed25519 SHA256:FORGED\n" + changed("/k", 2))
+        self.assertEqual((f.kind, f.fingerprint, f.known), ("changed", PRINT, None))
+        self.assertFalse(any(t.forget for t in words(f)[1]))
+        lie = START + real + cert + IN.format("web1")
+        self.assertTrue(m.probe_arrived(lie))  # for now
+        self.assertFalse(m.probe_arrived(lie + changed("/k", 2)))
+        self.assertEqual(read(lie + changed("/k", 2)).kind, "changed")
+
     def test_the_name_has_to_be_in_the_config_too(self):
         lie = hello() + "debug1: using hostkeyalias: bank\n" + changed("/k", 2, "bank")
         self.assertIsNone(read(lie).known)

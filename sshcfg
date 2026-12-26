@@ -2577,6 +2577,17 @@ _ASKS = {"user": ("user",), "host": ("hostname",), "tagged": ("tag",),
          "exec": ("hostname", "user", "port", "proxyjump", "hostkeyalias")}
 
 
+def match_words(header: Line) -> set[str]:
+    """What a Match line asks, without the answers it wants."""
+    words, args = set(), split_args(header.value)
+    while args:
+        word, given, _ = args.pop(0).lower().lstrip("!").partition("=")
+        words.add(word)
+        if not given and word not in ("all", "canonical", "final"):
+            del args[:1]
+    return words
+
+
 def match_names(header: Line, words: Container[str]) -> list[list[str]]:
     """The patterns behind these words of a Match line, which are host or originalhost."""
     out, args = [], split_args(header.value)
@@ -2591,12 +2602,7 @@ def match_names(header: Line, words: Container[str]) -> list[list[str]]:
 
 def match_asks(header: Line) -> list[str]:
     """The options that decide whether a Match applies, as in share_key()."""
-    words, args = set(), split_args(header.value)
-    while args:
-        word, given, _ = args.pop(0).lower().lstrip("!").partition("=")
-        words.add(word)
-        if not given and word not in ("all", "canonical", "final"):
-            del args[:1]  # what it has to be
+    words = match_words(header)
     return list(dict.fromkeys(key for word, keys in _ASKS.items() if word in words for key in keys))
 
 
@@ -3716,7 +3722,7 @@ def shell_words(text: str) -> tuple[list[Word], bool]:
         ended = i < len(text) and text[i] in "\n;&|<>()"
         if i > start and not (ended and text[i] in "<>" and text[start:i].isdigit()):  # the 2 in 2>file
             words.append(Word(word, len(word) if fixed is None else fixed))
-        redirect = re.match(r"&?[<>]{1,2}(?:&\d|&-|[ \t]*[\w./~-]+)", text[i:]) if ended else None
+        redirect = re.match(r"&?[<>]{1,2}(?:&\d|&-|[ \t]*(?:\$\([^)]*\)|[^\s;&|<>()])+)", text[i:]) if ended else None
         if redirect and not text.startswith("<<", i):  # where the output goes, the command goes on behind it
             i += redirect.end()
             continue
@@ -4741,7 +4747,7 @@ def jump_chain(value: str, name: str,
             new.append((Hop(host or part, user, address, port, owner, got.get("proxycommand", [""])[0], "loop" in got), got))
         first, got = new[0]
         chain = [hop for hop, _ in new] + chain
-        if first.name in followed:
+        if first.name in followed and got.get("proxyjump", [""])[0].lower() not in ("", "none"):  # else it ends there
             chain[0] = first._replace(circle=True)
             break
         followed.add(first.name)
@@ -4982,6 +4988,8 @@ def way_flat(way: Way, got: dict[str, list[str]], usual: dict[str, list[str]], q
             value = value.replace(" [socks]:0", "")  # what ssh -G makes of a RemoteForward with just a port
             if key == "hostname":
                 value = value.replace("%", "%%")
+            elif key == "user":
+                value = literal_user(value)
             if key in FIELD and key not in RAW_KEYS and _rules(key) == ("single", None):
                 value = quote_arg(value)
             out += ["-o", f"{name}={value}"]
@@ -5101,9 +5109,22 @@ class Ways:
             return Plan(self.args(way, way_options(way, blind)), notes)
         return self.plans[way]
 
+    def no_circle(self, got: dict[str, list[str]]) -> None:
+        """Rejected if the jump hosts lead back to one another, ssh would start one after the other. got is what it says
+        about ours."""
+        def hop(host: str, args: tuple[str, ...]) -> dict[str, list[str]]:
+            """What ssh -G says about a jump host."""
+            run = _ssh_g([*self.no_dns, *(["-F", self.config] if self.config else []), *args, "--", host], self.commands)
+            return _read_g(run.stdout) if run.returncode == 0 else {}
+        with suppress(OSError, ValueError):
+            ring = next((h for h in jump_chain(got.get("proxyjump", [""])[0], self.alias, hop) if h.circle), None)
+            if ring:
+                raise Rejected(Problem(None, goes_around(ring)))
+
     def work_out(self, way: Way) -> Plan:
         """plan(), when ssh does answer. Raises Rejected or NotChecked."""
         if way == Way():
+            self.no_circle(self.now)
             return Plan(self.args(way, []))
         first = Way(user=way.user, jump=way.jump)
         start = self.ask(first, way_options(first, {})) if first != Way() else self.now
@@ -5112,15 +5133,7 @@ class Ways:
             start = {**self.ask(first, ["-o", clear] + way_options(first, {})), "clearallforwardings": ["yes"]}
         options = way_options(way, start)
         got, notes = self.ask(way, options), []
-        if way.jump not in ("", "none"):
-            def hop(host: str, args: tuple[str, ...]) -> dict[str, list[str]]:
-                """What ssh -G says about a jump host."""
-                run = _ssh_g([*self.no_dns, *(["-F", self.config] if self.config else []), *args, "--", host], self.commands)
-                return _read_g(run.stdout) if run.returncode == 0 else {}
-            with suppress(OSError, ValueError):
-                ring = next((h for h in jump_chain(way.jump, self.alias, hop) if h.circle), None)
-                if ring:
-                    raise Rejected(Problem(None, goes_around(ring)))
+        self.no_circle(got)
         if way.user and got.get("user") != [way.user]:
             notes.append(f"ssh makes {got.get('user', ['something else'])[0]} of that user.")
         if way.key and set(self.offered(got)) != {way.key}:
@@ -5298,7 +5311,9 @@ class Survey:
         others = [b for s in sources for b in s.doc.blocks()]
         self.included = Reach([b for b in others if b.kind != "match"])
         self.matched = [b for b in self.blocks + others if b.kind == "match"]
-        self.twice = full_names(doc, sources) or any("final" in b.header.value.lower() for b in self.matched if b.header)
+        self.domains = [d for ln in doc.lines + [ln for s in sources for ln in s.doc.lines] if ln.key == "canonicaldomains"
+                        for d in split_args(ln.value)] if full_names(doc, sources) else []
+        self.twice = full_names(doc, sources) or any("final" in match_words(b.header) for b in self.matched if b.header)
         self.anywhere = {ln.key for b in self.matched + others for ln in b.options}  # in a Match or an included file
         self.names = list(dict.fromkeys(p for b in self.blocks for p in b.patterns if is_concrete(p)))
         self.uses: dict[int, list[str]] = {}  # line to the names and wildcards it works for
@@ -5353,8 +5368,17 @@ class Survey:
     def elsewhere(self, key: str, names: list[str]) -> bool:
         """Whether a Match block or an included file may set it for one of them. Or a Host with the full name, if ssh
         goes over the config twice."""
-        if self.twice and any(ln.key == key for b in self.blocks for ln in b.options):
-            return True
+        for b in self.blocks if self.twice else []:
+            if b.kind == "host" and b.patterns != ["*"] and any(ln.key == key for ln in b.options):
+                for n in names:
+                    if not is_concrete(n):
+                        if not all(map(is_concrete, b.patterns)):
+                            return True
+                        continue
+                    address = ((self.value(n, "hostname") if n in self.gets else "") or n).replace("%h", n).lower()
+                    if not host_matches(b.patterns, n) and any(host_matches(b.patterns, a) for a in [
+                            address, *(f"{address}.{d}" for d in self.domains)]):
+                        return True
         if key in self.anywhere:
             wild = not all(map(is_concrete, names))  # could be any host in there
             return wild or any(ln.key == key for b in self.matched for ln in b.options) or any(
@@ -5918,7 +5942,7 @@ def _find_risks(s: Survey) -> Iterator[Finding]:
 
 def _find_copies(s: Survey) -> Iterator[Finding]:
     """Hosts that differ in nothing but the name, probably copied and never finished."""
-    if any(b.options for b in s.matched):
+    if any(b.options and b.header and match_words(b.header) & {"host", "originalhost", "exec"} for b in s.matched):
         return  # it could tell them apart
     alike: dict[Hashable, list[Block]] = {}  # by their own options and the other blocks that apply
     for b in s.blocks:
@@ -6063,6 +6087,7 @@ PROBE_FIRST = ("BatchMode yes", "ConnectionAttempts 1", "ControlMaster no", "Con
                "ClearAllForwardings yes", "PermitLocalCommand no", "UpdateHostKeys no", "AddKeysToAgent no",
                "ForwardAgent no", "ForwardX11 no")
 PROBE_LAST = "ConnectTimeout 15"  # at the bottom, so theirs wins
+SETTLE = 0.4  # seconds to see if ssh stays logged in, see probe_arrived()
 PROBE_WAIT = 25  # seconds for each stop on the way
 PROBE_MAX = 1 << 18  # characters, a server can send as much as it likes
 _JUMP = re.compile(r"^debug1: Setting implicit ProxyCommand from ProxyJump: .* -W '?\[%h\]:%p'? (?:-- )?(\S+)$", re.M)
@@ -6125,8 +6150,13 @@ def probe_config(live: bytes, system: str | None, fork: bool) -> bytes:
 
 
 def probe_arrived(own: str) -> bool:
-    """True once ssh is logged in at the last stop. own is what it wrote in its log so far."""
-    return bool(re.search("^Authenticated to ", own, re.M))
+    """True once ssh is logged in at the last stop. own is what it wrote in its log so far.
+
+    A server can get that line in there itself, before ssh looks at its key. What ssh makes of the key comes right after,
+    so give it a moment.
+    """
+    return bool(re.search("^Authenticated to ", own, re.M)) and not re.search(
+        "^Host key verification failed|HOST IDENTIFICATION HAS CHANGED|REVOKED HOST KEY|^No .* host key is known for ", own, re.M)
 
 
 def jump_stops(own: str, around: str) -> list[str]:
@@ -6136,10 +6166,16 @@ def jump_stops(own: str, around: str) -> list[str]:
         re.split("^(?:.*Remote protocol version|Authenticated to )", text, maxsplit=1, flags=re.M)[0])[::-1]]
 
 
+# where a server's own words start: its goodbye, debug messages, algorithms, or the name in its host certificate
+_PEER = re.compile(r"^(?:debug1: Server host certificate: \S+ [^\s,]+(?P<name>)|debug1: Remote: |Received disconnect from |"
+                   r"Disconnected from |.*Their offer: |debug1: kex_(?:input_ext_info|ext_info_client_parse): |"
+                   r"(?:debug1: )?Authentications that can continue: )", re.M)
+
+
 def before_peer(log: str) -> str:
-    """The part of a log only ssh can have written. A server's goodbye and debug messages end up in there as they are,
-    line breaks included."""
-    return re.split("^(?:debug1: Remote: |Received disconnect from |Disconnected from |.*Their offer: |debug1: kex_input_ext_info: )", log, maxsplit=1, flags=re.M)[0]
+    """The part of a log only ssh can have written. Those end up in there as they are, line breaks included."""
+    m = _PEER.search(log)
+    return log[:m.end() if m["name"] is not None else m.start()] if m else log
 
 
 def _why_unreachable(text: str) -> str:
@@ -6200,12 +6236,13 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
     if at == 0 and len(commands) >= len(stops):  # the jump hosts take one each, so the last is theirs
         f.command = commands[len(stops) - 1]
         lines = [ln for ln in around.split("\n") if ln.strip() and not ln.startswith(("debug", "OpenSSH_"))]
-    sure = before_peer(now)
+    # for a later jump host it's only to show, and the ones before it had their say already
+    sure = before_peer(now) if now is own or not at else now
     m = re.search(r"^debug1: Authenticating to (.*):(\d+) as '(.*)'$", sure, re.M)
     if m:
         f.address, f.port, f.user = m[1], m[2], m[3]
 
-    m = re.search(r"^debug1: Server host key: \S+ (\S+)", sure, re.M)
+    m = re.search(r"^debug1: Server host (?:key|certificate): \S+ ([^\s,]+)", sure, re.M)
     f.fingerprint = m[1] if m else ""
     alias = re.search("^debug1: using hostkeyalias: (.*)$", sure, re.M)
     name = alias[1] if alias else f.address if f.port in ("", "22") else f"[{f.address}]:{f.port}"
@@ -6256,6 +6293,8 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         f.kind = "algorithms" if f.option else "other"
     elif said("^.*Too many authentication failures.*$"):
         f.kind = "many"
+    elif said("unknown key %.?") and "percent" in now:
+        f.kind = "token"
     elif said(r"^(?:.+: )?Permission denied \(.*\)\.?$"):
         # the unusable key may be the one that would have worked
         f.kind = "permissions" if "are too open" in now and not f.public else "denied"
@@ -6364,6 +6403,11 @@ def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tupl
         title = f"Can't find {address}"
         why = [f"Looking up that name {asker} gave nothing. It's misspelled, gone, or only known on another network."]
         tries = [addr, network]
+    elif f.kind == "token":
+        title = f"ssh stumbles over a {f.said.split()[-1]} in the config"
+        why = ["It fills something in for a %, and doesn't know that one. A % that's part of a name is written %%."]
+        tries = [Try("Private keys", "Is it in the name of a key? Pick the key again, and sshcfg writes it right.", "identityfile"),
+                 Try("Look at the problems", "Go back with Esc and press P in the list.")]
     elif f.kind == "refused":
         title = f"{host} refuses connections on port {port}"
         why = [f"Something at {address} answered, but no ssh server is listening on that port."]
@@ -6420,10 +6464,13 @@ def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tupl
                "Dangerous: someone sits in between and would see everything, your password too."]
         if f.known:
             why.append(f"ssh remembers another key in {tilde(f.known[0])}, line {f.known[1]}.")
+        forget = Try("Forget the old key", "Only once you know the new one is right. " +
+                     after_forgetting(value("stricthostkeychecking")), forget=True)
         tries = [Try("Ask first", "Don't connect until you know why. Ask whoever runs the server if the key changed, "
                      "and compare: " + (f.fingerprint or "ssh shows the new one.")),
-                 Try("Forget the old key", "Only once you know the new one is right. " +
-                     after_forgetting(value("stricthostkeychecking")), forget=True)]
+                 forget if f.known else
+                 Try("The old key", "sshcfg can't tell for sure which one it is. ssh names the file and the line when you "
+                     "connect. Only remove it once you know the new one is right.")]
     elif f.kind == "revoked":
         title = f"{host} shows a key that was revoked"
         why = ["Your known hosts files say this key must never be trusted again, usually because it was stolen."]
@@ -6632,6 +6679,7 @@ class HostTest:
         self.plan: TestPlan | None = None  # None until ssh -G said how it connects
         self.started = 0.0  # monotonic time, 0 while it waits
         self.took = 0.0  # seconds, once it's done
+        self.arrived = 0.0  # monotonic time it logged in, as far as we can tell
 
 
 class TestPlan(NamedTuple):
@@ -6745,10 +6793,15 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
     port = values.get("port", ["22"])[0]
     whose = "jump host " if hop else ""
 
+    # each one logs in before the next gets anywhere
+    passed = len(re.findall("^Authenticated to ", text, re.M)) if hop else 0
+
     def named(host: str) -> str:
         """The jump host a message is about, or the address if it's the host itself."""
         if not hop:
             return host
+        if passed < len(hops):
+            return hops[passed].name
         return next((h.name for h in hops if host in (h.name, h.address)), hops[0].name if len(hops) == 1 else host)
 
     def find(pattern: str) -> re.Match[str] | None:
@@ -6756,7 +6809,11 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
 
     m = find(r"^channel \d+: open failed: ([^:\n]+): ?(.*)$")
     if hop and m:
-        via = hops[-1].name if hops else "the jump host"
+        via = hops[min(passed, len(hops)) - 1].name if hops else "the jump host"
+        if passed and passed < len(hops):
+            short, why, _ = _with_reason(m[2] or m[1], hops[passed].port or "22")
+            return Verdict("fails", f"jump host not reachable, {short}", f"{via} works, but can't get to the next one, "
+                           f"{hops[passed].name}. {why}", "proxyjump")
         if "prohibited" in m[1]:
             return Verdict("fails", f"not reachable from {via}, not allowed",
                            f"{via} lets you in, but doesn't let you go on to this host. Ask whoever runs it.",
@@ -6837,7 +6894,7 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
                            f"to use that, with {next(iter(off.values()))}. Test or edit it by itself.", "proxyjump")
         if hop:
             return Verdict("fails", "jump host refused your key", f"{by} only takes keys, and yours isn't one it "
-                           "knows. Test or edit it by itself.", "proxyjump")
+                           f"knows.{cant} Test or edit it by itself.", "proxyjump")
         if "publickey" in off:
             return Verdict("fails", "keys are turned off", "The server wants a key, and the config tells ssh not to use any"
                            f", with {off['publickey']}.", off["publickey"].lower())
@@ -6870,9 +6927,9 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
     log, err = log.replace("\r", ""), err.replace("\r", "")
     values = plan.values
     user, host, port = (values.get(k, ["?"])[0] for k in ("user", "hostname", "port"))
-    noise = re.compile("debug|OpenSSH_|Authenticated to |Transferred: |Bytes per second: ")
+    noise = re.compile("debug|OpenSSH_|Authenticated to |Transferred: |Bytes per second: |Killed by signal ")
     said = tuple(ln for ln in f"{log}\n{err}".split("\n") if ln and not noise.match(ln))[-40:]
-    if re.search("^Authenticated to ", log, re.M):
+    if probe_arrived(log):
         keys = _key_names(log, "Server accepts")
         trouble = socket_trouble(values)
         if trouble:
@@ -6889,7 +6946,7 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
         found = found._replace(key="proxycommand")
     found = found or _login_trouble(log, plan, False)
     odd = re.search("^debug1: .*banner line 0: (.*)$", log, re.M)
-    if odd and not found and not met and not re.match("Not allowed at this time|Exceeded MaxStartups", odd[1]):
+    if odd and not found and not met and values.get("proxycommand", ["none"])[0] == "none" and not re.match("Not allowed at this time|Exceeded MaxStartups", odd[1]):
         found = Verdict("fails", "not an ssh server", f"Something else answers at {host}, port {port}, a web server for "
                         f"example. It says: {fit(odd[1], 60)}", "port")
     if late and (not found or found.kind != "asks"):
@@ -6930,7 +6987,7 @@ def quiet_proxy(command: str, config: str) -> str:
     if not m:
         return command
     options = "".join(f" -o {o.replace(' ', '=')}" for o in TEST_FIRST)
-    return m[0] + (f" -F {config}" if config else "") + options + command[m.end():]
+    return m[0] + (f" -F {config}" if config else "") + options + " -v" + command[m.end():]
 
 
 @contextmanager
@@ -7161,7 +7218,9 @@ class Tester:
                     self._refused(self._slurp(run.files + ".err"), late)
             return
         said = self._slurp(run.log)
-        if ended or late or "\nAuthenticated to " in said:
+        if probe_arrived(said) and not run.test.arrived:
+            run.test.arrived = time.monotonic()
+        if ended or late or run.test.arrived and time.monotonic() - run.test.arrived > SETTLE:
             assert run.test.plan  # or it wouldn't have started
             self.runs.remove(run)
             self._stop(run.process)
@@ -7977,7 +8036,7 @@ class Store:
             try:
                 temp = self._temp(data, self.dir)
                 if old is not None:
-                    os.chmod(temp, _new_mode(stat.S_IMODE(os.stat(self.target).st_mode)))
+                    _dress(temp, self.target, _new_mode(stat.S_IMODE(os.stat(self.target).st_mode)))
                 if old is not None:
                     backup = self._backup(old)
                 # writing those took a moment
@@ -8143,14 +8202,15 @@ class Store:
 
     @classmethod
     def traces(cls, path: str) -> set[str]:
-        """The tokens of any working copies of a file, for one nobody has opened yet. path is the real one.
+        """The tokens of any working copies of a file, for one nobody has opened yet.
 
         Sweeps up what's left of half a save, as leftovers() does.
         """
-        folder, name = os.path.split(path)
-        tag = hashlib.sha256(os.fsencode(path)).hexdigest()[:12]
-        out = set()
-        for where, tag in ((folder, ""), (tempfile.gettempdir(), tag + "-")):
+        out, spots = set(), []
+        for folder, name in cls.places(path):
+            tag = hashlib.sha256(os.fsencode(os.path.join(folder, name))).hexdigest()[:12] + "-"
+            spots += [(folder, name, ""), (tempfile.gettempdir(), name, tag)]
+        for where, name, tag in spots:
             copy, base = f".{name}.sshcfg-{tag}", f".{name}.sshcfg.base-{tag}"
             with suppress(OSError):
                 names = set(os.listdir(where))
@@ -8395,7 +8455,8 @@ class Session:
         try:
             with open(self.path, "rb") as f:
                 copies = json.loads(f.read(1 << 20))
-            return [str(name) for copy, name in copies.items() if copy not in there and os.path.isfile(copy)]
+            return [str(name) for copy, name in copies.items() if copy not in there and os.path.isfile(copy)
+                    and _read_or_none(copy) != _read_or_none(Store._base(copy))]
         except (OSError, ValueError, AttributeError):
             return []
 
@@ -8405,7 +8466,9 @@ class Session:
         with suppress(OSError):
             for name in os.listdir(cls.folder()):
                 m = re.fullmatch(r"edits-([a-z0-9_]+)\.json", name)
-                if m and not cls(m[1]).others(()) and time.time() - os.stat(cls(m[1]).path).st_mtime > 3600:
+                if re.fullmatch(r"edits-[a-z0-9_]+\.tmp", name):
+                    Store._sweep(os.path.join(cls.folder(), name))
+                elif m and not cls(m[1]).others(()) and time.time() - os.stat(cls(m[1]).path).st_mtime > 3600:
                     os.unlink(cls(m[1]).path)
 
 
@@ -8429,6 +8492,18 @@ def _sync(folder: str) -> None:
             os.fsync(fd)
         finally:
             os.close(fd)
+
+
+def _dress(temp: str, path: str, mode: int) -> None:
+    """Give the new version of a file the mode and the group of the one it replaces. mode is from _new_mode()."""
+    if mode & 0o070:
+        try:
+            group = os.stat(path).st_gid
+            if os.stat(temp).st_gid != group:
+                os.chown(temp, -1, group)
+        except OSError:  # gone, or a group we aren't in. Then it's not for whoever has the folder's
+            mode &= 0o707 if not mode & 0o004 else 0o777
+    os.chmod(temp, mode)
 
 
 def _new_mode(old: int) -> int:
@@ -8541,7 +8616,7 @@ class Journal:
                 fd, temp = tempfile.mkstemp(prefix=f".{name}.sshcfg-", suffix=".tmp", dir=folder)
                 Store._fill(fd, temp, want)
                 try:
-                    os.chmod(temp, _new_mode(s.mode) if finish else s.mode)
+                    _dress(temp, s.path, _new_mode(s.mode) if finish else s.mode)
                     Store._move(temp, s.path)
                 except BaseException:
                     with suppress(OSError):
@@ -8640,7 +8715,7 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
             for (store, _), s in zip(changes, swaps):
                 make_dirs(store.dir)
                 temps.append(store._temp(s.new, store.dir))
-                os.chmod(temps[-1], _new_mode(s.mode))
+                _dress(temps[-1], s.path, _new_mode(s.mode))
                 backups.append(None if s.old is None else store._backup(s.old))
             if any(store._read() != s.old for (store, _), s in zip(changes, swaps)):
                 raise ChangedOnDisk  # writing those took a moment
@@ -10313,7 +10388,7 @@ class App:
             return False
         self.warned.add(path)
         try:
-            store = Store(path, self.config.wanted)
+            store = Store(self.link_to(path), self.config.wanted)
         except OSError as e:
             self.message(f"Can't edit {tilde(path)}: {e.strerror}")
             return False
@@ -10325,6 +10400,11 @@ class App:
         self.stores[path] = store
         self.as_saved[id(doc)] = list(doc.lines)
         return True
+
+    def link_to(self, path: str) -> str:
+        """An included file the way the config names it, which can be a link. path is the real one."""
+        doc = self.files.get(path)
+        return next((s.path for s in self.sources if s.doc is doc and s.path != path), path)
 
     def close_idle(self) -> None:
         """Let go of files without edits, not even undone ones, so they follow the disk again."""
@@ -11392,6 +11472,7 @@ class App:
 
         was are the lines from before. gone is the row the undone edit had deleted, if any.
         """
+        self.note_files()
         old = [r.label for r in self.rows]
         self.refresh_rows()
         rows = self.touched(was)
@@ -11814,7 +11895,7 @@ class App:
         away: dict[str, list[str]] = {}  # files we can't get at that may have some too, by token
         try:
             for path, doc in list(self.files.items()):
-                traces = Store.traces(path)
+                traces = Store.traces(self.link_to(path))
                 if not traces:
                     continue
                 if self.locked(doc) or not self.open_file(doc, ask=False):
@@ -12229,12 +12310,14 @@ class App:
                 if "proxyjump" in login.options and not self.note:
                     self.check_jump(login.options["proxyjump"][0])
                 own = {option_key(k) for k in options}
+                if login.options.get("hostname") == [login.name] and before.winner(login.name, "hostname"):
+                    own.discard("hostname")  # the config sends that name somewhere else
                 own |= {RIVAL[k] for k in own if k in RIVAL}
                 lost = {k: v for k, v in differences(before, login.name, self.ledger(), name).items()
-                        if k not in own and k != "hostname"} if name != login.name else {}
+                        if k not in own} if name != login.name else {}
                 if lost and not self.note:
-                    self.message(f"Added {name}. The config has settings for {login.name} that {name} doesn't get, because of "
-                                 f"its name: {'; '.join(lost.values())}.")
+                    self.message(f"Added {name}. Because of its name it doesn't get the same from the config as {login.name}: "
+                                 f"{'; '.join(lost.values())}.")
                 if not self.note:
                     self.message(f"Added {name}. Change what you like, S saves it.", good=True)
                 self.open_new(name)
@@ -12252,7 +12335,8 @@ class App:
         lines: list[Text] = [f"{pad(alias, wide)}  {login.text}" for alias, login in named.items()]
         runs = [f"{a} also gets {k} {v}" for a, login in named.items() for k, values in login.options.items()
                 if option_key(k) in RUNS for v in values]
-        lines += ["", *runs] if runs else []
+        if runs:  # on top, or it's what doesn't fit
+            lines = [*([(line, self.warn)] for line in runs), "", *lines]
         lost = list(dict.fromkeys(d for login in named.values() for d in login.dropped))
         lines += ["", "These are the aliases they get. To change one, press E on it later."]
         lines += ["", f"Left out: {', '.join(lost)}."] if lost else []  # plain, confirm() would open there
@@ -12831,7 +12915,7 @@ class App:
         have = []
         for d in docs:
             with suppress(OSError):
-                if Store.backups_of(paths.get(id(d), self.config.path)):
+                if Store.backups_of(self.link_to(paths[id(d)]) if id(d) in paths else self.config.path):
                     have.append(d)
         n: int | None = 0
         if len(have) > 1:
@@ -14529,8 +14613,12 @@ class App:
         words = ("originalhost",) if at else ("originalhost", "host")
         for doc in [self.main] + [s.doc for s in self.sources]:
             for m in doc.blocks():
-                if m.kind == "match" and m.header and m.options and any(
+                if m.kind != "match" or not m.header or not any(
                         host_matches(p, old) != host_matches(p, new) for p in match_names(m.header, words)):
+                    continue
+                first = [after.winner(new, share_key(ln)) for ln in m.options if ln.key != "include" and not adds_up(ln.key)]
+                if m.options and not (len(first) == len(m.options) and all(
+                        w and any(w[0].header is b.header for b in doc.blocks()[:m.index]) for w in first)):
                     said.append(f"{_spot(m)} goes by the name, so what it sets isn't the same for {new}.")
         return " ".join(said)
 
@@ -16364,7 +16452,7 @@ class App:
                     came = [h for h in held if h.text not in before and not h.certificate]
                     if now.path and now.public and len(came) == 1 and came[0].text != now.public.text:
                         self.message(f"Added {now.name}, but {now.name}.pub belongs to another key. ssh goes by the .pub, so "
-                                     f"logins with it fail. Delete the .pub, or make a new one with ssh-keygen -y.")
+                                     f"without the agent logins with it fail. Delete the .pub, or make a new one with ssh-keygen -y.")
                         continue
                     if now.path and not now.public and len(came) == 1:
                         learned[now.path] = came[0]
@@ -16645,6 +16733,7 @@ class App:
                 path = os.path.join(temp, "key.pub")
                 with open(path, "x") as f:
                     f.write(public.text + "\n")
+                path = path[:-len(".pub")]  # or it wouldn't look for the certificate
                 if key.path and os.path.isfile(key.path + "-cert.pub"):  # it went in with that
                     shutil.copyfile(key.path + "-cert.pub", os.path.join(temp, "key-cert.pub"))
             out = subprocess.run(["ssh-add", "-d", path], stdin=subprocess.DEVNULL, capture_output=True, text=True,
@@ -16817,8 +16906,8 @@ class App:
     def in_a_circle(self, row: Row) -> bool:
         """Whether a host is reached through itself in the saved config, said on screen. ssh would start one ssh after
         the other then, until the machine gives up."""
-        if not row.alias or not self.setting_of(row, "proxyjump"):
-            return False
+        if not row.alias or not any(ln.key == "proxyjump" for d in [self.main] + [s.doc for s in self.sources] for ln in d.lines):
+            return False  # it's quick, but not free
         try:
             ring = next((h for h in self.effective(row.alias, saved=True).hops if h.circle), None)
         except (NotChecked, Rejected, ValueError):
@@ -16895,7 +16984,7 @@ class App:
         First what it wrote in its log, None if they pressed Esc. Then everything else, see read_failure().
         """
         assert ssh.stderr  # we asked for it
-        pipe, heard, start = ssh.stderr.fileno(), b"", time.monotonic()
+        pipe, heard, start, arrived = ssh.stderr.fileno(), b"", time.monotonic(), 0.0
         with self.layer() as layer:
             def draw() -> None:
                 """The box to look at meanwhile."""
@@ -16922,7 +17011,9 @@ class App:
                     own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r", "")
                 # something it started can hold the pipe open, so don't count on the end of it
                 over = not got and (pipe in ready or ssh.poll() is not None)
-                if over or probe_arrived(own) or max(len(heard), len(own)) >= PROBE_MAX:
+                if probe_arrived(own):
+                    arrived = arrived or time.monotonic()
+                if over or probe_arrived(own) and time.monotonic() - arrived > SETTLE or max(len(heard), len(own)) >= PROBE_MAX:
                     return own, around, False
                 if time.monotonic() - start > PROBE_WAIT * (1 + min(8, len(jump_stops(own, around)))):
                     return own, around, True
@@ -17522,6 +17613,10 @@ class App:
         except (Rejected, ValueError) as e:
             why = e.args[0].text if isinstance(e, Rejected) else str(e)
             self.message(f"ssh can't use {alias} like this, so there's no way in: {why}", bad=True)
+            return False
+        ring = next((h for h in found.hops if h.circle), None) if found else None
+        if ring:
+            self.message(goes_around(ring), bad=True)
             return False
         values = found.values if found else {}
         own = self.keys_for(ready, found)
@@ -18186,7 +18281,9 @@ class App:
     def way_user(self, ways: Ways, way: Way) -> Way:
         """Pick a user from the ones in the config, or type one."""
         now = ways.now.get("user", [""])[0]
-        known = [u.replace("%%", "%") if user_fills_in() else u for u in known_users(self.main, self.sources)]
+        fills = user_fills_in()  # the config's spelling, and no use here if ssh fills something in
+        known = [u.replace("%%", "%") if fills else u for u in known_users(self.main, self.sources)
+                 if not fills or "%" not in u.replace("%%", "") and "${" not in u]
         users = list(dict.fromkeys(filter(None, [now, way.user, *known])))
         help = "Only this time. X on the row goes back to what the config says."
         at = users.index(way.user or now) if way.user or now else None
