@@ -95,7 +95,7 @@ At startup, a journal nobody holds a lock on means a save got cut off. If all fi
 - `load_includes()` takes our edited documents in place of what's on disk. A file that's read twice is one document
 - `Ledger`, inherited values and shadow warnings start from the main config. An edit in one file can change what a host in another gets, and those comparisons have to see it
 - An included file that's read more than once shows its hosts once. Edits count everywhere it's read
-- At startup, look for leftover edits next to every listed file, not just the main config
+- At startup, look for leftover edits next to every listed file, not just the main config. The working copies of one session share the random part of their names, so edits in several files get offered as one
 
 ## Order of work
 
@@ -104,13 +104,13 @@ Each step keeps every test passing.
 1. Stand-ins: check edited files through the main config. Nothing changes on screen
 2. Several documents: rows, inherited values and `Ledger` know which file they're about (done, and forms show what comes from which file)
 3. Saving several files: journal, order, recovery. Tested on its own, killed at every step, before anything uses it (done)
-4. `E` and its form, undo across files, title bar, save dialog, and what to ask about a cut-off save at startup (done, on the branch)
-5. Delete, copy, groups, sharing within a file, marks, headings in the list, jump hosts that follow a rename in any file (done, on the branch)
-6. Moving a host to another file
-7. Problems, backups, restore, leftovers and history for included files. `T` has to test unsaved edits in them, now it reads those files from disk. A file that changed on disk can only be overwritten so far, not combined
-8. Random sessions over several files, compared with real ssh as before
+4. `E` and its form, undo across files, title bar, save dialog, and what to ask about a cut-off save at startup (done)
+5. Delete, copy, groups, sharing within a file, marks, headings in the list, jump hosts that follow a rename in any file (done)
+6. Moving a host to another file (done)
+7. Problems, backups, restore, leftovers and history for included files, combining when one changed on disk, and `T` with unsaved edits in them (done)
+8. Random sessions over several files, compared with real ssh as before (done, `tests/test_sessions.py` has a short version)
 
-Steps 1 to 3 can go into `main` early. 4 to 7 go in together, half an editor is worse than none.
+Steps 1 to 3 went into `main` early. 4 to 7 went in together, half an editor is worse than none.
 
 ## Testing
 

@@ -11,7 +11,7 @@ That file is where ssh keeps names for your servers. Once it has a host called `
  > web1               10.0.0.5             deploy  id_work
    bastion            bastion.example.com  ops
 
- From ~/work, read-only
+ From ~/work
    db1                10.0.0.9             admin
 
  Shared settings
@@ -47,7 +47,7 @@ Each host is one form. Pickers open next to the setting they change, and the bot
 ## Contents
 
 - Start here: [Install](#install), [Your first server](#your-first-server), [Keyboard](#keyboard), [Reading the form](#reading-the-form)
-- Hosts: [Hosts from commands you already use](#hosts-from-commands-you-already-use), [Finding a host](#finding-a-host), [Order and groups](#order-and-groups), [Notes](#notes), [Changing several hosts](#changing-several-hosts), [Settings several hosts share](#settings-several-hosts-share)
+- Hosts: [Hosts from commands you already use](#hosts-from-commands-you-already-use), [Finding a host](#finding-a-host), [Order and groups](#order-and-groups), [Included files](#included-files), [Notes](#notes), [Changing several hosts](#changing-several-hosts), [Settings several hosts share](#settings-several-hosts-share)
 - Settings: [Options without a row](#options-without-a-row), [Port forwards](#port-forwards), [Problems](#problems)
 - Keys: [Your keys](#your-keys), [Making a key](#making-a-key), [Logging in without a password](#logging-in-without-a-password)
 - Connecting: [Testing hosts](#testing-hosts), [Connecting another way](#connecting-another-way), [When it doesn't connect](#when-it-doesnt-connect), [What ssh will really do](#what-ssh-will-really-do)
@@ -111,7 +111,7 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `W` | Connect another way: other user or key, one command, sftp, a forward |
 | `K` | Your keys: who uses them, and what's in your agent. Capital only, `k` moves up |
 | `Y` | Install your public key on the server, to log in without a password |
-| `M` | Move it, or the marked ones, up or down in the file or to a group |
+| `M` | Move it, or the marked ones, up or down in the file, to a group or to another file |
 | `R` | Share settings between the marked hosts, or see who uses shared ones |
 | `P` | Problems: what doesn't work or may not be what you meant |
 | `/` | [Filter](#finding-a-host) |
@@ -202,6 +202,19 @@ While moving, `G` puts the hosts in another group or a new one, and `R` renames 
 
 Lines of four or more `#`, titles between dashes like `# --- work ---` and boxed titles count. A plain `# work` is a note. A heading that only repeats the alias below it belongs to that host. Long ones, and boxes with several lines of text, are left alone. `#### end of work ####` ends a group.
 
+## Included files
+
+Hosts from `Include`d files are in the list too, below the name of their file. You edit them like the others: changes go to the file the host is in, and one `S` saves everything, with a diff for each file. `U` and `H` cover all files.
+
+- `A`, `I` and `G` are for the config itself. `C` puts the copy next to the original, in the same file.
+- `M` takes a host into another file: go past the end of the list, or press `F` to pick one. The bottom of the screen says what that changes for ssh.
+- Renaming a host offers to update the hosts that jump through it, in any file. Deleting one warns about them.
+- Each file has its own backups, next to it. If several have some, `B` asks which ones you want to see.
+
+If the first lines of a file say that a program writes it, sshcfg asks before the first edit: that program may undo your changes.
+
+Some files stay read-only, and the form says why: you can't write there or somebody else owns it, ssh only reads it for some hosts, or the `Include` has a pattern like `conf.d/.*` that would make ssh read sshcfg's own temp files. sshcfg doesn't make new files to include, and it can't share settings between hosts from different files.
+
 ## Notes
 
 A comment above a host is its note:
@@ -226,7 +239,7 @@ If they have different keys, forwards or variables, it asks whether to add yours
 
 It asks before you start if a marked host shares its settings with one you didn't mark, since that one changes too, or if the filter hides some of them. `D` asks once, with every line that goes.
 
-Marks stay until `Esc`, so you can change something else next. `Enter` still connects to the highlighted host only. With one host marked, `E` and `D` work on that one. Hosts from other files, wildcards and the defaults can't be marked.
+Marks stay until `Esc`, so you can change something else next. `Enter` still connects to the highlighted host only. With one host marked, `E` and `D` work on that one. Wildcards, the defaults and hosts in read-only files can't be marked. You can mark hosts in several files, but only `T` takes them all at once: changing, deleting, moving and sharing want them in one file.
 
 ## Settings several hosts share
 
@@ -329,7 +342,7 @@ The bottom of the screen says why and what to do. `Enter` goes to the setting, o
 
 **Doesn't work**
 
-- settings an earlier line overrides for every host they're meant for
+- settings an earlier line overrides for every host they're meant for, also one in another file
 - key files that are missing, unreadable, a folder, or that others can read
 - hosts that jump through themselves or in a circle
 - an address with a user, port or `https://` in it
@@ -346,7 +359,7 @@ The bottom of the screen says why and what to do. `Enter` goes to the setting, o
 - trusting changed host keys, and forwarding your agent to every host
 - options your ssh complains about as unsupported
 
-It only lists problems in this file, not in included ones. If a `Match` block or an included file might supply what's missing, it says nothing. It doesn't look at `/etc/ssh/ssh_config`.
+It covers the config and the included files you can edit. For files another program writes, it only lists what doesn't work. If a `Match` block or an included file might supply what's missing, it says nothing. It doesn't look at `/etc/ssh/ssh_config`.
 
 ## Your keys
 
@@ -550,7 +563,7 @@ Dates come from the file names. If your clock was wrong when you saved, so is th
 - **Edits in place.** Only the lines you change are touched. Comments, order, indentation and options it doesn't know stay as they are.
 - **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first.
 - **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `B` lists them, see [Backups](#backups). They're never cleaned up on their own.
-- **Saves are atomic.** The new file is swapped in whole. If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version.
+- **Saves are atomic.** The new file is swapped in whole. With several files that's one swap each, see [If it gets killed](#if-it-gets-killed). If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version.
 - **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error so you can fix the file by hand.
 - **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the first few bytes, to recognize them.
 
@@ -558,17 +571,19 @@ Dates come from the file names. If your clock was wrong when you saved, so is th
 
 Close the window, lose the connection or crash with unsaved edits, and the temp copy stays, as `.config.sshcfg-*` and `.config.sshcfg.base-*` next to the config (in the system's temp folder if `~/.ssh` isn't writable). The next time you open that config, sshcfg asks what to do with them: continue, view the changes, throw them away, or not now. Continuing is one step, so `U` takes it all back.
 
-If the config changed in the meantime, your edits go on top of the new version. If both changed the same host, it warns that continuing undoes the other change. Quitting normally leaves nothing behind.
+If the config changed in the meantime, your edits go on top of the new version. If both changed the same host, it warns that continuing undoes the other change. Quitting normally leaves nothing behind. Edits to several files come back together.
+
+If it dies in the middle of saving several files, some are new and some old. Each one is whole, and a host that was moving is in both rather than in neither. The next time you open that config, sshcfg asks in the terminal whether to finish the save or take it back. What it needs for that is in `~/.local/state/sshcfg` (or `$XDG_STATE_HOME/sshcfg`) until the save is done, readable only for you.
 
 ### If something else edits the config
 
 You can open the same config in two windows, sshcfg just mentions it. When the file changes on disk, it says so at your next key or when you come back from ssh:
 
-- Without unsaved edits you can load the new version. Undo starts over from there.
+- Without unsaved edits you can load the new version. Undo starts over from there. If other files have unsaved edits, those stay and become one step to undo.
 - With unsaved edits to other hosts you can keep both. `S` still shows the result before saving it.
 - If both changed the same host, or ssh rejects the result, they can't be combined. You can carry on, and `S` asks before it overwrites. The backup keeps the other version.
 
-In a form you only get a message. Go back to the list to deal with it.
+The same goes for included files, each on its own. One without any edits of yours just gets read again. In a form you only get a message. Go back to the list to deal with it.
 
 ### Match exec
 
@@ -617,9 +632,8 @@ compdef _sshcfg sshcfg
 
 ## Limits
 
-- `Match` blocks and hosts from `Include`d files are read-only.
+- `Match` blocks are read-only, and so are [some included files](#included-files).
 - The "from" and "ignored" notes in the form don't take `Match` blocks into account, and `via:` neither those nor included files. `V` does.
-- Renaming a host updates the `ProxyJump`s in this file, not in included ones.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
 - `B` can delete backups over 1 MB, but not show or restore them.
 - The smallest usable terminal is 60x10. The help text needs a few more rows than that.
