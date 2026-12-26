@@ -8,7 +8,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from helpers import STUB, doc, fake_ssh, load, write
+from helpers import STUB, doc, fake_ssh, load, since, write
 from test_rejected import AppCase
 
 m = load()
@@ -63,12 +63,14 @@ class HarnessTests(StartupCase):
 
 
 class UnsupportedTests(StartupCase):
+    @since(8, 6)
     def test_all_known_takes_one_call(self):
         self.ssh(f'echo "$@" >> "$0.calls"\nexec {REAL} "$@"\n')
         known = [f for f in m.FIELDS if f.key != "usekeychain"]  # only Apple has that one
         self.assertEqual(m.unsupported(known), set())
         self.assertEqual(len(self.calls()), 1)
 
+    @since(8, 6)
     def test_upstream_ssh(self):
         for bad in ("UseKeychain=*", "UseKeychain=*|HostName=*|ControlPersist=*"):
             with self.subTest(bad):
@@ -79,6 +81,7 @@ class UnsupportedTests(StartupCase):
         for call in self.calls():
             self.assertIn("-F /dev/null", call)
 
+    @since(8, 6)
     def test_bad_value_doesnt_mask_a_bad_option(self):
         # an ssh that dislikes one of our sample values still knows the option
         self.ssh('case "$*" in *Port=*) echo "Bad number" >&2; exit 255;; esac\n'

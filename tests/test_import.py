@@ -9,7 +9,7 @@ import unittest
 from typing import Iterable
 from unittest import mock
 
-from helpers import Tui, doc, load, write
+from helpers import Tui, doc, load, since, write
 from test_edit import EditCase
 from test_ui import CONFIG
 
@@ -70,6 +70,7 @@ class ReadTests(unittest.TestCase):
             for text in (f"ssh {flags} h", f"ssh h {flags}"):
                 self.assertEqual(options(text), {"hostname": ["h"], **want}, text)
 
+    @since(8, 6)
     def test_ssh_takes_what_we_write(self):
         text = ("ssh -4ACNtt -p 23 -l jo -i '/a b/k' -J b1,jo@b2:22 -L 1:h:80 -L /a:/b -L [::1]:2:h:80 -R 3 "
                 "-R '*:4:h:5' -D 6 -Y -g -c aes128-ctr -m hmac-sha2-256 -b 1.2.3.4 -S '/s %C' -o SetEnv='A=\"x y\" B=2' "
@@ -116,7 +117,7 @@ class ReadTests(unittest.TestCase):
                           ("ssh 'h", "quote"), ("ssh -O exit h", "-O"), ("ssh -- -h", "server"), ("ssh -o Port h", "-o"),
                           ("ssh -o 'Host x' h", "-o"), ("scp a b", "server"), ("scp a:x b:y", "two servers"),
                           ("ssh -o 'User=a b' h", "more than one"),
-                          ("ssh -o 'User=\"a b\"' h", "User can't"), ("ssh -l '' h", "-l")):
+                          ("ssh -o 'User=\"a;b\"' h", "User can't"), ("ssh -l '' h", "-l")):
             with self.assertRaisesRegex(ValueError, why, msg=text):
                 m.read_command(text)
 
@@ -465,6 +466,20 @@ class ImportTests(EditCase):
         t = self.open(config="")
         t.send("y", "bastion")
         t.send("\x1b", "I finds")
+
+
+
+class OrderTests(unittest.TestCase):
+    def test_first_user_wins_like_in_ssh(self):
+        for command, user in (("ssh deploy@h1 -l root", "deploy"), ("ssh -l root deploy@h1", "root"),
+                              ("ssh ssh://deploy@h1 -l root", "deploy")):
+            self.assertEqual(m.read_command(command).options["user"], [user], command)
+
+    def test_named_ports(self):
+        self.assertEqual(m.read_command("ssh -L http:localhost:80 u@h").options["localforward"], ["http localhost:80"])
+        for bad in ("ssh -L nosuchport:localhost:80 h", "ssh -D nosuchport h"):
+            with self.assertRaises(ValueError):
+                m.read_command(bad)
 
 
 if __name__ == "__main__":

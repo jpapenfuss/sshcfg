@@ -9,7 +9,7 @@ import unittest
 from typing import Any, Iterable
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import doc, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -462,6 +462,7 @@ class ScreenTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host a b\n  Port 5\n")
 
+    @since(8, 6)
     def test_rejected_without_a_line(self):
         t = self.edit("a", "Host a\n  User x\n")
         self.pick(t, "Jump through")

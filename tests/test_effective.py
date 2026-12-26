@@ -7,7 +7,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from helpers import Tui, doc, fake_ssh, load, write
+from helpers import Tui, doc, fake_ssh, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -152,6 +152,7 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual((d.user, d.command), ("u", "nc %h %p"))
         self.assertEqual(self.chain("Host a\n  ProxyJump none\nHost *\n  ProxyJump b\n"), [])
 
+    @since(8, 6)
     def test_jumps_through_itself(self):
         # the usual slip: a bastion set for every host, itself included
         text = "Host *\n  ProxyJump b\n"
@@ -343,6 +344,7 @@ class ViewTests(EditCase):
         self.assertIn("Port on web1 (line 4)", t.redraw())
         self.assertNotIn(self.SEEN, t.screen())
 
+    @since(8, 6)
     def test_jumps_through_itself(self):
         t = self.open("Host b\n  Compression yes\nHost *\n  ProxyJump b\n", "b")
         t.wait_for("it's set to jump through itself")

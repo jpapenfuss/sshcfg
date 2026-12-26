@@ -16,6 +16,7 @@ import sys
 import termios
 import time
 import unicodedata
+import unittest
 from importlib.machinery import SourceFileLoader
 from typing import Any, Callable, Iterable
 
@@ -63,6 +64,13 @@ def takes_trailing_comments() -> bool:
     """Whether this ssh does. 8.5 and older call a # after an option garbage."""
     return subprocess.run(["ssh", "-T", "-G", "-F", "/dev/null", "-o", "Port=1 # x", "h"],
                           stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+
+
+def since(*version: int) -> Callable[[Any], Any]:
+    """Skip a test that's about something ssh does only since that version."""
+    text = subprocess.run(["ssh", "-V"], stdin=subprocess.DEVNULL, capture_output=True, text=True).stderr
+    m = re.search(r"OpenSSH_(\d+)\.(\d+)", text)
+    return unittest.skipIf(bool(m) and tuple(map(int, m.groups())) < version, f"needs OpenSSH {version[0]}.{version[1]}")
 
 
 def ssh_has(*options: str) -> bool:

@@ -123,8 +123,9 @@ def split_args(value: str) -> list[str]:
 
 def quote_arg(arg: str) -> str:
     """Spell arg so split_args() gives it back as one piece. Only adds quotes if it needs them."""
-    # a leading = would vanish into the separator, and ssh trims more than it splits at
-    if arg and arg[0] != "=" and arg == arg.strip(_TAIL) and split_args(arg) == [arg]:
+    # a leading = would vanish into the separator, a \ at the end escapes what comes next, and ssh trims more than it
+    # splits at
+    if arg and arg[0] != "=" and arg[-1] != "\\" and arg == arg.strip(_TAIL) and split_args(arg) == [arg]:
         return arg
     # leave backslashes alone unless they'd be eaten, old ssh has no escapes
     body = re.sub(r"\\(?=[\\'\"]|$)", r"\\\\", arg).replace('"', '\\"')
@@ -1293,6 +1294,13 @@ def line_diff(before: list[Line], after: list[Line]) -> tuple[list[Line], list[L
         b += 1
     # what's left is tiny, difflib on the whole file isn't
     old, new = before[a:len(before) - b], after[a:len(after) - b]
+    kept = {id(x) for x in old} & {id(x) for x in new}
+    went, came = [x for x in old if id(x) not in kept], [x for x in new if id(x) not in kept]
+    # a line that wasn't touched is the same object, so if none moved that's it. Changes all over a big file take
+    # difflib forever
+    if [id(x) for x in old if id(x) in kept] == [id(x) for x in new if id(x) in kept] \
+            and not {x.raw for x in went} & {x.raw for x in came}:
+        return went, came
     went, came = [], []
     for op, i, j, k, ln in difflib.SequenceMatcher(None, [x.raw for x in old], [x.raw for x in new]).get_opcodes():
         if op != "equal":
@@ -1947,14 +1955,17 @@ def _write_note(doc: Document, block: Block, words: list[str], keep: bool, width
     parts = _wrap_note(" ".join(words), sys.maxsize if longest > 80 else width - len(style.indent))
     eol = style.eol if style.eol.endswith("\n") else doc.eol
     raws = [marks + part + eol for part in parts]
-    if raws and gone[-1] is doc.lines[-1]:
-        raws[-1] = raws[-1][:-len(eol)] + gone[-1].eol
+    ending, new = doc.lines[-1].eol, [parse_line(raw) for raw in raws]
     top = _next_top(doc, block)
     at = doc.lineno(gone[0]) - 1
     for line in gone:
         del doc.lines[doc.lineno(line) - 1]
-    doc.lines[at:at] = map(parse_line, raws)
+    doc.lines[at:at] = new
     _keep_apart(doc, top)
+    if not ending.endswith("\n") and doc.lines:  # only the last one can go without
+        doc.lines[:-1] = [ln if ln.eol.endswith("\n") else parse_line(ln.raw + eol) for ln in doc.lines[:-1]]
+        if new and doc.lines[-1] is new[-1]:
+            doc.lines[-1] = parse_line(new[-1].raw[:-len(eol)] + ending)
 
 
 def _wrap_note(text: str, width: int) -> list[str]:
@@ -3414,8 +3425,8 @@ _LEFT_OUT = {
     "E": "only says where messages go", "y": "only says where messages go"}
 _NO_LOGIN = "OQGV"
 _FORWARD_HOST = r"(?:\[[^\]\s]+\]|[^:\s\[\]/]*)"
-_FORWARD = re.compile(rf"((?:{_FORWARD_HOST}:)?\d+|/[^:]+):({_FORWARD_HOST}:[\w-]+|/.+)")
-_LISTEN = re.compile(rf"(?:{_FORWARD_HOST}:)?\d+")
+_FORWARD = re.compile(rf"((?:{_FORWARD_HOST}:)?[\w-]+|/[^:]+):({_FORWARD_HOST}:[\w-]+|/.+)")
+_LISTEN = re.compile(rf"(?:{_FORWARD_HOST}:)?[\w-]+")
 _IPV6 = r"[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?"
 _DEST = re.compile(rf"(?:(?:ssh|sftp|scp)://)?(?:(.+)@)?(?:\[({_IPV6})\]|([\w.%-]+)|({_IPV6}))(?::(\d+))?/?")
 _REMOTE = re.compile(r"(?:sftp|scp)://[^/]+|(?:[^/:]+@)?(?:\[[^\]]+\]|[^/:\[\]@]+)(?=(:|$))")
@@ -3571,12 +3582,13 @@ def _read(program: str, text: str) -> Login:
         elif flag == "o":
             option(value)
         elif flag == "D" and program == "ssh":
-            if not _LISTEN.fullmatch(value):
+            if not _LISTEN.fullmatch(value) or port_number(value.rpartition(":")[2]) is None:
                 raise ValueError(f"-D {value} should be a port, like -D 1080.")
             put("dynamicforward", [value])
         elif flag in "LR" and program == "ssh":
             match = _FORWARD.fullmatch(value)
-            if not match and not (flag == "R" and _LISTEN.fullmatch(value)):
+            port = (match[1] if match else value).rpartition(":")[2]
+            if not match and not (flag == "R" and _LISTEN.fullmatch(value)) or port[:1] != "/" and port_number(port) is None:
                 raise ValueError(f"-{flag} {value} should look like -{flag} 8080:localhost:80.")
             put("localforward" if flag == "L" else "remoteforward", [f"{match[1]} {match[2]}" if match else value])
         elif flag in "iJ" or flag == "c" or (flag in _VALUE_FLAGS and program == "ssh"):
@@ -3600,6 +3612,12 @@ def _read(program: str, text: str) -> Login:
             if flag not in "vqfnyskK":
                 raise ValueError(f"ssh has no -{flag}.")
             leave_out(f"-{flag}", _LEFT_OUT.get(flag, "sshcfg doesn't know it as a setting"))
+
+    def user_of(target: str) -> None:
+        """The part before the @ counts where it stands: ssh takes whichever comes first, that or -l."""
+        match = _DEST.fullmatch(target)
+        if match and match[1] and ":" not in match[1]:
+            put("user", [match[1]])
 
     target, rest, flags = None, [], True
     todo = list(reversed(words))
@@ -3626,6 +3644,7 @@ def _read(program: str, text: str) -> Login:
         elif program == "ssh":
             if target is None:
                 target = fixed(word)
+                user_of(target)
             else:
                 rest = [word, *reversed(todo)]
                 break
@@ -3974,7 +3993,7 @@ def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | N
             refuses = True  # ssh fails on purpose here, that's what the option is for. But it prints no settings
         elif match:
             problems.append(Problem(int(match[1]), match[2]))
-        elif re.search(r"expand: failed$|^invalid environment variable expansion$", text):
+        elif re.search(r"expand:? failed$|^invalid environment variable expansion$", text):
             continue  # same error again, less detail
         elif text.strip() and ": terminating, " not in text:
             problems.append(Problem(None, text.strip()))
@@ -4159,9 +4178,21 @@ def option_hint(name: str) -> str | None:
     if "Bad configuration option" not in run.stderr:
         return None
     want = name.lower()
+    ours = FIELD.get(want) or MORE.get(want)
+    if ours:
+        old = next((k for k, new in RENAMED.items() if new == want), "")
+        return f"Your ssh is too old for {ours.name}." + (f" It may know it as {old}." if old else "")
     near = [f.name for f in FIELDS if want in f.key or want in f.label.lower()]
     near = near or [(FIELD.get(k) or MORE[k]).name for k in difflib.get_close_matches(want, [*FIELD, *MORE], 1)]
     return f"ssh has no option called {name}." + (f" Did you mean {near[0]}?" if near else "")
+
+
+def add_values(key: str, own: list[str], more: list[str]) -> list[str]:
+    """own with more behind it. A variable takes the place of the one with its name, ssh only sends the first."""
+    if key.lower() == "setenv":
+        names = {v.partition("=")[0] for v in more}
+        own = [v for v in own if v.partition("=")[0] not in names]
+    return own + [v for v in more if v not in own]
 
 
 def check_value(key: str, value: str) -> str | None:
@@ -4171,14 +4202,16 @@ def check_value(key: str, value: str) -> str | None:
     if key.lower() in ("hostname", "user") and value:
         if value.startswith("-"):
             return "can't start with -"
-        if re.search(r"\s", value):
+        if key.lower() == "hostname" and re.search(r"\s", value):
             return "can't contain spaces"
+        if re.search(r"[^\S ]|\s-", value):  # some systems have users with a space
+            return "can't contain that kind of space"
         if key.lower() == "hostname" and "://" in value:
             return "is just the server's name or IP, without https:// or a path"
         if key.lower() == "hostname" and "@" in value:
             return "is just the address, the part before @ goes in User"
         # ssh refuses these on its command line, but takes them from the config and may hand them to a shell
-        odd = re.search(r"['`\";&<>|(){}$]|\\$", re.sub(r"\$\{\w+\}", "", value)) if key.lower() == "user" else None
+        odd = re.search(r"['`\";&<>|(){}]|\\$", re.sub(r"\$\{\w+\}", "", value)) if key.lower() == "user" else None
         if odd:
             return f"can't contain {odd[0]}"
     if key.lower() == "preferredauthentications" and re.search(r"\s", value):
@@ -12143,7 +12176,7 @@ class App:
             """The values one block ends up with: added to its own, one of them replaced, or all new."""
             own = get_values(b, key)
             if adding:
-                return own + [v for v in values if v not in own]
+                return add_values(key, own, values)
             return own[:nth] + values + own[nth + 1:] if nth is not None else values
 
         # ones that already have it don't count, but a line ssh ignores still goes when they unset it
@@ -12159,9 +12192,10 @@ class App:
         def change() -> None:
             """Set it on every host that doesn't have it yet."""
             # bottom up, so the blocks still to come stay where they are
+            blocks = self.doc.blocks()
             for index in sorted({b.index for _, b in hit}, reverse=True):
-                for k, v in options.items():
-                    b = self.doc.blocks()[index]
+                for n, (k, v) in enumerate(options.items()):
+                    b = self.doc.blocks()[index] if n else blocks[index]
                     if nth is not None:
                         replace_value(self.doc, b, k, nth, v[0])
                     else:
@@ -13203,6 +13237,17 @@ class App:
             far = [(d, b) for d, b in far if b not in stuck]
             behind = [b for b in behind if b.kind != "match"]
             follow = False
+            # without an address the alias is the address, so a new one connects somewhere else
+            bare = len(old) == len(new) == 1 and not any(ln.kind == "option" and ln.key == "hostname" and not when
+                                                         for _, ln, when in self.ledger().lines(old[0]))
+            stay = bare and bool(re.search(r"[.:]", old[0]))
+            if stay:
+                answer = self.confirm(f"Keep connecting to {old[0]}?", [
+                    f"It has no address of its own, so ssh connects to its alias. As {new[0]} it would look for {new[0]}."],
+                    {"y": f"set Address to {fit(old[0], 30)}", "n": "leave it out", "c": "cancel"})
+                if answer == "c":
+                    continue
+                stay = answer == "y"
             fixed = "Match blocks are read-only" if all(b.kind == "match" for b in stuck) else "those are read-only here"
             every = behind + [b for _, b in far]
             if len(old) == len(new) == 1 and every:
@@ -13222,6 +13267,8 @@ class App:
                 """Rename the host, and in the Jump through of the ones behind it if they said so."""
                 self.follow_names(lambda: set_patterns(
                     self.doc, self.doc.blocks()[index], names), moves)
+                if stay:
+                    set_values(self.doc, self.doc.blocks()[index], "hostname", [old[0]])
                 blocks = self.doc.blocks()  # each one only changes its own line, so these stay good
                 for d, b in [(self.doc, blocks[b.index]) for b in behind] + [
                         (d, d.blocks()[b.index]) for d, b in far] if follow else []:
@@ -13240,6 +13287,8 @@ class App:
                     if left:
                         why = "only wildcards match" if self.loosely(name, block) else "is gone"
                         notes.append(f"{self.who_jumps(left)} {name}, which {why} now.")
+                if stay:
+                    notes.append(f"{new[0]} still connects to {old[0]}.")
                 if wide:
                     notes.append(f"{new[0]} no longer gets the shared settings of {self.block_names(wide)}, "
                                  "its new name doesn't match.")
@@ -13690,6 +13739,8 @@ class App:
                         text = tidy_forward(said) if field.key in ("localforward", "remoteforward") else said
                         if own_line:
                             done = self.set(index, field.key, [text], alias, at)
+                        elif at == len(values):
+                            done = self.set(index, field.key, add_values(field.key, values, [text]), alias)
                         else:
                             done = self.set(index, field.key, values[:at] + [text] + values[at + 1:], alias)
                         if done:

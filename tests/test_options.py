@@ -6,7 +6,7 @@ import shutil
 import tempfile
 import unittest
 
-from helpers import Tui, fake_ssh, load
+from helpers import Tui, fake_ssh, load, since
 from test_edit import EditCase
 
 m = load()
@@ -78,6 +78,7 @@ class RealSshTests(unittest.TestCase):
         self.assertEqual([(ln, s) for ln, s in zip(lines, said) if s and s != m.UNKNOWN
                           and "Unsupported" not in s and "unsupported" not in s], [])
 
+    @since(9, 2)
     def test_questioned_values_are_wrong(self):
         for key, values in BAD.items():
             for value in values:
@@ -181,6 +182,7 @@ class WidgetTests(WidgetCase):
         t.wait_for("> ForwardX11Timeout 10m")
         self.assertIn("ForwardX11Timeout 10m\n", self.result(t))
 
+    @since(9, 2)
     def test_what_ssh_takes_goes_through(self):
         t = self.edit("a", "Host a\n  Port 1\n")
         self.add(t, "RequiredRSASize", "reasonable today")
@@ -222,6 +224,7 @@ class WidgetTests(WidgetCase):
         t.send("\x1b", "Tab section")
         self.assertEqual(self.result(t), "Host a\n  CanonicalDomains a.com b.com c.com\n")
 
+    @since(8, 6)
     def test_defaults_and_marked_hosts(self):
         t = self.start("Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost *\n  User u\n")
         t.send("G", "Defaults (Host *)")
@@ -274,6 +277,7 @@ class AlgorithmTests(WidgetCase):
         self.type(t, "no matching host key type found. Their offer: ssh-rsa")
         t.wait_for("That error is about Host key types")
 
+    @since(8, 6)
     def test_fields_in_the_form(self):
         t = self.edit("a", "Host a\n  Port 1\n")
         self.pick(t, "Host key types")

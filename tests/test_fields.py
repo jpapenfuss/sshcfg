@@ -7,7 +7,7 @@ import textwrap
 import unittest
 from typing import Iterable
 
-from helpers import doc, load
+from helpers import doc, load, since
 from test_edit import EditCase
 
 m = load()
@@ -227,6 +227,7 @@ class FormTests(EditCase):
         self.save(t)
         self.assertIn('  IdentityAgent "~/Group Containers/agent.sock"\n', self.text())
 
+    @since(8, 6)
     def test_add_an_option_and_find_know_the_new_ones(self):
         t = self.edit("a", "Host a\n  User x\n")
         for name, label in (("ProxyCommand", "Proxy command"), ("IdentityAgent", "Agent socket"),

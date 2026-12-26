@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from typing import Any, Callable, Iterable
 
-from helpers import Tui, doc, load, write
+from helpers import Tui, doc, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -107,6 +107,7 @@ class AddOptionTests(EditCase):
         self.type(t, value)
         t.wait_for(value)
 
+    @since(8, 6)
     def test_edits_the_line_that_counts(self):
         t = self.edit("a", "Host a\n  Ciphers aes128-ctr # live\n  Ciphers aes192-ctr\n")
         self.add_other(t, "ciphers", "aes256-ctr", "line 2 already sets Ciphers aes128-ctr")
@@ -455,6 +456,7 @@ def fuzz(seeds: Iterable[int], ssh_every: int) -> dict[str, int]:
 
 
 class FuzzTests(unittest.TestCase):
+    @since(8, 6)
     def test_random_edits(self):
         """More: python3 -B -c 'import test_document as t; print(t.fuzz(range(5000), 10))' from tests/"""
         fuzz(range(400), 40)

@@ -5,7 +5,7 @@ import os
 import re
 import unittest
 
-from helpers import Term, Tui, load, write
+from helpers import Term, Tui, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -122,6 +122,7 @@ class StatusTests(RowCase):
         self.pick(t, "Ciphers aes256-ctr ignored, see line 2", "")
         self.assertIn("line 2 already sets Ciphers aes128-ctr", t.screen())
 
+    @since(8, 6)
     def test_long_option_name_leaves_a_gap(self):
         t = self.form("Host web1\n  KbdInteractiveAuthentication no\n  HostbasedAcceptedAlgorithms ssh-rsa\n", 80)
         self.pick(t, "Add an option", "")

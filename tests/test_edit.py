@@ -4,7 +4,7 @@ import os
 import subprocess
 import unittest
 
-from helpers import Tui, load, takes_trailing_comments, write
+from helpers import Tui, load, since, takes_trailing_comments, write
 from test_ui import CONFIG, UiCase
 
 m = load()
@@ -93,6 +93,7 @@ class FieldTests(EditCase):
         self.save(t)
         self.assertIn("  StrictHostKeyChecking accept-new\n", self.text())
 
+    @since(8, 6)
     def test_choice_with_custom_value(self):
         t = self.edit("bastion")
         self.pick(t, "Add keys to agent")

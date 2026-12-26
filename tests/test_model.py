@@ -1,3 +1,4 @@
+import time
 import unittest
 
 from helpers import doc, load
@@ -115,6 +116,31 @@ class DocumentTests(unittest.TestCase):
     def test_lineno_uses_identity(self):
         d = doc("Host a\n  Port 22\nHost b\n  Port 22\n")
         self.assertEqual(d.lineno(d.blocks()[2].options[0]), 4)
+
+
+
+class QuotingTests(unittest.TestCase):
+    def test_backslash_at_the_end(self):
+        for arg in ("CORP\\", "P=C:\\x\\"):
+            self.assertEqual(m.split_args(f"{m.quote_arg(arg)} next"), [arg, "next"])
+
+    def test_variables_replace_their_own(self):
+        self.assertEqual(m.add_values("setenv", ["FOO=1", "BAR=1"], ["FOO=2"]), ["BAR=1", "FOO=2"])
+        self.assertEqual(m.add_values("sendenv", ["A"], ["A", "B"]), ["A", "B"])
+
+    def test_diff_of_many_changes_is_quick(self):
+        d = doc("".join(f"Host h{n}\n  Port 1\n\n" for n in range(3000)))
+        new = [m.parse_line("  Port 2\n") if ln.key == "port" else ln for ln in d.lines]
+        start = time.monotonic()
+        went, came = m.line_diff(d.lines, new)
+        self.assertEqual((len(went), len(came)), (3000, 3000))
+        self.assertLess(time.monotonic() - start, 1)
+
+    def test_diff_of_a_move(self):
+        d = doc("Host a\n  Port 1\nHost b\n  Port 2\n")
+        went, came = m.line_diff(d.lines, d.lines[2:] + d.lines[:2])
+        self.assertEqual(len(went), 2)
+        self.assertEqual([x.raw for x in went], [x.raw for x in came])
 
 
 if __name__ == "__main__":

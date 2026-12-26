@@ -255,5 +255,13 @@ class NoteUiTests(EditCase):
         self.assertEqual(self.text(), "Host a\n\nHost *\n  User x\n")
 
 
+
+class LastLineTests(unittest.TestCase):
+    def test_file_without_a_newline_at_the_end(self):
+        d = doc("Host web1\n  # billing server\n  #Port 2222\n  # ask Sam first")
+        m.set_note(d, d.blocks()[1], "Sam's box")
+        self.assertEqual(d.to_bytes(), b"Host web1\n  # Sam's box\n  #Port 2222")
+
+
 if __name__ == "__main__":
     unittest.main()

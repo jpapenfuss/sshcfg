@@ -12,7 +12,7 @@ import unittest
 from typing import Iterable
 from unittest import mock
 
-from helpers import Tui, doc, load, write
+from helpers import Tui, doc, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -178,6 +178,7 @@ class CommandTests(WaysCase):
             self.assertNotIn("controlpath", self.result(text, way)[1], way)
         self.assertIn("controlpath", self.result(text, m.Way(do="run", command="id"))[1])
 
+    @since(8, 6)
     def test_one_command(self):
         text = CONFIG.replace("  Port", "  RemoteCommand tmux\n  SessionType none\n  ForkAfterAuthentication yes\n  Port")
         args, got = self.result(text, m.Way(do="run", command="echo 'a  b'; id", terminal=True))
@@ -186,6 +187,7 @@ class CommandTests(WaysCase):
         self.assertNotIn("remotecommand", got)
         self.assertEqual((got["sessiontype"], got["forkafterauthentication"]), (["default"], ["no"]))
 
+    @since(8, 6)
     def test_forwards_only(self):
         args, got = self.result(CONFIG + "  ClearAllForwardings yes\n", m.Way(do="forward", port="1:h:2", key=self.new))
         self.assertIn("-N", args)
@@ -195,6 +197,7 @@ class CommandTests(WaysCase):
         _, got = self.result("GatewayPorts yes\n", m.Way(port="5432:localhost:5432"))
         self.assertEqual(got["localforward"], ["[localhost]:5432 [localhost]:5432"])
 
+    @since(9, 2)
     def test_ssh_refuses(self):
         self.assertIn("invalid characters", self.ways(CONFIG).plan(m.Way(user="a;b")).error)
 
@@ -217,6 +220,7 @@ class CommandTests(WaysCase):
         run = subprocess.run([args[0], "-S", stub, *args[1:]], stdin=subprocess.DEVNULL, capture_output=True, text=True)
         return ["ssh", *run.stderr.rpartition("\0")[0].split("\0")]
 
+    @since(8, 6)
     def test_sftp_asks_ssh_for_the_same(self):
         text = CONFIG.replace("  Port", "  RemoteCommand tmux\n  SessionType none\n  Port")
         for alias in ("web1", "we:b1"):

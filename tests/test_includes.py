@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import doc, load, since, write
 
 m = load()
 
@@ -314,6 +314,7 @@ class StandInTests(unittest.TestCase):
         with self.assertRaises(m._BadInclude):
             self.stand_in("Include a\n", {a: "Include a\nHost x\n"})
 
+    @since(9, 2)
     def test_ssh_says_the_same_as_after_saving(self):
         for seed in range(25):
             rnd = random.Random(seed)

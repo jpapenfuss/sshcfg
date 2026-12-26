@@ -170,7 +170,7 @@ class ChangeTests(BulkCase):
         self.type(t, "ops")
         t.wait_for("Set User to ops on 3 hosts. U undoes it.")
         self.assertIn("> User ops", t.redraw())
-        want = HOSTS.replace("User deploy", "User ops").replace(f"User admin{WHY}", f"User ops{WHY}")
+        want = HOSTS.replace("User deploy", "User ops").replace(f"User admin{WHY}\n\nHost web3", f"User ops{WHY}\n\nHost web3")
         want = want.replace("10.0.0.3\n", "10.0.0.3\n  User ops\n")
         self.assertEqual(self.saved(t), want)
 
@@ -189,7 +189,7 @@ class ChangeTests(BulkCase):
         self.pick(t, "User", "x")
         t.wait_for("Unset User on 2 hosts. U undoes it. 1 already had it that way.")
         t.send("x", "None of them set")
-        want = HOSTS.replace("  User deploy\n", "").replace(f"  User admin{WHY}\n", "")
+        want = HOSTS.replace("  User deploy\n", "").replace(f"  User admin{WHY}\n\nHost web3", "\nHost web3")
         self.assertEqual(self.saved(t), want)
 
     def test_nothing_to_change(self):

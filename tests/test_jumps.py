@@ -4,7 +4,7 @@ import os
 import subprocess
 import unittest
 
-from helpers import Tui, doc, load, write
+from helpers import Tui, doc, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -24,6 +24,7 @@ class ParseTests(EditCase):
         self.assertEqual(out.returncode, 0, out.stderr)
         return next(ln.split(" ", 1)[1] for ln in out.stdout.splitlines() if ln.startswith("proxyjump "))
 
+    @since(8, 6)
     def test_hosts_as_ssh_reads_them(self):
         for value, host, plain in (("[fe80::1]:22", "fe80::1", "[fe80::1]:22"),
                                    ("u@[fe80::1]", "fe80::1", "u@[fe80::1]"),
@@ -186,7 +187,8 @@ class RenameTests(EditCase):
         t = self.edit("fe80::1", text)
         self.pick(t, "Alias")
         self.type(t, "fe80::2")
-        t.wait_for("Rename fe80::1?")
+        t.wait_for("Keep connecting to fe80::1?")
+        t.send("n", "Rename fe80::1?")
         t.send("y", "updated 1 host")
         self.save(t)
         self.assertEqual(self.text(), text.replace("fe80::1", "fe80::2"))

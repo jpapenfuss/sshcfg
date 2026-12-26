@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import doc, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -98,6 +98,7 @@ class AcceptedTests(AppCase):
 
 
 class AskTests(AppCase):
+    @since(8, 6)
     def test_same_text_on_another_host_asks(self):
         for key, first, second in (("connecttimeout", "abc", "xyz"), ("hostname", "%z", "%z")):
             app = self.app(TWO)
@@ -164,6 +165,7 @@ class SaveMessageTests(AppCase):
         self.assertFalse(app.save())
         return app.note, app.focus and app.focus.label
 
+    @since(8, 6)
     def test_says_where(self):
         for text, want, focus in (
                 ("Host app01\n  Ciphers foo\n", "Ciphers on app01 (line 2): Bad SSH2 cipher spec 'foo'.", "app01"),

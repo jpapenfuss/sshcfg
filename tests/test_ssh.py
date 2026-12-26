@@ -76,10 +76,10 @@ class SshTests(unittest.TestCase):
         self.assertEqual(m.unsupported([m.FIELD["port"], m.FIELD["identityfile"], fake]), {"nonsense"})
 
     def test_check_value(self):
-        for key, value in (("hostname", "a b"), ("hostname", "-x"), ("user", "-x"), ("user", "a b"),
+        for key, value in (("hostname", "a b"), ("hostname", "-x"), ("user", "-x"), ("user", "a -b"),
                            ("remotecommand", "a\nb")):
             self.assertTrue(m.check_value(key, value), (key, value))
-        for key, value in (("hostname", "10.0.0.1"), ("remotecommand", "ls -l"), ("user", ""), ("connecttimeout", "2m")):
+        for key, value in (("hostname", "10.0.0.1"), ("remotecommand", "ls -l"), ("user", ""), ("user", "John Smith"), ("user", "svc$"), ("connecttimeout", "2m")):
             self.assertIsNone(m.check_value(key, value))
 
     def test_command(self):

@@ -12,7 +12,7 @@ import unittest
 from typing import Any, Callable, Iterable
 from unittest import mock
 
-from helpers import fake_ssh, load, write
+from helpers import fake_ssh, load, since, write
 from test_edit import EditCase
 from test_ui import CONFIG, UiCase
 
@@ -444,6 +444,7 @@ class ListArgTests(CliCase):
         text = 'Host ok $(id) a;b x\x1b[1m "sp ace" -oProxyCommand=x u@h \u6f22\n'
         self.assertEqual(self.run_("--list", text=text, LC_ALL="C"), (0, "ok\n\u6f22\n"))
 
+    @since(9, 2)
     def test_ssh_agrees_on_the_names(self):
         for c in "!#%+-./:=[]^_~'`\"$\\;&<>|(){}, \x1b\u6f22":
             real = subprocess.run(["ssh", "-G", "-F", "/dev/null", "--", f"a{c}b"], capture_output=True).returncode

@@ -96,6 +96,18 @@ class SaveTests(IncludedCase):
         t.send("sy", "Saved. Backup")
         self.assertEqual(read(self.work), WORK.replace("db1", "main-db"))
 
+    def test_rename_keeps_the_address_it_had(self):
+        t = self.both("Host db.example.com\n  Port 1\n")
+        self.pick(t, "db.example.com", "e")
+        self.pick(t, "Alias", "\r")
+        t.wait_for("Enter accept")
+        self.type(t, "db")
+        t.wait_for("Keep connecting to db.example.com?")
+        t.send("y", "db still connects to db.example.com.")
+        t.send(ESC, "Enter connect")
+        t.send("sy", "Saved. Backup")
+        self.assertEqual(read(self.work), "Host db\n  Port 1\n  HostName db.example.com\n")
+
     def test_name_thats_taken_in_the_config(self):
         t = self.both()
         self.pick(t, "db1", "e")

@@ -10,7 +10,7 @@ import unittest
 from typing import Any, Callable
 from unittest import mock
 
-from helpers import STUB, Tui, load, write
+from helpers import STUB, Tui, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -150,6 +150,7 @@ class MakeTests(NewKeyCase):
         self.save(t)
         self.assertEqual(self.text(), "Host a\n  User x\n  IdentityFile ~/.ssh/id_a\n")
 
+    @since(8, 6)
     def test_keeps_the_keys_there_are(self):
         write(self.path("id_old"), KEY)
         t = self.picker("Host a\n  IdentityFile ~/.ssh/id_old # mine\n")

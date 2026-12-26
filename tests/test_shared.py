@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from typing import Container
 
-from helpers import Tui, doc, load, write
+from helpers import Tui, doc, load, since, write
 from test_bulk import BulkCase
 
 m = load()
@@ -283,6 +283,7 @@ class SharedCase(BulkCase):
         return super().marked(keys, text, **env)
 
 
+@since(8, 6)
 class ShareTests(SharedCase):
     def share(self, keys: str = "  r", text: str = HOSTS, **env: str) -> Tui:
         """At the list of what the marked hosts have in common."""
@@ -365,6 +366,7 @@ class ShareTests(SharedCase):
         t.send("n", "web-*")
 
 
+@since(8, 6)
 class UnshareTests(SharedCase):
     SHARED = moved(HOSTS, ["user", "identityfile"], ["web-*"]).to_bytes().decode()
 
@@ -419,6 +421,7 @@ class UnshareTests(SharedCase):
         t.send("\x15*\r", "every host")
 
 
+@since(8, 6)
 class FollowTests(SharedCase):
     LIST = HOSTS.replace("Host *\n", "Host web-1 db1\n  Port 2222\n\nHost *\n")
 
