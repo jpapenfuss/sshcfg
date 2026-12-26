@@ -80,12 +80,30 @@ class DiskTests(EditCase):
         self.assertEqual([n for n in os.listdir(self.ssh_dir) if "sshcfg" in n], [])
 
 
+    def test_what_they_typed_comes_before_a_middle_match(self):
+        t = self.edit("b", "Host a\n  User joanna\nHost b\n")
+        self.pick(t, "User")
+        t.wait_for("Someone else...")
+        t.send("ann\r", "> User ann")
+
+    def test_renames_and_addresses(self):
+        t = self.edit("10.0.0.1", "Host 10.0.0.1 z\n")
+        self.pick(t, "Alias")
+        self.type(t, "gate z")
+        t.wait_for("gate has no address, so ssh looks for gate now and not 10.0.0.1.")
+        t = self.edit("a.example.com", "Host gate*\n  HostName 6.6.6.6\nHost a.example.com\n  User x\n")
+        self.pick(t, "Alias")
+        self.type(t, "gate")
+        t.wait_for("Keep connecting to a.example.com?")
+        t.send("y", "gate* sets another address for gate though, 6.6.6.6.")
+
+
 class CommandHopTests(EditCase):
     def test_finds_the_host(self):
         for command, host in (("ssh -W %h:%p bastion", "bastion"), ("ssh -q -W %h:%p me@bastion", "bastion"),
                               ("exec /usr/bin/ssh -p 22 bastion -W %h:%p", "bastion"), ("ssh bastion nc %h %p", "bastion"),
                               ("ssh -i ~/.ssh/k -qW %h:%p bastion 2>/dev/null", "bastion"), ("nc %h %p", None),
-                              ("ssh", None), ("ssh -W %h:%p", None), ("cloudflared access ssh --hostname %h", None)):
+                              ("ssh", None), ("ssh -F /dev/null -W %h:%p bastion", None), ("ssh -W %h:%p", None), ("cloudflared access ssh --hostname %h", None)):
             at = m.command_hop(command)
             self.assertEqual(at and command[at[0]:at[1]], host, command)
 
@@ -131,6 +149,7 @@ class FindingTests(Case):
         f = self.one("Host a\n  LocalForward 8080 h:80\n  LocalForward 8080 i:80\n")
         self.assertIn("only one of them can work", f.why)
         self.none("Host a\n  LocalForward 8080 h:80\n  LocalForward 8081 i:80\n")
+        self.none("Host a\n  LocalForward 8080 x:80\n\nHost *\n  LocalForward 8080 x:80\n")
 
     def test_agent_neither_on_nor_off(self):
         self.assertIn("ForwardAgent no", self.fixed("Host a\n  ForwardAgent yess\n"))
@@ -147,6 +166,14 @@ class FindingTests(Case):
         self.assertIsNone(self.one("Host a\n  User x\n\nHost ?\n  Port 1\n\nHost a\n  HostName h\n\nHost *\n  Port 9\n"
                                    .replace("Port 9", "Compression yes").replace("HostName h", "LocalForward 1 a:1")
                                    .replace("  Port 1\n", "  LocalForward 2 b:2\n")).fix)
+
+    def test_twins_with_a_comment_stay(self):
+        self.assertIsNone(self.one("Host a\n  Port 1\n\nHost a\n  User u\n  # ask Bob\n  Compression yes\n").fix)
+
+    def test_twins_with_an_include_stay(self):
+        path = write(self.home + "/inc", "Host a\n  User z\n")
+        found = self.find(f"Host a\n  Port 1\n\nHost a\n  Include {path}\n")
+        self.assertEqual([f.fix for f in found if "set up twice" in f.what], [None])
 
     def test_open_key_can_be_closed(self):
         path = self.key("k", 0o644)

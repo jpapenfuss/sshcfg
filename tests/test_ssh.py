@@ -68,6 +68,8 @@ class SshTests(unittest.TestCase):
         self.assertTrue(check("Host web*\n  HostName %z\n"))
         inc = write(os.path.join(self.dir, "inc"), "Host x\n  HostName %z\n")
         self.assertTrue(check(f"Include {inc}\n"))
+        for odd in ("web*,db*", "-x*", "web?.{a}", '"foo bar*"'):  # nobody can connect to those, but ssh doesn't mind
+            self.assertEqual(check(f"Host {odd}\n  ControlPath ~/.ssh/%C\n"), [], odd)
         many = "".join(f"Host web{n}\n" for n in range(500))
         self.assertEqual(len(m.token_hosts([doc(many + "Host web*\n  HostName %h.x\nHost *\n  ControlPath %C\n")])), 3)
 

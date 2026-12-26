@@ -1437,6 +1437,8 @@ def command_hop(value: str) -> tuple[int, int] | None:
     n = 1
     while n < len(words) and words[n][0].startswith("-"):
         flags = words[n][0][1:]
+        if "F" in flags:  # that one doesn't read our config
+            return None
         at = next((i for i, c in enumerate(flags) if c in PROGRAMS["ssh"]), None)
         n += 2 if at == len(flags) - 1 else 1  # its value can be glued on
     if n >= len(words):
@@ -4078,7 +4080,7 @@ def token_hosts(docs: Iterable[Document]) -> list[str]:
             some = [re.sub(r"[*?]", "x", p) for p in b.patterns if not p.startswith("!")]
             out.update((n, None) for n in list(islice((n for n in known if host_matches(b.patterns, n)), 3))
                        or [n for n in some if host_matches(b.patterns, n)][:1])
-    return list(out)
+    return [n for n in out if not alias_error(n)]  # or ssh rejects the name, and not the config
 
 
 def check_config(path: str, doc: Document, agreed: bool | None = None, also: tuple[str | None, ...] = (),
@@ -5234,6 +5236,7 @@ def _find_names(s: Survey) -> Iterator[Finding]:
                           "Rename it and set User instead.", place)
         elif len(b.patterns) == 1 and is_concrete(name):
             twins.setdefault(name, []).append(b)
+    tries = 0  # each one takes a look at the whole file
     for name, blocks in twins.items():
         if len(blocks) > 1 and not any(frozenset((a.index, b.index)) in clash for a in blocks for b in blocks):
             where = ", ".join(str(s.lines[id(b.header)]) for b in blocks)
@@ -5242,9 +5245,13 @@ def _find_names(s: Survey) -> Iterator[Finding]:
                 """Put what the later ones add into the first, and drop them."""
                 merge_blocks(doc, indexes)
             tried = Document(list(s.doc.lines))
-            join(tried)
-            same = len(s.names) < 300 and not any(get_note(s.doc, b) for b in blocks[1:]) and not compare_gets(
-                Ledger(s.doc, []), Ledger(tried, []), every_name(s.doc, []))
+            if tries < 25:
+                join(tried)
+            # an Include can have a say, and comments would get lost
+            hard = any(ln.key == "include" for ln in s.doc.lines) or any(
+                ln.kind == "comment" or "#" in ln.trail for b in blocks[1:] for ln in s.doc.lines[b.first:b.end])
+            same = not hard and tries < 25 and not compare_gets(Ledger(s.doc, []), Ledger(tried, []), [name])
+            tries += 1
             fix = Fix("moves everything into the first one", "Put into one block", join) if same else None
             yield Finding(False, name, f"is set up {'twice' if len(blocks) == 2 else f'{len(blocks)} times'}",
                           f"It has blocks on lines {where}. ssh combines them, but it's easy to change the wrong one. "
@@ -5434,7 +5441,7 @@ def _find_forwards(s: Survey) -> Iterator[Finding]:
             f = read_forward(line.key, line.value)
             if not f:
                 continue
-            other = next((ln for g, ln in seen if same_spot(f, g)), None)
+            other = next((ln for g, ln in seen if same_spot(f, g) and f != g), None)  # ssh drops the same one twice
             seen.append((f, line))
             if other and (id(other), id(line)) not in told:
                 told.add((id(other), id(line)))
@@ -9643,6 +9650,19 @@ class App:
             self.split = 0.0
         return key
 
+    def drain(self) -> None:
+        """Forget what was typed while something else had the terminal.
+
+        Waits for a quiet moment. A terminal can still be answering what a server asked, and the second half of that
+        would run as commands.
+        """
+        end = time.monotonic() + 1
+        curses.flushinp()
+        self.scr.timeout(100)
+        while time.monotonic() < end and self.scr.getch() != -1:
+            pass
+        self.scr.timeout(-1)
+
     def escape(self) -> Press:
         """Read what's behind an Esc curses didn't recognize, or its letters would run as commands."""
         try:
@@ -10120,18 +10140,21 @@ class App:
                 footer = "Enter select  Esc show all" if typing else \
                     "Enter select  " + ("/ find  " if len(items) > 8 else "") + "Esc cancel"
                 head = f"{title}: {find}{'' if shown or own else '  no match'}" if typing else title
-                rows = [items[i] for i in shown] + [Item(f'    Use "{find.strip()}"')] * own
+                mine = [Item(f'    Use "{find.strip()}"')] * own
+                # what they typed comes first, unless it's the start of one
+                first = own and not any(options[i].lower().startswith(find.strip().lower()) for i in shown)
+                rows = mine * first + [items[i] for i in shown] + mine * (not first)
                 at, key = self.popup(head, rows, footer, at, typing, size)
                 if key in ENTER or (key == " " and not typing):
-                    if at < len(shown):
-                        return shown[at]
-                    if own and free is not None:
+                    if own and free is not None and at == (0 if first else len(shown)):
                         free.append(find.strip())
                         return len(options)
+                    if shown:
+                        return shown[at - first]
                 elif key == ESC:
                     if not typing:
                         return None
-                    at, find, typing = shown[at] if find and shown else was, "", False
+                    at, find, typing = shown[max(0, min(at - first, len(shown) - 1))] if find and shown else was, "", False
                 elif typing:
                     if self.typed(find, key) != find:  # a resize ends up here too
                         find, at = self.typed(find, key), 0
@@ -13382,7 +13405,8 @@ class App:
             # without an address the alias is the address, so a new one connects somewhere else
             bare = len(old) == len(new) == 1 and not any(ln.kind == "option" and ln.key == "hostname" and not when
                                                          for _, ln, when in self.ledger().lines(old[0]))
-            stay = bare and bool(re.search(r"[.:]", old[0]))
+            # with other names on the line it'd be their address too
+            stay = bare and block.patterns == old and names == new and bool(re.search(r"[.:]", old[0]))
             if stay:
                 answer = self.confirm(f"Keep connecting to {old[0]}?", [
                     f"It has no address of its own, so ssh connects to its alias. As {new[0]} it would look for {new[0]}."],
@@ -13428,8 +13452,13 @@ class App:
                     if left:
                         why = "only wildcards match" if self.loosely(name, block) else "is gone"
                         notes.append(f"{self.who_jumps(left)} {name}, which {why} now.")
-                if stay:
+                to = self.ledger().winner(new[0], "hostname") if stay else None
+                if to and to[1].value == quote_arg(old[0]):
                     notes.append(f"{new[0]} still connects to {old[0]}.")
+                elif to:
+                    notes.append(f"{_spot(to[0])} sets another address for {new[0]} though, {to[1].value}.")
+                elif bare:
+                    notes.append(f"{new[0]} has no address, so ssh looks for {new[0]} now and not {old[0]}.")
                 if wide:
                     notes.append(f"{new[0]} no longer gets the shared settings of {self.block_names(wide)}, "
                                  "its new name doesn't match.")
@@ -13808,7 +13837,7 @@ class App:
             signal.signal(signal.SIGINT, old)
             self.scr.refresh()
             self.bracketed_paste(True)
-            curses.flushinp()
+            self.drain()
             self.full = True
         if status == 0 and os.path.isfile(path):
             return True
@@ -15524,7 +15553,7 @@ class App:
             signal.signal(signal.SIGINT, old)
             self.scr.refresh()
             self.bracketed_paste(True)
-            curses.flushinp()
+            self.drain()
             self.full = True
         if status:
             return f"{key.name} isn't in the agent, ssh-add didn't take it.", False
@@ -16266,7 +16295,7 @@ class App:
             signal.signal(signal.SIGINT, old)
             self.scr.refresh()
             self.bracketed_paste(True)
-            curses.flushinp()
+            self.drain()
             self.full = True
         if explain:
             self.explain_failure(row)
@@ -16545,7 +16574,7 @@ class App:
                 signal.signal(signal.SIGINT, old)
                 self.scr.refresh()
                 self.bracketed_paste(True)
-                curses.flushinp()
+                self.drain()
                 self.full = True
 
     def run_install(self, alias: str, pick: Installing, command: list[str], send: str) -> bool | None:
@@ -17114,7 +17143,7 @@ class App:
             signal.signal(signal.SIGINT, old)
             self.scr.refresh()
             self.bracketed_paste(True)
-            curses.flushinp()
+            self.drain()
             self.full = True
 
     def way_copy(self, plan: Plan) -> None:
@@ -17145,7 +17174,7 @@ class App:
         finally:
             self.scr.refresh()
             self.bracketed_paste(True)
-            curses.flushinp()
+            self.drain()
             self.full = True
 
     def way_row(self, row: Row) -> Row:
@@ -17174,7 +17203,7 @@ class App:
             if has("proxycommand"):
                 out["proxycommand"] = []  # whichever comes first wins
         # it only listened on this machine, so keep it that way
-        local = "localhost:" * (no_address(way.port) and self.setting_of(row, "gatewayports").lower() == "yes")
+        local = "localhost:" * (no_address(way.port) and self.gateway_anywhere())
         if way.port and tidy_forward(local + way.port) not in has("localforward"):
             out["localforward"] = [*has("localforward"), tidy_forward(local + way.port)]
         return {k: v for k, v in out.items() if v != has(k)}
