@@ -127,8 +127,11 @@ class RootTests(FileCase):
         self.assertEqual(self.save(0o666, 0), [0o644, 0o600])  # but not writable
         self.assertEqual(self.save(0o600, 0), [0o600, 0o600])
 
-    def test_everyone_else_gets_0600(self):
-        self.assertEqual(self.save(0o644, 501), [0o600, 0o600])
+    def test_so_does_everyone_else(self):
+        # an included file at 0600 would stop ssh for the others who read it
+        self.assertEqual(self.save(0o644, 501)[0], 0o644)
+        self.assertEqual(self.save(0o664, 501)[0], 0o644)
+        self.assertEqual(self.save(0o400, 501)[0], 0o400)
 
     @unittest.skipIf(os.geteuid() == 0, "it's root's own then")
     def test_leaves_other_peoples_files_alone(self):

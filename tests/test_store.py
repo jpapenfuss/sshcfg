@@ -44,7 +44,7 @@ class StoreTests(unittest.TestCase):
         backup = s.save(doc("Host b\n"))
         self.assertEqual((read(self.path), read(backup)), (NEW, OLD))
         self.assertRegex(backup, r"/\.config\.bak-\d{8}-\d{6}$")
-        self.assertEqual((mode(self.path), mode(backup)), (0o600, 0o600))
+        self.assertEqual((mode(self.path), mode(backup)), (0o644, 0o600))
         self.assertFalse(s.modified(doc("Host b\n")) or s.changed_on_disk())
         self.assertEqual(len(self.temps()), 1)
 

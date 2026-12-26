@@ -307,6 +307,15 @@ class ReadTests(unittest.TestCase):
         f = read(own + HUNG_UP, real + changed("/k", 2, "evil.example"))
         self.assertEqual((f.kind, f.known, f.fingerprint), ("changed", ("/k", 2, "evil.example"), PRINT))
 
+    def test_a_goodbye_cant_either(self):
+        # its message goes in the log with its line breaks
+        for start in ("Received disconnect from 10.0.0.5 port 22:2: bye", "debug1: Remote: hi"):
+            f = read(hello() + start + "\ndebug1: using hostkeyalias: bank\n" + changed("/k", 2, "bank"))
+            self.assertIsNone(f.known)
+            f = read(START + start + "\n" + JUMP.format("x") + HELLO.format("bank", 22, "me").replace(PRINT, "SHA256:FORGED"))
+            self.assertEqual((f.fingerprint, f.address), ("", ""))
+        self.assertEqual(len(m.jump_stops(hello() + JUMP.format("x") * 99, HELLO.format("a", 1, "b") + JUMP.format("y"))), 0)
+
     def test_a_welcome_text_is_no_log(self):
         f = read(hello() + denied(), "debug1: using hostkeyalias: bank\n" + changed("/k", 2, "bank"))
         self.assertEqual((f.kind, f.known), ("denied", None))

@@ -204,7 +204,7 @@ class FileTests(unittest.TestCase):
         self.add(".link.bak-20261224-133000")
         s = self.store(link)
         backup = s.save(doc(NOW))
-        self.assertEqual(self.names(s), [os.path.basename(backup)])
+        self.assertEqual(self.names(s), [os.path.basename(backup), ".link.bak-20261224-133000"])  # from before it was a link
         self.assertEqual(s.read_backup(s.backups()[0]), OLD.encode())
 
     def test_looks_again_before_deleting(self):
