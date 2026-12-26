@@ -119,6 +119,56 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(f.locked, ("/k/enc",))
         self.assertIn("needs its passphrase", words(f)[0])
 
+    def test_key_without_a_pub(self):
+        # ssh can't offer it first. If it's not locked it goes out right away
+        with tempfile.NamedTemporaryFile() as sent, tempfile.NamedTemporaryFile() as locked:
+            f = read(hello() + AUTH + f"debug1: Trying private key: {locked.name}\n"
+                     f"debug1: Trying private key: {sent.name}\n" + AUTH + denied())
+            self.assertEqual((f.offered, f.locked), ((sent.name,), (locked.name,)))
+            f = read(hello() + AUTH + f"debug1: Trying private key: {sent.name}\n" + AUTH + denied())
+            said, tries = words(f)
+            self.assertIn(f"It didn't take the key ssh offered: {sent.name}", said)
+            self.assertEqual(tries[0].key, "user")
+
+    def test_agent_wont_sign(self):
+        f = read(hello() + AUTH + offer("/k/a", " agent") + f"debug1: Server accepts key: /k/a ED25519 {OLD} agent\n"
+                 'sign_and_send_pubkey: signing failed for ED25519 "/k/a" from agent: agent refused operation\n' + denied())
+        self.assertEqual((f.unsigned, f.locked), ("agent refused operation", ()))
+        said, _ = words(f)
+        self.assertIn("agent refused operation", said)
+        self.assertNotIn("passphrase", said)
+
+    def test_ways_the_config_turns_off(self):
+        f = read(hello() + AUTH + offer("/k/a") + denied(methods="publickey,password"))
+        self.assertIn("also takes a password", words(f)[0])
+        for config in ({"passwordauthentication": "no"}, {"preferredauthentications": "publickey"}):
+            said, tries = words(f, **config)
+            self.assertNotIn("If you typed one", said)
+            self.assertFalse([t for t in tries if t.install])
+            self.assertEqual(tries[-1].key, next(iter(config)))
+        said, tries = words(f, pubkeyauthentication="no")
+        self.assertIn("Keys are turned off", said)
+        self.assertEqual(tries[0].key, "pubkeyauthentication")
+
+    def test_takes_the_connection_and_says_nothing(self):
+        f = read(START + "Connection timed out during banner exchange\nConnection to 10.0.0.5 port 22 timed out\n")
+        self.assertEqual(f.kind, "mute")
+        self.assertNotIn("machine is off", words(f)[0])
+
+    def test_shared_socket_that_cant_be(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def trouble(path: str, master: str = "auto") -> str:
+                return m.socket_trouble({"controlmaster": [master], "controlpath": [path]})
+            self.assertIn("doesn't exist", trouble(folder + "/no/x"))
+            self.assertIn("characters long", trouble(folder + "/" + "x" * 90))
+            self.assertEqual((trouble(folder + "/no/x", "false"), trouble("none"), trouble("/tmp/x")), ("", "", ""))
+            self.assertEqual(m.socket_trouble({}), "")
+        f = read(hello() + IN.format("web1"))
+        f.socket = "It's too long."
+        said, tries = words(f)
+        self.assertIn("can't be shared", said)
+        self.assertEqual(tries[0].key, "controlpath")
+
     def test_too_many(self):
         f = read(hello() + AUTH + offer("/k/a") + offer("/k/b") +
                  "Received disconnect from 10.0.0.5 port 22:2: Too many authentication failures\n")

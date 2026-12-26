@@ -241,6 +241,23 @@ class OrderTests(unittest.TestCase):
         self.assertIn("also sets User", maybe[0])
         self.assertEqual(changes("Host a\n  User x\nMatch host b\n  Port 2\n", "a", 1), ({}, []))
 
+    def test_what_a_match_looks_at(self):
+        for setting, header, label in (("HostName 10.0.0.1", "host 10.*", "Address"), ("Tag work", "tagged work", "Tag"),
+                                       ("User git", "user git", "User"), ("Port 2", 'exec "test %p"', "Port")):
+            found, maybe = changes(f"Host a\n  {setting}\nMatch {header}\n  Compression yes\n", "a", 1)
+            self.assertEqual(found, {})
+            self.assertEqual(len(maybe), 1, header)
+            self.assertIn(f"looks at {label}", maybe[0])
+        self.assertEqual(changes("Host a\n  HostName x\nMatch originalhost a\n  Port 2\n", "a", 1), ({}, []))
+
+    def test_taking_out_of_sendenv(self):
+        found, _ = changes("Host a\n  SendEnv -LC_*\nHost *\n  SendEnv LANG LC_*\n", "a", 1)
+        self.assertEqual(list(found.values()), [["a"]])
+
+    def test_spelling_is_no_change(self):
+        self.assertEqual(changes("Host a\n  LogLevel ERROR\nHost *\n  loglevel ERROR\n", "a", 1), ({}, []))
+        self.assertEqual(m.share_value(m.parse_line("ServerAliveInterval 1m")), m.share_value(m.parse_line("ServerAliveInterval 60")))
+
     def test_hosts_in_included_files(self):
         text = "Host db*\n  User x\nHost *\n  User y\n"
         source = m.Source("inc", doc("Host db1\n  HostName h\n"), True)

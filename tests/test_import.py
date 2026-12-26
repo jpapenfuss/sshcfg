@@ -121,6 +121,15 @@ class ReadTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, why, msg=text):
                 m.read_command(text)
 
+    def test_copy_id_without_a_key(self):
+        want = {"hostname": ["h.example.com"], "user": ["u"]}
+        self.assertEqual(options("ssh-copy-id -i u@h.example.com"), want)
+        self.assertEqual(options("ssh-copy-id -i -p 23 u@h.example.com"), {**want, "port": ["23"]})
+
+    def test_prompts_come_along(self):
+        for prompt in ("$ ", "u@mac ~ % ", "\u279c  ~ ", "root@box:~# ", "~/src \u276f "):
+            self.assertEqual(options(prompt + "ssh u@h.example.com"), {"hostname": ["h.example.com"], "user": ["u"]}, prompt)
+
     def test_friends(self):
         self.assertEqual(options("scp -rP 23 -i k *.txt jo@h:/a/*"),
                          {"hostname": ["h"], "user": ["jo"], "port": ["23"], "identityfile": ["k"]})
@@ -302,6 +311,14 @@ class PasteTests(EditCase):
         self.save(t)
         self.assertIn("Host nas\n    HostName nas.lan\n    User jo\n", self.text())
         self.assertNotIn("uptime", self.text())
+
+    def test_keeps_the_address_a_wildcard_gives_it(self):
+        t = self.start("Host web*\n  HostName %h.corp.example\n")
+        self.paste(t, "ssh -p 23 web5")
+        t.wait_for("Alias for")
+        t.send("\r", "%h.corp.example, from")
+        self.save(t)
+        self.assertIn("Host web5\n    Port 23\n", self.text())
 
     def test_small_screen(self):
         t = self.start()

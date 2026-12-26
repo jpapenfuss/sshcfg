@@ -455,6 +455,36 @@ def fuzz(seeds: Iterable[int], ssh_every: int) -> dict[str, int]:
     return ops
 
 
+class IndentedTests(unittest.TestCase):
+    """Files where even the Host lines are indented."""
+    TEXT = "  # the database\n  Host db1\n    Port 1\n\n  # billing, ask Sam\n  Host web1\n    Port 2\n"
+
+    def test_note_is_the_host_belows(self):
+        d = doc(self.TEXT)
+        self.assertEqual([m.get_note(d, b) for b in d.blocks()[1:]], [["the database"], ["billing, ask Sam"]])
+
+    def test_delete_takes_its_own(self):
+        d = doc(self.TEXT)
+        m.delete_block(d, d.blocks()[1])
+        self.assertEqual(d.to_bytes().decode().strip("\n"), self.TEXT[self.TEXT.index("  # billing"):].strip("\n"))
+
+    def test_move_leaves_the_others(self):
+        d = doc(self.TEXT)
+        d.lines[:] = m.MovePlan(d, {1}).take(1)
+        self.assertEqual([m.get_note(d, b) for b in d.blocks()[1:]], [["billing, ask Sam"], ["the database"]])
+
+    def test_switched_off_settings_stay_inside(self):
+        for text in ("  Host a\n  # Port 1\n\n  Host b\n", "Host a\n  Port 1\n\n  # Port 2\nHost b\n"):
+            d = doc(text)
+            self.assertIn("# Port", "".join(ln.raw for ln in d.lines[d.blocks()[1].start:d.blocks()[1].end]))
+
+    def test_new_note_and_copy_line_up(self):
+        d = doc("  Host a\n    Port 1\n")
+        m.set_note(d, d.blocks()[1], "ask Sam")
+        m.copy_host(d, d.blocks()[1], "b")
+        self.assertEqual(d.to_bytes().decode(), "  # ask Sam\n  Host a\n    Port 1\n\n  # ask Sam\n  Host b\n    Port 1\n")
+
+
 class FuzzTests(unittest.TestCase):
     @since(8, 6)
     def test_random_edits(self):

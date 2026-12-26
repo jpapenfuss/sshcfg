@@ -91,6 +91,31 @@ class VerdictTests(unittest.TestCase):
                 self.assertEqual((v.kind, v.text), (kind, text))
                 self.assertTrue(v.why)
 
+    def test_key_without_a_pub(self):
+        with tempfile.NamedTemporaryFile() as key:
+            tried, no = f"debug1: Trying private key: {key.name}\r\n", "u@x: Permission denied (publickey).\r\n"
+            v = self.judge(self.MET + tried + "debug1: Authentications that can continue: publickey\r\n" + no)
+            self.assertEqual(v.text, "key refused")
+            self.assertIn(key.name, v.why)
+            self.assertEqual(self.judge(self.MET + tried + "debug1: No more authentication methods to try.\r\n" + no).text,
+                             "needs a passphrase")
+
+    def test_what_the_config_rules_out(self):
+        unknown = self.MET + "Host key verification failed.\r\n"
+        self.assertEqual(self.judge(unknown, stricthostkeychecking="true").key, "stricthostkeychecking")
+        self.assertEqual(self.judge(unknown, stricthostkeychecking="ask").kind, "asks")
+        no = self.MET + "u@x: Permission denied (publickey,password).\r\n"
+        v = self.judge(no, passwordauthentication="no")
+        self.assertEqual((v.kind, v.text), ("fails", "key refused"))
+        self.assertIn("the config turns that off", v.why)
+        self.assertEqual(self.judge(no.replace(",password", ""), pubkeyauthentication="false").text, "keys are turned off")
+        self.assertEqual(self.judge(no.replace("publickey,", ""), passwordauthentication="no").text, "passwords are turned off")
+
+    def test_works_but_cant_share(self):
+        v = self.judge(self.MET + 'Authenticated to x ([1.1.1.1]:22) using "publickey".\r\n', controlmaster="auto",
+                       controlpath="/nowhere/at/all/x")
+        self.assertEqual((v.kind, v.key), ("fails", "controlpath"))
+
     def test_through_a_jump_host(self):
         gone = "Connection closed by UNKNOWN port 65535\r\n"
         for kind, text, err in (

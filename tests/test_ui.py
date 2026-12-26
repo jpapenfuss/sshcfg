@@ -118,6 +118,12 @@ class ListTests(UiCase):
         self.assertIn("kaboom", t.screen())
         t.send("x", "bastion")
 
+    def test_ssh_suspends_itself(self):
+        # ~^Z in a session. No shell to go back to here, so it just goes on
+        t = self.start(FAKE_DO="kill -STOP $$; echo resumed")
+        t.send("\r")
+        t.until(lambda: b"resumed" in t.out and "bastion" in t.screen(), "still stopped")
+
     def test_remote_failure_does_not_wait(self):
         t = self.start(FAKE_DO="echo hello", FAKE_RC="1")
         t.send("\r")

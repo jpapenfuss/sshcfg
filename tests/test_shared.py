@@ -445,6 +445,45 @@ class FollowTests(SharedCase):
         t.wait_for("> Address")
         self.assertIn("Host web-1 web-9 db1\n", self.saved(t))
 
+    def rename(self, text: str, old: str, new: str) -> Tui:
+        """Start with that config and give a host another alias."""
+        t = self.start(text)
+        self.pick(t, old, "e")
+        t.wait_for("> Alias")
+        self.pick(t, "Alias")
+        self.type(t, new)
+        return t
+
+    def test_left_out_stays_out(self):
+        t = self.rename("Host hop\n  HostName h\n\nHost a\n  HostName a\n\nHost * !hop\n  ProxyJump hop\n", "hop", "jump")
+        t.wait_for("Point it to jump too?")
+        t.send("y", "updated 1 host")
+        self.assertNotIn("doesn't get the same", t.redraw())
+        self.assertIn("Host * !jump\n  ProxyJump jump\n", self.saved(t))
+
+    def test_copy_of_one_left_out(self):
+        t = self.start("Host hop\n  HostName h\n\nHost * !hop\n  ProxyJump hop\n")
+        self.pick(t, "hop", "c")
+        t.wait_for("new alias")
+        self.type(t, "hop2")
+        t.wait_for("> Address")
+        self.assertIn("Host * !hop !hop2\n", self.saved(t))
+
+    def test_another_name_gets_other_settings(self):
+        t = self.rename("Host db1\n  HostName h\n\nHost web*\n  User www\n", "db1", "web9")
+        t.wait_for("other shared settings go by its name: User www, was unset.")
+
+    def test_another_name_is_another_address(self):
+        t = self.rename("Host db1\n  HostName %h.example.com\n", "db1", "db2")
+        t.wait_for("db2 connects to db2.example.com, db1 to db1.example.com.")
+
+    def test_copy_says_what_it_doesnt_get(self):
+        t = self.start("Host web-1\n  HostName h\n\nHost web-*\n  User www\n")
+        self.pick(t, "web-1", "c")
+        t.wait_for("new alias")
+        self.type(t, "app")
+        t.wait_for("app doesn't get the same as web-1, other shared settings go by its name: User unset, was www.")
+
     def test_delete(self):
         t = self.marked("d", self.LIST)
         t.send("y", "Deleted web-1")
