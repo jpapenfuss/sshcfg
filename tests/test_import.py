@@ -520,6 +520,17 @@ class ValueTests(unittest.TestCase):
         self.assertEqual(self.get("ssh -K h")["gssapidelegatecredentials"], ["yes"])
         self.assertEqual(self.get("ssh -w 0:1 h")["tunneldevice"], ["0:1"])
 
+    def test_old_ssh_gets_the_old_name(self):
+        """8.4 and older only know PubkeyAcceptedKeyTypes. ssh takes both for the same option later on."""
+        login = m.read_command("ssh -o PubkeyAcceptedKeyTypes=+ssh-rsa -o Port=23 h")
+        with mock.patch.object(m, "option_hint", lambda name: None if "KeyTypes" in name else "too old"):
+            fitted = m.App.usable(mock.Mock(hidden={"pubkeyacceptedalgorithms"}), login, False)
+        self.assertEqual((fitted.options["PubkeyAcceptedKeyTypes"], fitted.dropped), (["+ssh-rsa"], []))
+        self.assertEqual(list(fitted.options), ["hostname", "port", "PubkeyAcceptedKeyTypes"])
+        d = doc("")
+        m.add_login(d, "h", fitted.options)
+        self.assertIn(b"PubkeyAcceptedKeyTypes +ssh-rsa", d.to_bytes())
+
     def test_socket_with_a_space(self):
         self.assertEqual(self.get("ssh -L '8080:/tmp/my app/x' h")["localforward"], ['8080 "/tmp/my app/x"'])
 

@@ -89,6 +89,10 @@ class ReadingTests(Case):
                         run = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True)
                         self.assertIs(run.returncode == 0, key)
 
+    def test_notes_about_keys_are_no_key(self):
+        write(self.ssh + "/notes.md", "# Keys\n\n```\n-----BEGIN RSA PRIVATE KEY-----\nMIIE...\n```\n")
+        self.assertEqual((m.find_keys(self.ssh), m.private_files(self.ssh)), ([], {}))
+
     def test_no_access_to_the_folder(self):
         os.chmod(self.ssh, 0o300)
         try:

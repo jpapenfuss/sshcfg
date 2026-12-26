@@ -457,6 +457,40 @@ class RenameTests(ListCase):
 
 
 class SpeedTests(unittest.TestCase):
+    def test_a_thousand_included_files(self):
+        """One file per few hosts. Going into each of them for each host took 17 seconds."""
+        with tempfile.TemporaryDirectory() as home:
+            os.mkdir(home + "/inc")
+            for n in range(1000):
+                write(f"{home}/inc/{n:04}", "".join(f"Host h{n}-{i}\n  HostName x\n\n" for i in range(5)))
+            d = doc(f"Include {home}/inc/*\n\nHost *\n  User root\n  ProxyJump gw\n")
+            sources = m.load_includes(d, home)[0]
+            rows = m.host_rows(d, sources)
+            start = time.process_time()
+            f = m.Finder(rows, m.Order(d, "config", sources))
+            for word in ("user:root", "via:gw"):
+                self.assertEqual(sum(f.rank(r, f.words(word)) is not None for r in rows), 5001)
+            self.assertLess(time.process_time() - start, 3)  # really about 0.2
+
+    def test_order_takes_no_shortcut_that_shows(self):
+        """Skipping files that can't matter gives the same as going into all of them."""
+        with tempfile.TemporaryDirectory() as home:
+            os.mkdir(home + "/inc")
+            for n, text in enumerate(("Host a b\n  User 1\n", "User top\n", "Host x\n  Port 1\n\nHost *.lan !a.lan\n  User 2\n",
+                                      "Host a\n  Port 7\n", f"Include {home}/deep\n", "Host b\n\nMatch host a\n  User m\n")):
+                write(f"{home}/inc/{n}", text)
+            write(home + "/deep", "Host a c.lan\n  User 3\n")
+            d = doc(f"Host b\n  Port 1\n\nHost *\n  Include {home}/inc/*\n  User last\n")
+            sources = m.load_includes(d, home)[0]
+            quick, slow = m.Order(d, "config", sources), m.Order(d, "config", sources)
+            slow.behind = lambda line, home, alias: slow.pulled.get(id(line), [])
+            for home_doc in [d] + [s.doc for s in sources]:
+                for block in home_doc.blocks():
+                    for alias in ("a", "b", "x", "c.lan", "a.lan", "nobody", None):
+                        got, want = (o.near(home_doc, block, alias) for o in (quick, slow))
+                        self.assertEqual([[id(ln) for ln in b.options] for b in got if b.options],
+                                         [[id(ln) for ln in b.options] for b in want if b.options])
+
     def test_5000_hosts(self):
         text = "".join(f"Host web{i}.prod-{i % 7}\n  HostName 10.0.{i % 256}.{i % 200}\n  User u{i % 9}\n"
                        f"  ProxyJump web{i // 2}.prod-{i // 2 % 7}\n" for i in range(5000))

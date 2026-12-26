@@ -57,6 +57,12 @@ _WS, _GAP, _TAIL = " \t\r", " \t", " \t\r\f"
 _LINE = re.compile(r'([ \t\r]*(?:(?:=|"")[ \t\r]*)?)("[^"\n]*"|[^ \t\r\n="]+(?:"[^"\n]*"|(?=[ \t\r=]|\Z)))([ \t\r]*=?[ \t\r]*)(.*)', re.S)
 
 
+def option_key(name: str) -> str:
+    """The option ssh takes a name for: lowercase, no quotes, and an old name counts as the new one."""
+    key = name.replace('"', "").lower()
+    return RENAMED.get(key, key)
+
+
 @dataclass(eq=False)  # identical lines are still different lines
 class Line:
     """One line of the file. indent, keyword, sep, value, trail and eol are raw cut into pieces, in that order.
@@ -74,9 +80,8 @@ class Line:
 
     @property
     def key(self) -> str:
-        """The option ssh takes it for: lowercase, no quotes, and an old name counts as the new one. Empty if none."""
-        key = self.keyword.replace('"', "").lower()
-        return RENAMED.get(key, key)
+        """The option it sets, see option_key(). Empty if the line has none."""
+        return option_key(self.keyword)
 
     def with_value(self, value: str) -> Line:
         """A new line with another value, the rest as it was. value goes in verbatim, so quote it first."""
@@ -779,7 +784,7 @@ def _path(needed: str = "", full: bool = False) -> Callable[[str], str]:
         if not text:
             raise ValueError("This takes the path to a file")
         name = re.search(r"\$(\w+)", text)
-        if name:
+        if name and not os.path.exists(os.path.expanduser(text)):  # ssh takes it as it is
             raise ValueError(f"ssh only fills that in with braces: ${{{name[1]}}}")
         if "%" in text or "$" in text:
             return "ssh fills this in when it connects, so it can't be checked here"
@@ -1068,7 +1073,7 @@ def _decode(line: Line, syntax: str) -> str:
 
 def get_values(block: Block, key: str) -> list[str]:
     """What this block alone sets, minus lines ssh would ignore as repeats."""
-    key = key.lower()
+    key = option_key(key)
     syntax, repeat = _rules(key)
     lines = [ln for ln in block.options if ln.key == key]
     if repeat == "lines":
@@ -1108,8 +1113,8 @@ def _keep_apart(doc: Document, top: Line | None) -> None:
 
 def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None:
     """Replace an option's values. An empty list unsets it. They come unquoted, unless its syntax is verbatim."""
-    name = FIELD[key.lower()].name if key.lower() in FIELD else key
-    key = key.lower()
+    name = FIELD[key.lower()].name if key.lower() in FIELD else key  # an old ssh may only know the old one
+    key = option_key(key)
     syntax, repeat = _rules(key)
     values = [v for v in values if v]
     if values == get_values(block, key):
@@ -1152,7 +1157,7 @@ def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> 
 
     n counts from 0. One past the last adds a line.
     """
-    lines = [ln for ln in block.options if ln.key == key.lower()]
+    lines = [ln for ln in block.options if ln.key == option_key(key)]
     if n == len(lines):
         name = FIELD[key.lower()].name if key.lower() in FIELD else key
         _insert(doc, doc.lineno(lines[-1]) if lines else block.end, f"{_indent(block)}{name} {value}")
@@ -2816,6 +2821,31 @@ class Order:
         self.names = {id(s.doc): s.path for s in reversed(sources)}
         self.names[id(doc)] = path
         self.known: dict[int, tuple[list[Block], Reach]] = {}  # by document
+        # by the id() of an Include line, see behind(): files to always look in, the others by alias, and all by id()
+        self.behinds: dict[int, tuple[dict[int, Source], dict[str, dict[int, Source]], dict[int, dict[int, Source]]]] = {}
+
+    def behind(self, line: Line, home: Document, alias: str | None) -> list[Source]:
+        """The files an Include reads that can have something for alias, plus home. In order.
+
+        With a file per host, going into all of them for every host takes forever.
+        """
+        if id(line) not in self.behinds:
+            always: dict[int, Source] = {}
+            named: dict[str, dict[int, Source]] = {}
+            every: dict[int, dict[int, Source]] = {}
+            for n, s in enumerate(self.pulled.get(id(line), [])):
+                every.setdefault(id(s.doc), {})[n] = s
+                self.reach(s.doc, "")
+                blocks = [b for b in self.known[id(s.doc)][0] if b.options and b.kind != "match"]
+                if any(ln.key == "include" for b in blocks for ln in b.options) or \
+                        not all(b.kind == "host" and all(map(is_concrete, b.patterns)) for b in blocks):
+                    always[n] = s
+                for p in {p for b in blocks for p in b.patterns}:
+                    named.setdefault(p, {})[n] = s
+            self.behinds[id(line)] = always, named, every
+        always, named, every = self.behinds[id(line)]
+        found = {**always, **named.get(alias or "", {}), **every.get(id(home), {})}
+        return [found[n] for n in sorted(found)]
 
     def reach(self, doc: Document, alias: str | None) -> list[Block]:
         """The blocks in one file that apply to alias, without trying them all."""
@@ -2856,7 +2886,7 @@ class Order:
                     if piece:
                         add(doc, b, piece)
                         piece = []
-                    for s in self.pulled.get(id(line), []):
+                    for s in self.behind(line, home, alias):
                         walk(s.doc)
                 add(doc, b, piece)
 
@@ -3176,7 +3206,8 @@ KEY_NAMES = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA", "sk-s
              "sk-ecdsa-sha2-nistp256@openssh.com": "ECDSA-SK"}
 KEY_HEADER = re.compile(rb"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY-----\s*")
 # openssl puts curve parameters or a description on top. ssh skips that, but not in its own format
-_LATE_HEADER = re.compile(rb"^-----BEGIN (?!OPENSSH )(?:[A-Z0-9]+ )*PRIVATE KEY-----", re.M)
+_LATE_HEADER = re.compile(rb"^-----BEGIN (?!OPENSSH )(?:[A-Z0-9]+ )*PRIVATE KEY-----\s*(?:Proc-Type:|[\w+/=]{40,}\s*$)",
+                          re.M | re.A)  # notes about keys can have the header too
 
 
 class PublicKey(NamedTuple):
@@ -5579,16 +5610,19 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
         users: dict[str, set[str]] = {}
         jumps: dict[str, set[str]] = {}  # where the address means something else behind each
         for n in names:
-            at = s.value(n, "hostname") or n, s.value(n, "port") or "22"
+            at = (s.value(n, "hostname") or n).replace("%h", n), s.value(n, "port") or "22"
             way = s.value(n, "proxyjump") or s.value(n, "proxycommand")
             fill = {"h": at[0], "p": at[1], "n": n, "k": s.value(n, "hostkeyalias") or n, "r": s.value(n, "user"),
                     "j": way, "C": f"{at} {n}", "%": "%"}
             socket = "".join(fill.get(t[1:], "") if t[:1] == "%" else t for t in re.split("(%.)", value))
             servers.setdefault(socket, set()).add(at)
-            users.setdefault(socket, set()).add(s.value(n, "user") or local_user())
+            users.setdefault(socket, set()).add((s.value(n, "user") or local_user()).replace("%u", local_user()))
             if way.lower() not in ("", "none") and _is_private(at[0]):
-                jumps.setdefault(socket, set()).add(way)
-        mixed = [u for u in users.values() if len(u) > 1]
+                # gw and me@gw:22 lead to the same place
+                stops = [m for m in map(_HOP.fullmatch, way.split(",")) if m] if s.value(n, "proxyjump") else []
+                jumps.setdefault(socket, set()).add(",".join(
+                    f"{m[3]}:{m[4].strip(':/') or 22}" for m in stops) or way)
+        mixed = [u for u in users.values() if len(u) > 1] if not s.elsewhere("user", names) else []
         if any(len(at) > 1 for at in servers.values()) or (
                 not re.search("%[Chnk]", value.replace("%%", "")) and not all(map(is_concrete, names))) or \
                 mixed or any(len(j) > 1 for j in jumps.values()):
@@ -9315,6 +9349,7 @@ class App:
     # header and alias. The deleted ones stay, undo needs them
     marks: set[tuple[Line, str]] = frozenset()  # type: ignore[assignment]  # so nobody can change the shared one
     # the block the form made up for the marked hosts, and the hosts and lines it was for
+    renaming = False  # the edit that's going through renames a host, see follow_marks()
     last_marked: tuple[Targets, Document, Order, MarkedBlock] | None = None
     made: frozenset[str] = frozenset()  # full paths of the keys new_key() made, undo says they stay
     config_arg: str | None = None  # the path they gave us, to pass on to ssh. None is ssh's own default
@@ -10495,12 +10530,14 @@ class App:
                 self.revert(before)
                 self.refresh_rows()
                 return False
+        self.renaming = what.startswith("renaming ")
         if others or [ln.raw for ln in self.doc.lines] != [ln.raw for ln in before]:
             self.saved = min(self.saved, len(self.undos))
             self.undos.append(Step(before, known, what, gone, came_from, self.doc, others))
             self.redos = []
         self.problems = problems
         self.refresh_rows()
+        self.renaming = False
         return True
 
     def undo(self, floor: int = 0) -> None:
@@ -11328,12 +11365,17 @@ class App:
             keys.append(path)
         if keys:
             options["identityfile"] = keys
+        order = list(login.options)
         for name in [n for n in options if n not in FIELD or n in self.hidden]:
-            if option_hint(name):
+            old = next((k for k, new in RENAMED.items() if new == name.lower()), "")
+            old = {"pubkeyacceptedkeytypes": "PubkeyAcceptedKeyTypes", "hostbasedkeytypes": "HostbasedKeyTypes"}.get(old, old)
+            if option_hint(name) and old and not option_hint(old):
+                options[old] = options.pop(name)  # the same thing to an older ssh
+                order[order.index(name)] = old
+            elif option_hint(name):
                 del options[name]
                 dropped.append(f"{name} (your ssh doesn't have it)")
-        order = [k for k in login.options if k in options]
-        return login._replace(options={k: options[k] for k in order}, dropped=dropped)
+        return login._replace(options={k: options[k] for k in order if k in options}, dropped=dropped)
 
     @staticmethod
     def left_out(login: Login) -> str:
@@ -12234,7 +12276,8 @@ class App:
                 same = [n for n in here if n.label == r.label]
                 # renaming keeps the lines, and without one it can be anybody
                 new = [n for n in here if n.label not in {w.label for w in was}
-                       and {*map(id, n.block.options), id(n.block.header)} & {*map(id, r.block.options), id(r.block.header)}]
+                       and (self.renaming or {*map(id, n.block.options), id(n.block.header)} &
+                            {*map(id, r.block.options), id(r.block.header)})]
                 gone = {w.label for w in was} - {n.label for n in here}
                 if same or (len(new) == 1 and gone == {r.label}):
                     self.marks.discard(self.mark_of(r))  # gone already if the alias is there twice
@@ -12442,7 +12485,7 @@ class App:
             if key.lower() in FIELD:
                 return FIELD[key.lower()].label
             return next((ln.keyword.replace('"', "") for _, b in block.each for ln in b.options
-                         if ln.key == key.lower()), key)
+                         if ln.key == option_key(key)), key)
 
         # new lines get spelled like the ones that are there
         options = {k if k.lower() in FIELD else label(k): v for k, v in options.items()}
@@ -13092,7 +13135,7 @@ class App:
         if isinstance(index, tuple):
             values = get_values(self.block(self.doc, index), key)
             return self.set_marked(index, {key: values[:nth] + values[nth + 1:]})
-        line = [ln for ln in self.block(self.doc, index).options if ln.key == key][nth]
+        line = [ln for ln in self.block(self.doc, index).options if ln.key == option_key(key)][nth]
         name = FIELD[key].label if key in FIELD else line.keyword
         return self.apply(lambda: drop_line(self.doc, line), alias, f"{name} on {self.where(index, alias)}")
 
@@ -13141,7 +13184,7 @@ class App:
 
         doc is the file here is in, None for our own config.
         """
-        first = "uses the first one it finds" if line.key == key.lower() else \
+        first = "uses the first one it finds" if line.key == option_key(key) else \
             "takes only the first of ProxyJump and ProxyCommand"
         return f"{self.place(line, doc)} already sets {line.keyword} {line.value}, and ssh {first}."
 
@@ -13401,9 +13444,8 @@ class App:
 
                 if goto:
                     # its own row, or the one it was in before it went
-                    name = goto.keyword.replace('"', "").lower()
                     found = [i for i, lines in enumerate(held) if goto in lines] or [
-                        i for i, x in enumerate(items) if not again and x.caption.lower() == name
+                        i for i, x in enumerate(items) if not again and option_key(x.caption) == goto.key
                         and x.head != "Top of file, beats every host"]
                     if found or goto is block.header:
                         at, again = found[0] if found else 0, None
@@ -14067,14 +14109,18 @@ class App:
                             break
                         text = tidy_forward(said) if field.key in ("localforward", "remoteforward") else said
                         new = typed_values(field.key, text)
+                        if len(new) > 1 and at < len(values):
+                            new = [text]  # that was one before, so it probably still is
                         if own_line and len(new) == 1:
                             done = self.set(index, field.key, new, alias, at)
                         elif at == len(values):
                             done = self.set(index, field.key, add_values(field.key, values, new), alias)
                         else:
                             done = self.set(index, field.key, values[:at] + new + values[at + 1:], alias)
+                        if done and len(new) > 1 and not self.note:
+                            self.message(f"Added {len(new)}. If that was meant to be one, put quotes around it.", good=True)
                         if done:
-                            at += at == len(values)  # stay on Add...
+                            at += (at == len(values)) * len(new)  # stay on Add...
                             break
 
     # port forwards
@@ -14906,8 +14952,8 @@ class App:
             if not picked:
                 return None
             name = picked
-            if name.lower() in FIELD and name.lower() not in self.hidden:
-                name = FIELD[name.lower()].name
+            if option_key(name) in FIELD and option_key(name) not in self.hidden:
+                name = FIELD[option_key(name)].name
                 self.message(f"{name} has its own row, this one. Enter changes it.")
                 return name
             if not re.fullmatch(r"[A-Za-z0-9]+", name) or name.lower() in ("host", "match", "include"):
@@ -14919,7 +14965,7 @@ class App:
             if not hint:
                 break
             self.message(hint)
-        key = name.lower()
+        key = option_key(name)
         line = next((ln for ln in self.block(self.doc, index).options if ln.key == key), None)
         if line and not adds_up(key):  # ssh would ignore a second one
             self.message(self.shadow_text(line, key))

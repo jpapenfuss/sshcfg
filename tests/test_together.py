@@ -317,6 +317,37 @@ class SequenceTests(EditCase):
         t.send("u", "Undid: ")
         self.assertNotIn("now deploy", t.redraw())
 
+    def test_mark_follows_a_host_without_settings(self):
+        t = self.start("Host web1\n\nHost web2\n")
+        self.pick(t, "web1", " ")
+        t.send("e", "Esc back")
+        self.pick(t, "Alias")
+        t.wait_for("Enter accept")
+        self.type(t, "new1")
+        t.wait_for("> new1")
+        t.send("\x1b", "1 marked")
+
+    def test_editing_an_option_under_its_old_name(self):
+        t = self.start("Host a\n  KeepAlive yes\n\nHost b\n  KeepAlive yes\n")
+        t.send("e", "Esc back")
+        self.pick(t, "KeepAlive")
+        t.wait_for("( )")
+        t.send("j\r", "KeepAlive no")
+        t.send("\x1b", "Q quit")
+        self.save(t)
+        self.assertEqual(self.text(), "Host a\n  KeepAlive no\n\nHost b\n  KeepAlive yes\n")
+
+    def test_changing_a_variable_never_splits_it(self):
+        t = self.start('Host a\n  SetEnv "OPTS=mode=fast level=2"\n')
+        t.send("e", "Esc back")
+        self.pick(t, "Set variables")
+        t.wait_for("Add...")
+        t.send("k" * 5 + "\r", "Enter accept")
+        t.send("\x7f3\r", "level=3")
+        t.send("\x1b\x1b", "Q quit")
+        self.save(t)
+        self.assertEqual(self.text(), 'Host a\n  SetEnv "OPTS=mode=fast level=3"\n')
+
     def test_redo_a_fix(self):
         t = self.start("Host a\n  Port 1\n  Port 2\n")
         t.send("p", "is ignored")

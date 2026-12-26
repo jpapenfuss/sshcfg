@@ -97,6 +97,23 @@ class IgnoredTests(Case):
         m.set_values(d, d.blocks()[1], "TCPKeepAlive", ["yes"])
         self.assertEqual(d.to_bytes(), b"Host a\n  TCPKeepAlive yes\n")
 
+    def test_old_names_can_be_asked_for(self):
+        """The form and ssh commands may still use the name in the file."""
+        d = doc("Host a\n  KeepAlive yes\n")
+        self.assertEqual(m.get_values(d.blocks()[1], "KeepAlive"), ["yes"])
+        m.replace_value(d, d.blocks()[1], "KeepAlive", 0, "no")
+        self.assertEqual(d.to_bytes(), b"Host a\n  KeepAlive no\n")
+        m.set_values(d, d.blocks()[1], "keepalive", [])
+        self.assertEqual(d.to_bytes(), b"Host a\n")
+
+    def test_no_false_alarm_about_sockets(self):
+        end = "Host *\n  ControlMaster auto\n  ControlPath /tmp/cm-%h\n"
+        self.none("Host a\n  User u1\nHost b\n  User u2\nHost a b\n  HostName %h.corp\n" + end)
+        self.none("Host a\n  HostName h\n  User %u\nHost b\n  HostName h\n" + end)
+        text = "Host gw\nHost a\n  HostName 10.0.0.5\n  ProxyJump {}\nHost b\n  HostName 10.0.0.5\n  ProxyJump {}\n" + end
+        self.none(text.format("gw", "me@gw:22"))
+        self.assertIn("share one socket", self.one(text.format("gw", "gw:23")).what)
+
     def test_values_that_stand_alone_arent_joined(self):
         self.assertIsNone(self.one("Host a\n  PermitRemoteOpen any\n  PermitRemoteOpen db:5432\n").fix)
         self.assertEqual(self.fixed("Host a\n  ChannelTimeout session=30m\n  ChannelTimeout global=1h\n"),
