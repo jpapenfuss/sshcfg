@@ -6087,7 +6087,6 @@ PROBE_FIRST = ("BatchMode yes", "ConnectionAttempts 1", "ControlMaster no", "Con
                "ClearAllForwardings yes", "PermitLocalCommand no", "UpdateHostKeys no", "AddKeysToAgent no",
                "ForwardAgent no", "ForwardX11 no")
 PROBE_LAST = "ConnectTimeout 15"  # at the bottom, so theirs wins
-SETTLE = 0.4  # seconds to see if ssh stays logged in, see probe_arrived()
 PROBE_WAIT = 25  # seconds for each stop on the way
 PROBE_MAX = 1 << 18  # characters, a server can send as much as it likes
 _JUMP = re.compile(r"^debug1: Setting implicit ProxyCommand from ProxyJump: .* -W '?\[%h\]:%p'? (?:-- )?(\S+)$", re.M)
@@ -6176,6 +6175,14 @@ def before_peer(log: str) -> str:
     """The part of a log only ssh can have written. Those end up in there as they are, line breaks included."""
     m = _PEER.search(log)
     return log[:m.end() if m["name"] is not None else m.start()] if m else log
+
+
+def settle_time(log: str) -> float:
+    """How many seconds a login has to last before we believe the log, see probe_arrived().
+
+    Longer if the server had a say before ssh was done with its key. Looking that up can take a command or DNS.
+    """
+    return 0.4 if "debug1: SSH2_MSG_NEWKEYS received" in before_peer(log) or not _PEER.search(log) else 4
 
 
 def _why_unreachable(text: str) -> str:
@@ -6679,7 +6686,6 @@ class HostTest:
         self.plan: TestPlan | None = None  # None until ssh -G said how it connects
         self.started = 0.0  # monotonic time, 0 while it waits
         self.took = 0.0  # seconds, once it's done
-        self.arrived = 0.0  # monotonic time it logged in, as far as we can tell
 
 
 class TestPlan(NamedTuple):
@@ -6699,6 +6705,7 @@ class TestRun(NamedTuple):
     files: str  # what its output files start with
     log: str  # the file with ssh's own messages, empty for ssh -G
     until: float  # monotonic time
+    arrived: float = 0.0  # and when it logged in, as far as we can tell
 
 
 class _NotAsked(Exception):
@@ -7218,9 +7225,9 @@ class Tester:
                     self._refused(self._slurp(run.files + ".err"), late)
             return
         said = self._slurp(run.log)
-        if probe_arrived(said) and not run.test.arrived:
-            run.test.arrived = time.monotonic()
-        if ended or late or run.test.arrived and time.monotonic() - run.test.arrived > SETTLE:
+        if probe_arrived(said) and not run.arrived:
+            self.runs[self.runs.index(run)] = run = run._replace(arrived=time.monotonic())
+        if ended or late or run.arrived and time.monotonic() - run.arrived > settle_time(said):
             assert run.test.plan  # or it wouldn't have started
             self.runs.remove(run)
             self._stop(run.process)
@@ -17013,7 +17020,7 @@ class App:
                 over = not got and (pipe in ready or ssh.poll() is not None)
                 if probe_arrived(own):
                     arrived = arrived or time.monotonic()
-                if over or probe_arrived(own) and time.monotonic() - arrived > SETTLE or max(len(heard), len(own)) >= PROBE_MAX:
+                if over or probe_arrived(own) and time.monotonic() - arrived > settle_time(own) or max(len(heard), len(own)) >= PROBE_MAX:
                     return own, around, False
                 if time.monotonic() - start > PROBE_WAIT * (1 + min(8, len(jump_stops(own, around)))):
                     return own, around, True

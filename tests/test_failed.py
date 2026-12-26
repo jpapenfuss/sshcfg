@@ -326,6 +326,10 @@ class ReadTests(unittest.TestCase):
         self.assertTrue(m.probe_arrived(lie))  # for now
         self.assertFalse(m.probe_arrived(lie + changed("/k", 2)))
         self.assertEqual(read(lie + changed("/k", 2)).kind, "changed")
+        done = "debug1: SSH2_MSG_NEWKEYS received\n"
+        self.assertGreater(m.settle_time(lie), 2)
+        self.assertGreater(m.settle_time(START + real + cert + done + IN.format("web1")), 2)  # it can fake that too
+        self.assertLess(m.settle_time(hello() + done + AUTH + IN.format("web1")), 1)
 
     def test_the_name_has_to_be_in_the_config_too(self):
         lie = hello() + "debug1: using hostkeyalias: bank\n" + changed("/k", 2, "bank")
