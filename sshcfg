@@ -6148,14 +6148,25 @@ def probe_config(live: bytes, system: str | None, fork: bool) -> bytes:
     return "".join(f"{ln}\n" for ln in first).encode() + text + last.encode("utf-8", "surrogateescape")
 
 
-def probe_arrived(own: str) -> bool:
+def logged_in(own: str) -> bool:
     """True once ssh is logged in at the last stop. own is what it wrote in its log so far.
 
     A server can get that line in there itself, before ssh looks at its key. So it only counts if ssh was done with
-    that, which is when it switches to the new keys, before the server had a say.
+    that, which is when it switches to the new keys, before the server had a say. After a host certificate the line has
+    to be further down than its name can reach: ssh doesn't read on until it checked the key.
     """
-    return bool(re.search("^Authenticated to ", own, re.M)) and bool(
-        re.search("^debug1: SSH2_MSG_NEWKEYS received", before_peer(own), re.M))
+    if not re.search("^Authenticated to ", own, re.M):
+        return False
+    m, cert = _PEER.search(own), _HOST_CERT.search(own)
+    if cert and (not m or cert.start() < m.start()) and len(own) - cert.start() >= LOG_LINE:
+        return bool(re.search("^Authenticated to ", own[cert.start() + LOG_LINE + 50:], re.M))
+    return bool(re.search("^debug1: SSH2_MSG_NEWKEYS received", before_peer(own), re.M))
+
+
+def probe_arrived(own: str) -> bool:
+    """logged_in(), and nothing's wrong with the server's key. With StrictHostKeyChecking no ssh goes on all the same."""
+    return logged_in(own) and not re.search("^(?:Host key verification failed|@.*(?:IDENTIFICATION HAS CHANGED|REVOKED))",
+                                            own, re.M)
 
 
 def jump_stops(own: str, around: str) -> list[str]:
@@ -6172,13 +6183,15 @@ _PEER = re.compile(r"^(?:debug1: Remote: |Received disconnect from |Disconnected
 # the name in a host certificate too. If that has line breaks, the end of the line shows up somewhere below
 _HOST_CERT = re.compile(r'^(debug1: Server host certificate: \S+ [^\s,]+)(, serial \d+ ID "[^"\n]*" CA \S+ \S+ valid [^"\n]*$)?', re.M)
 _CERT_END = re.compile(r'" CA \S+ \S+ valid ')
+LOG_LINE = 1000  # characters. ssh cuts its messages off at 1024, and then the real end is missing
 
 
 def before_peer(log: str) -> str:
     """The part of a log only ssh can have written. Those end up in there as they are, line breaks included."""
     m, cert = _PEER.search(log), _HOST_CERT.search(log)
     end = m.start() if m else len(log)
-    if cert and cert.start() < end and not (cert[2] and len(_CERT_END.findall(log)) == 1):
+    if cert and cert.start() < end and not (
+            cert[2] and len(_CERT_END.findall(log)) == 1 and len(log) - cert.start() < LOG_LINE):
         end = cert.end(1)
     return log[:end]
 
@@ -7222,7 +7235,7 @@ class Tester:
                     self._refused(self._slurp(run.files + ".err"), late)
             return
         said = self._slurp(run.log)
-        if ended or late or probe_arrived(said):
+        if ended or late or logged_in(said):
             assert run.test.plan  # or it wouldn't have started
             self.runs.remove(run)
             self._stop(run.process)
@@ -17013,7 +17026,7 @@ class App:
                     own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r", "")
                 # something it started can hold the pipe open, so don't count on the end of it
                 over = not got and (pipe in ready or ssh.poll() is not None)
-                if over or probe_arrived(own) or max(len(heard), len(own)) >= PROBE_MAX:
+                if over or logged_in(own) or max(len(heard), len(own)) >= PROBE_MAX:
                     return own, around, False
                 if time.monotonic() - start > PROBE_WAIT * (1 + min(8, len(jump_stops(own, around)))):
                     return own, around, True

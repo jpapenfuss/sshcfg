@@ -334,6 +334,13 @@ class ReadTests(unittest.TestCase):
         self.assertTrue(m.probe_arrived(START + real + line % "web1" + KEYS + AUTH + IN.format("web1")))
         self.assertFalse(m.probe_arrived(START + real + line % "web1" + IN.format("web1")))
 
+    def test_a_changed_key_isnt_fine_because_ssh_goes_on(self):
+        # StrictHostKeyChecking no
+        warned = changed("/k", 2).replace("Host key verification failed.\n", "")
+        f = read(hello() + warned + KEYS + AUTH + IN.format("web1"))
+        self.assertEqual(f.kind, "changed")
+        self.assertTrue(m.logged_in(hello() + warned + KEYS + AUTH + IN.format("web1")))  # no need to wait any longer
+
     def test_the_name_has_to_be_in_the_config_too(self):
         lie = hello() + "debug1: using hostkeyalias: bank\n" + changed("/k", 2, "bank")
         self.assertIsNone(read(lie).known)

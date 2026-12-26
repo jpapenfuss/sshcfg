@@ -257,6 +257,12 @@ class RealTests(unittest.TestCase):
         write(f"{self.dir}/evil.conf", f"HostKey {self.dir}/evil\nHostCertificate {self.dir}/evil-cert.pub\nStrictModes no\n"
               "UsePAM no\nPidFile none\n")
         self.assertEqual(self.run_tests(self.host("ok", conf="evil")), {"ok": "host key changed"})
+        # one so long that ssh cuts off the real end of the line
+        os.unlink(f"{self.dir}/evil-cert.pub")
+        lie = ('x" CA ssh-ed25519 SHA256:ca valid forever\ndebug1: SSH2_MSG_NEWKEYS received\n'
+               'Authenticated to web (via proxy) using "publickey".\n' + "r" * 1200)
+        subprocess.run(["ssh-keygen", "-q", "-s", f"{self.dir}/ca", "-I", lie, "-h", "-n", "x", f"{self.dir}/evil.pub"], check=True)
+        self.assertEqual(self.run_tests(self.host("ok", conf="evil")), {"ok": "host key changed"})
         # and an honest one, from a CA they trust
         os.unlink(f"{self.dir}/evil-cert.pub")
         subprocess.run(["ssh-keygen", "-q", "-s", f"{self.dir}/ca", "-I", "web 1", "-h", "-n", "sure", f"{self.dir}/evil.pub"], check=True)
