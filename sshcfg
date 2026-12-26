@@ -2186,9 +2186,18 @@ class MovePlan:
     Only good until the next edit.
     """
 
-    def __init__(self, doc: Document, moving: set[int]) -> None:
-        """moving has the indexes of the blocks to move. They stay in file order, and end up next to each other."""
-        self.doc, self.parts = doc, split_parts(doc)
+    def __init__(self, doc: Document, moving: set[int], guests: Sequence[Part] = ()) -> None:
+        """moving has the indexes of the blocks to move. They stay in file order, and end up next to each other.
+
+        guests come from another file instead, that plan's moving. Then start is only where to begin looking.
+        """
+        self.doc, self.parts, self.guests = doc, split_parts(doc), bool(guests)
+        if guests:
+            self.moving = [replace(p, lines=[self._ours(ln) for ln in p.lines], after=[], group=-1) for p in guests]
+            self.anchors = [p for p in self.parts if p.kind not in ("top", "loose")]
+            self.titles = [p.title for p in self.anchors if p.kind == "heading"]
+            self.start, self.together = 0, False
+            return
         self.moving = [p for p in self.parts if p.kind == "block" and p.block and p.block.index in moving]
         kept = [p for p in self.parts if p.kind not in ("top", "loose")]
         self.anchors = [p for p in kept if not p.block or p.block.index not in moving]
@@ -2196,6 +2205,10 @@ class MovePlan:
         first = kept.index(self.moving[0])
         self.start = first  # where they are now, or the first of them
         self.together = kept[first:first + len(self.moving)] == self.moving
+
+    def _ours(self, line: Line) -> Line:
+        """A line with the line ending this file uses."""
+        return line if line.eol == self.doc.eol else parse_line(line.raw.rstrip("\r\n") + self.doc.eol)
 
     def group_at(self, at: int) -> int:
         """Which group a place is in, -1 for none. at is one of places()."""
@@ -2259,16 +2272,40 @@ class MovePlan:
         elif at == self.start and self.together:
             return list(self.doc.lines)
 
+        lines = self._checked(self.anchors[:at] + self.moving + self.anchors[at:],
+                              lambda careful: self._arrange(at, title, careful), at)
+        if lines is None:
+            raise ValueError(BAD_TITLE if title else "It can't go there without mixing up the comments around it.")
+        return lines
+
+    def leave(self) -> list[Line]:
+        """The lines of the file without the moving blocks. ValueError if a comment would end up with the wrong host."""
+        def without(careful: bool) -> tuple[list[Part], None]:
+            """What _arrange() does, with nothing to put back in."""
+            parts, _, met, _ = self._pull()
+            self._space(parts, met, careful)
+            return parts, None
+        lines = self._checked(self.anchors, without)
+        if lines is None:
+            raise ValueError("It can't leave without mixing up the comments around it.")
+        return lines
+
+    def _checked(self, order: list[Part], arrange: Callable[[bool], tuple[list[Part], Part | None]],
+                 at: int = 0) -> list[Line] | None:
+        """The lines arrange() comes up with, once reading them gives these parts again. None if they never do.
+
+        It gets False first, then True to be more careful. The heading it can add goes to place at.
+        """
         def shape(parts: list[Part]) -> list[tuple[str, str, list[str]]]:
             """What has to be the same afterwards."""
             return [(p.kind, p.title, [ln.raw.rstrip("\r\n") for ln in p.lines]) for p in parts]
-        want = shape(self.anchors[:at] + self.moving + self.anchors[at:])
+        want = shape(order)
         # a stray comment right below a host can become its own once something else no longer follows. That's fine
         stray = {id(a): shape([b])[0][2] for a, b in zip(self.parts, self.parts[1:])
                  if b.kind == "loose" and not a.after}
-        follow = [stray.get(id(p), []) for p in self.anchors[:at] + self.moving + self.anchors[at:]]
+        follow = [stray.get(id(p), []) for p in order]
         for careful in (False, True):
-            parts, new = self._arrange(at, title, careful)
+            parts, new = arrange(careful)
             lines = [ln for p in parts for ln in p.lines + p.after]
             for i, line in enumerate(lines[:-1]):
                 if not line.eol.endswith("\n"):  # was the last one
@@ -2281,17 +2318,17 @@ class MovePlan:
             if len(got) == len(want) and all(g == w or g[:2] == w[:2] and g[2] == w[2] + more[:len(g[2]) - len(w[2])]
                                              for g, w, more in zip(got, want, follow)):
                 return lines
-        raise ValueError(BAD_TITLE if title else "It can't go there without mixing up the comments around it.")
+        return None
 
-    def _arrange(self, at: int, title: str, careful: bool) -> tuple[list[Part], Part | None]:
-        """Put the parts in their new order and sort out the blank lines between them, plus the new heading if any.
-
-        careful puts one in wherever two parts are next to each other that weren't.
-        """
+    def _pull(self) -> tuple[list[Part], list[Part], set[tuple[int, int]], int]:
+        """Copies of the parts without the moving ones, copies of those, and the spacing: who was next to whom, by
+        id(), and how many blank lines usually go below a host."""
         copy = {id(p): replace(p, after=list(p.after)) for p in self.parts}
         parts = [copy[id(p)] for p in self.parts]
         met = {(id(a), id(b)) for a, b in zip(parts, parts[1:])}
-        airy = any(a.after for a, b in zip(parts[1:], parts[2:]) if b.kind == "block")
+        gaps = [bool(a.after) for a, b in zip(parts[1:], parts[2:]) if b.kind == "block"]
+        if self.guests:
+            return parts, [replace(p) for p in self.moving], met, int(any(gaps) or not gaps)
         moving, usual = [copy[id(p)] for p in self.moving], 0
         for part in moving:
             i = parts.index(part)
@@ -2304,13 +2341,29 @@ class MovePlan:
                 usual = usual or (len(above.after) if above.kind == "block" else 0)
                 above.after = part.after
             del parts[i]
-        usual = usual or int(airy)
+        return parts, moving, met, usual or int(any(gaps))
+
+    def _space(self, parts: list[Part], met: set[tuple[int, int]], careful: bool) -> None:
+        """Put a blank line between new neighbors where they'd run into each other. careful means between all."""
+        for a, b in zip(parts, parts[1:]):
+            if a.lines and b.lines and not a.after and (id(a), id(b)) not in met and (
+                    careful or (a.lines[-1].kind == "comment" and a.kind != "heading")
+                    or _comment_kind(b.lines[0]) == "option" and b.lines[0].kind == "comment"):
+                a.after = self._blank(1)
+
+    def _arrange(self, at: int, title: str, careful: bool) -> tuple[list[Part], Part | None]:
+        """Put the parts in their new order and sort out the blank lines between them, plus the new heading if any.
+
+        careful puts one in wherever two parts are next to each other that weren't.
+        """
+        parts, moving, met, usual = self._pull()
         for part in moving:
             part.after = self._blank(usual)
         new, space = self._heading(title) if title else (None, usual)
         group = ([new] if new else []) + moving
-        i = parts.index(copy[id(self.anchors[at - 1])]) + 1 if at else \
-            parts.index(copy[id(self.anchors[0])]) if self.anchors else len(parts)
+        # copies, so go by the lines they share
+        anchor = self.anchors[at - 1] if at else self.anchors[0] if self.anchors else None
+        i = next((n for n, p in enumerate(parts) if anchor and p.lines is anchor.lines), len(parts)) + (at > 0)
         above, below = parts[i - 1], parts[i] if i < len(parts) else None
         if not at:
             above.after = above.after or self._blank(space if above.lines else 0)
@@ -2326,11 +2379,7 @@ class MovePlan:
         if new and below and not moving[-1].after:
             moving[-1].after = self._blank(1)
         parts[i:i] = group
-        for a, b in zip(parts, parts[1:]):
-            if a.lines and b.lines and not a.after and (id(a), id(b)) not in met and (
-                    careful or (a.lines[-1].kind == "comment" and a.kind != "heading")
-                    or _comment_kind(b.lines[0]) == "option" and b.lines[0].kind == "comment"):
-                a.after = self._blank(1)
+        self._space(parts, met, careful)
         return parts, new
 
 
@@ -6440,6 +6489,60 @@ def why_changed(before: Ledger, after: Ledger, name: str, key: str) -> str:
     return f"{name} would get {_setting(new[1])} from {_spot(new[0])}."
 
 
+class FarCheck:
+    """OrderCheck for blocks that go to another file. Looks at what everybody gets before and after."""
+
+    def __init__(self, root: Document, ssh_dir: str, files: Mapping[str, Document], moved: list[Block]) -> None:
+        """root is the config, files the included ones by real path and moved the blocks."""
+        self.root, self.ssh_dir, self.files, self.moved = root, ssh_dir, files, moved
+        self.sources = load_includes(root, ssh_dir, files.__getitem__)[0]
+        self.before = Ledger(root, self.sources)
+        known = every_name(root, self.sources)
+        self.names = {n: n for n in known if self.before.twice or any(applies(b, n) for b in moved)}
+        docs = {id(d): d for d in [root] + [s.doc for s in self.sources]}
+        others = {p for d in docs.values() for b in d.blocks() if b.kind == "host" for p in b.patterns}
+        for p in dict.fromkeys(p for b in moved for p in b.patterns):
+            for q in others:  # names nobody wrote down
+                if is_concrete(p) or is_concrete(q) or "!" in (p[0], q[0]):
+                    continue
+                shared = _common_name(p, q)
+                if shared is not None:
+                    self.names.setdefault(shared, "other names that match " + (
+                        p if q in ("*", p) else q if p == "*" else f"both {p} and {q}"))
+
+    def changes(self, new: Mapping[int, Document]) -> tuple[dict[str, list[str]], list[str]]:
+        """Like OrderCheck.changes(). new has the documents to use in place of others, by id()."""
+        root = new.get(id(self.root), self.root)
+        after = Ledger(root, load_includes(root, self.ssh_dir, lambda path: new.get(
+            id(self.files[path]), self.files[path]))[0])
+        out: dict[str, list[str]] = {}
+        maybe: dict[str, None] = {}
+        for name, keys in compare_gets(self.before, after, self.names).items():
+            for key in keys:
+                was, now = (self.said(ledger, name, key) for ledger in (self.before, after))
+                if was == now:
+                    maybe[f"A Match block or an Include could decide differently for {self.names[name]}."] = None
+                    continue
+                old, had = was or ("", ("unset",))
+                label, has = now or (old, ("unset",))
+                text = f"{label} {', '.join(has)}, was {(old + ' ') * bool(old and old != label)}{', '.join(had)}"
+                called = out.setdefault(text, [])
+                called += [self.names[name]] * (self.names[name] not in called)
+        return out, list(maybe)
+
+    @staticmethod
+    def said(ledger: Ledger, name: str, key: str) -> Said | None:
+        """What name gets for an option, not counting Match. None if nothing sets it."""
+        lines: list[Line] = []
+        for _, ln, when in ledger.lines(name):
+            if ln.kind == "option" and not when and share_key(ln) == key and not any(
+                    ln.key == o.key and share_value(ln) == share_value(o) for o in lines):
+                lines.append(ln)
+                if not adds_up(ln.key):
+                    break
+        return OrderCheck.value(lines) if lines else None
+
+
 class Common(NamedTuple):
     """A setting several blocks have, and what sharing it takes."""
     key: str
@@ -8603,6 +8706,7 @@ KEYS = [
     Bind("list", "Undo and save", "Q", "Leave sshcfg, asks about unsaved changes", "quit"),
     Bind("move", "Moving hosts", "Up/Down", "One place up or down", "move"),
     Bind("move", "Moving hosts", "Tab, Shift-Tab", "To the next group, the previous one", "next group"),
+    Bind("move", "Moving hosts", "F", "Pick another file. Going past the end of this one works too", "to a file", "files"),
     Bind("move", "Moving hosts", "G", "Pick a group or make a new one", "to a group"),
     Bind("move", "Moving hosts", "R", "Rename the group they're in now", "rename group"),
     Bind("move", "Moving hosts", "Enter", "Keep them there. Asks first if that changes what ssh does", "keep"),
@@ -9924,7 +10028,9 @@ class App:
         """Select the host an undone or redone move was about. A diff can't tell it from the ones it passed."""
         what, row = change.what, change.gone
         if row and what.startswith("moving ") and len(self.layers) == 1:
-            self.focus = self.follow(row, self.rows) or self.focus
+            there = [r for r in self.rows if r.label == row.label]  # maybe in another file by now
+            self.focus = next((r for r in there if r.block.header is row.block.header), None) or \
+                self.follow(row, self.rows) or next(iter(there), self.focus)
 
     def changed_block(self, was: list[Line]) -> tuple[Block | None, Line | None]:
         """Where the document differs from was, and the line. If that line's whole block went, there's only the line."""
@@ -10852,49 +10958,101 @@ class App:
         blocks = [b for b in self.doc.blocks() if b.index in moving]
         names = [block_label(b) or "a host without a name" for b in blocks]
         name = names[0] if len(names) == 1 else count_hosts(len(names))
-        plan, check = MovePlan(self.doc, moving), OrderCheck(self.doc, self.sources)
+        home = plan = MovePlan(self.doc, moving)
+        docs = {id(d): d for d in [self.main] + [s.doc for s in self.sources if s.listed]}
+        files = [d for d in docs.values() if d is self.doc or not self.locked(d)]
+        check = self.move_check(home, plan)
         at, title = plan.start, ""  # title is for a group that isn't there yet
         with self.layer() as layer:
             while True:
-                at, key = self.pick_place(layer, plan, check, at, title, name)
+                at, key = self.pick_place(layer, plan, check, at, title, name, files)
                 if key == ESC:
                     return
-                if key in ("g", "G"):
+                n = next(n for n, d in enumerate(files) if d is plan.doc)
+                if key in ("f", "F") and len(files) == 1:
+                    self.message("There's no other file it could go to.")
+                    continue
+                if key in ("f", "F"):
+                    to = self.choose("Move to a file", [self.file_name(d) for d in files], n, "Files",
+                                     "Every file with hosts that sshcfg can edit, in the order of the list.")
+                else:  # past the last place, or the first
+                    to = n + 1 if key == curses.KEY_DOWN else n - 1 if key == curses.KEY_UP else None
+                if to is not None and to != n:
+                    plan = home if files[to] is self.doc else MovePlan(files[to], set(), home.moving)
+                    check, title = self.move_check(home, plan), ""
+                    at = 0 if key == curses.KEY_DOWN else len(plan.anchors) if key == curses.KEY_UP else \
+                        plan.end_of(-1) if plan.guests else plan.start
+                elif key in ("g", "G"):
                     at, title = self.pick_group(plan, at, title)
                 elif key in ("r", "R") and title:
                     title = self.name_group(plan, "Name of the new group", title) or title
                 elif key in ("r", "R"):
-                    if self.ask_rename(plan.group_at(at)):
-                        plan, check = MovePlan(self.doc, moving), OrderCheck(self.doc, self.sources)
-                elif self.keep_place(plan, check, at, title, name, rows[0]):
+                    done = False
+                    if self.open_file(plan.doc):
+                        with self.editing(plan.doc):
+                            done = self.ask_rename(plan.group_at(at))
+                    if done:
+                        home = MovePlan(self.doc, moving)
+                        plan = MovePlan(plan.doc, set(), home.moving) if plan.guests else home
+                        check = self.move_check(home, plan)
+                elif key in ENTER and self.keep_place(home, plan, check, at, title, name, rows[0]):
                     return
 
-    def keep_place(self, plan: MovePlan, check: OrderCheck, at: int, title: str, name: str, row: Row) -> bool:
+    def move_check(self, home: MovePlan, plan: MovePlan) -> Callable[[int, str], tuple[dict[str, list[str]], list[str]]]:
+        """What tells what a place in plan changes for ssh, see OrderCheck.changes(). It gets the place and title.
+
+        home is the plan for the file the hosts are in now, and can be the same one.
+        """
+        moved = [p.block for p in home.moving if p.block]
+        if plan is home:
+            order, ours = OrderCheck(self.doc, self.sources), {b.index for b in moved}
+            return lambda at, title: order.changes(plan.order(at), ours)
+        far = FarCheck(self.main, os.path.join(ssh_home(), ".ssh"), self.files, moved)
+
+        def changes(at: int, title: str) -> tuple[dict[str, list[str]], list[str]]:
+            """Try it on copies of both files."""
+            try:
+                return far.changes({id(home.doc): Document(home.leave()), id(plan.doc): Document(plan.take(at, title))})
+            except ValueError as e:
+                return {}, [str(e)]
+        return changes
+
+    def keep_place(self, home: MovePlan, plan: MovePlan, check: Callable[[int, str], tuple[dict[str, list[str]], list[str]]],
+                   at: int, title: str, name: str, row: Row) -> bool:
         """Make the move they picked. False if they'd rather look for another place.
 
-        at and title are as for MovePlan.take(). name is what to call the hosts, row the one to select.
+        home, plan and check are as for move_check(), at and title as for MovePlan.take(). name is what to call the
+        hosts, row the one to select.
         """
         if at == plan.start and plan.together and not title:
             self.message(f"{name} stays where it was." if len(plan.moving) == 1 else f"{name} stay where they were.")
             return True
-        found, maybe = check.changes(plan.order(at), {p.block.index for p in plan.moving if p.block})
+        found, maybe = check(at, title)
         lines: list[Text] = [f"{', '.join(names)}: {what}" for what, names in found.items()]
         lines += [""] * bool(lines and maybe) + maybe
         if lines and self.confirm("This changes what ssh does" if found else "This may change what ssh does", [
                 *lines, "", "ssh takes the first value it finds, so the order matters here."],
                 {"y": "move anyway", "n": "pick another place"}) == "n":
             return False
+        if not self.open_file(plan.doc):
+            return False
         group = title or next(iter(plan.titles[plan.group_at(at):][:1]), "") * (plan.group_at(at) >= 0)
         was = plan.titles[plan.moving[0].group] if plan.moving[0].group >= 0 else ""
         what = f"{name} to {group}" if group and (title or group != was) else name
+        if plan.guests:
+            what = f"{name} to {group + ' in ' if group else ''}{self.file_name(plan.doc)}"
 
         def change() -> None:
-            self.doc.lines[:] = plan.take(at, title)
+            """The move, in one file or both."""
+            if plan.guests:
+                home.doc.lines[:], plan.doc.lines[:] = home.leave(), plan.take(at, title)
+            else:
+                self.doc.lines[:] = plan.take(at, title)
         marked = {r.label for r in self.marked()}
         if self.apply(change, row.alias, f"moving {what}", row, every=True):
-            if marked and len(self.marked()) != len(marked):  # a Host line at the end of the file got its line ending
-                self.marks = {self.mark_of(r) for r in self.rows if r.alias in marked and r.doc is self.doc}
-            self.focus = next((r for r in self.rows if r.label == row.label and r.doc is self.doc), self.focus)
+            if marked and len(self.marked()) != len(marked):  # their Host lines got another line ending
+                self.marks = {self.mark_of(r) for r in self.rows if r.alias in marked and r.doc is plan.doc}
+            self.focus = next((r for r in self.rows if r.label == row.label and r.doc is plan.doc), self.focus)
             if not self.note:
                 sorted_by = {"name": "by name", "recent": "by last use"}.get(self.recent.order if self.recent else "")
                 hint = f" The list is sorted {sorted_by}, O shows it as in the file." if sorted_by else ""
@@ -10903,33 +11061,38 @@ class App:
             return True
         return False
 
-    def pick_place(self, layer: Layer, plan: MovePlan, check: OrderCheck, at: int, title: str,
-                   name: str) -> tuple[int, Press]:
+    def pick_place(self, layer: Layer, plan: MovePlan, check: Callable[[int, str], tuple[dict[str, list[str]], list[str]]],
+                   at: int, title: str, name: str, files: list[Document]) -> tuple[int, Press]:
         """Show the whole file with the hosts in the place at, and move them until some other key comes.
 
-        Returns the place and that key. title is for a group that's still to be made, name for the hosts.
+        Returns the place and that key. That's Up or Down if they want to go on in the file before or after this one.
+        title is for a group that's still to be made, name for the hosts, files are all they can go to.
         """
-        label: dict[int, tuple[str, ...]] = {}
+        label: dict[int, tuple[str, ...]] = {}  # by id() of the Host line
         for r in self.rows:
-            if r.doc is self.doc:
-                label.setdefault(r.block.index, (block_label(r.block) or r.label, *r.text()[1:]))
+            if r.doc in (self.doc, plan.doc):
+                label.setdefault(id(r.block.header), (block_label(r.block) or r.label, *r.text()[1:]))
         for b in plan.order(at):  # a Host line with nothing but !names has no row
-            label.setdefault(b.index, (block_label(b),))
-        ours, page = {p.block.index for p in plan.moving if p.block}, 1
+            label.setdefault(id(b.header), (block_label(b),))
+        page, here = 1, next(n for n, d in enumerate(files) if d is plan.doc)
         columns = ("Alias", "Address", "User", "Key")
-        drawn: dict[tuple[int, int], str] = {}  # block's index and screen width to its row, the last width only
+        drawn: dict[tuple[int, int], str] = {}  # label's key and screen width to its row, the last width only
         said: dict[int, list[Text]] = {}  # by place
         places = plan.places(bool(title))
-        footer = self.footer("move")
+        footer = self.footer("move", when=("files",) * (len(files) > 1))
 
         def effect(width: int) -> list[Text]:
             """What this place means to ssh, for the bottom of the screen."""
             if at not in said:
-                found, maybe = check.changes(plan.order(at), ours)
+                found, maybe = check(at, title)
                 text = [f"{few(names)}: {what}" for what, names in found.items()] + maybe
                 said[at] = [[(line, self.warn)] for t in text[:PREVIEW] for line in wrap(t, width)] or [
                     line for line in wrap("The order only matters to ssh where two entries set the same thing for a "
                                           "host. This changes nothing for any of them.", width)]
+                if at == places[-1] and here + 1 < len(files):
+                    said[at].append(f"Down goes on in {self.file_name(files[here + 1])}.")
+                if at == places[0] and here:
+                    said[at].append(f"Up goes on in {self.file_name(files[here - 1])}.")
             return said[at]
 
         def listed(width: int) -> tuple[list[tuple[str, Text]], int, int]:
@@ -10951,7 +11114,7 @@ class App:
                 elif part.kind == "close":
                     head("No group")
                 elif part.block:
-                    out.append((kind, drawn[part.block.index, width]))
+                    out.append((kind, drawn[id(part.block.header), width]))
             for part in plan.anchors[:at]:
                 add(part, "")
             if title:
@@ -10973,8 +11136,9 @@ class App:
             nonlocal page
             self.painting = layer.paint
             h, w = self.scr.getmaxyx()
-            y, height = self.frame(f"{tilde(self.store.target)} > Move {name}", footer,
-                                   "In the order of the file" + ", the marked hosts together" * (len(ours) > 1),
+            y, height = self.frame(f"{self.file_name(plan.doc)} > Move {name}", footer, (
+                                   f"From {self.file_name(self.doc)} to {self.file_name(plan.doc)}" if plan.guests else
+                                   "In the order of the file") + ", the marked hosts together" * (len(plan.moving) > 1),
                                    "What it changes", effect(w - 3), 2)
             page = max(1, height - 1)
             lines, start, end = listed(w - 6)
@@ -11008,13 +11172,17 @@ class App:
                     "\x15": -half, "\x04": half, curses.KEY_HOME: -len(places), curses.KEY_END: len(places),
                     "\t": next((i for i in stops if i > n), n) - n,
                     curses.KEY_BTAB: next((i for i in reversed(stops) if i < n), n) - n}.get(key)
+            if step == 1 and n + 1 == len(places) and here + 1 < len(files) and key != "\t":
+                return at, curses.KEY_DOWN
+            if step == -1 and not n and here and key != curses.KEY_BTAB:
+                return at, curses.KEY_UP
             if step is not None:
                 at = places[max(0, min(n + step, len(places) - 1))]
             elif key == "?":
                 self.show_help("move")
             elif key in UNDO:
                 self.message("Nothing has moved yet. Esc goes back and leaves everything as it was.")
-            elif key in ENTER or key in (ESC, "g", "G", "r", "R"):
+            elif key in ENTER or key in (ESC, "f", "F", "g", "G", "r", "R"):
                 return at, key
 
     def pick_group(self, plan: MovePlan, at: int, title: str) -> tuple[int, str]:

@@ -165,6 +165,46 @@ class MoveTests(unittest.TestCase):
                 self.assertEqual(*notes, text)
 
 
+class BetweenFilesTests(unittest.TestCase):
+    def test_random_files(self):
+        """Nothing gets lost or mixed up on the way from one file to another."""
+        rng = random.Random(7)
+        bits = ["Host a1\n  User x\n", "Host b1 b2\n", "# note\nHost c1\n  Port 1\n  #Port 2\n", "#### G1 ####\n",
+                "# loose\n", "Host *\n  User y\n", "\n", "\n\n", "Match user q\n  Port 3\n", "# end of G1\n"]
+        done = 0
+        for _ in range(1500):
+            a, b = (doc("".join(rng.choices(bits, k=rng.randint(1, 8))).replace("\n", eol))
+                    for eol in rng.choices(["\n", "\r\n"], k=2))
+            hosts = [x.index for x in a.blocks() if x.kind == "host"]
+            if not hosts:
+                continue
+            here = m.MovePlan(a, set(rng.sample(hosts, rng.randint(1, len(hosts)))))
+            there = m.MovePlan(b, set(), here.moving)
+            at = rng.choice(there.places())
+            try:
+                left, got = here.leave(), there.take(at)
+            except ValueError:
+                continue
+            done += 1
+
+            def said(parts: Iterable[m.Part]) -> list[str]:
+                """Each block with its comments. A loose one can join the host above it."""
+                return [" ".join(ln.raw.strip() for ln in p.lines).split("# loose")[0].strip() for p in parts if p.block]
+
+            went, new, old = said(here.moving), said(m.split_parts(m.Document(got))), said(m.split_parts(b))
+            self.assertTrue(any(new[i:i + len(went)] == went and new[:i] + new[i + len(went):] == old
+                                for i in range(1, len(new))), (went, new, old))
+            self.assertEqual(Counter(x.raw.strip() for x in left + got if x.raw.strip()),
+                             Counter(x.raw.strip() for x in a.lines + b.lines if x.raw.strip()))
+        self.assertGreater(done, 1000)
+
+    def test_only_host_leaves(self):
+        here = plan("# mine\n\nHost a\n  Port 1\n", "a")
+        self.assertEqual("".join(ln.raw for ln in here.leave()), "# mine\n")
+        there = m.MovePlan(doc(""), set(), here.moving)
+        self.assertEqual("".join(ln.raw for ln in there.take(0)), "Host a\n  Port 1\n")
+
+
 class OrderTests(unittest.TestCase):
     def test_other_host_changes_nothing(self):
         self.assertEqual(changes(GROUPED, "web1", 4), ({}, []))
