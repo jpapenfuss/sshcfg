@@ -396,7 +396,7 @@ class ScreenTests(EditCase):
         t.wait_for("can't take it out again")
 
     def test_new_key_outside_of_ssh(self):
-        os.mkdir(self.home + "/keys")
+        os.mkdir(self.home + "/keys", 0o700)  # or it asks about the folder first
         t = self.keys()
         t.send("n", "File name")
         self.type(t, "~/keys/id_new")

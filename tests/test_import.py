@@ -498,6 +498,13 @@ class ValueTests(unittest.TestCase):
             self.assertEqual(self.get("ssh ssh://CORP%5Cbob@h")["user"], ["CORP\\bob"])
             self.assertEqual(self.get("ssh ssh://bob%40x.com@h:23")["user"], ["bob@x.com"])
 
+    def test_user_never_gets_filled_in(self):
+        for command in ("ssh ssh://a%24%7BHOME%7D@h", "ssh 'a${HOME}@h'", "ssh -l 'a${HOME}' h"):
+            with self.assertRaisesRegex(ValueError, "can't go in a config"):
+                m.read_command(command)
+        with self.assertRaises(ValueError):
+            m.read_command("ssh ssh://a%0AProxyCommand%20x@h")
+
     def test_user_is_the_same_to_ssh(self):
         m.user_fills_in.cache_clear()
         d = doc("")

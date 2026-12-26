@@ -3676,7 +3676,7 @@ def _read(program: str, text: str) -> Login:
             if program == "ssh-copy-id" and value.endswith(".pub"):
                 value = value[:-4]  # it takes either half, ssh wants the private one
             name = _VALUE_FLAGS[flag]
-            value = literal_user(value) if name == "user" else value
+            value = spelled(value) if name == "user" else value
             put(name, [value if name in FIELD else quote_arg(value)])
         elif program == "ssh" or flag == "F":
             leave_out(f"-{flag}", _LEFT_OUT.get(flag, "sshcfg doesn't know it as a setting"))
@@ -3695,10 +3695,15 @@ def _read(program: str, text: str) -> Login:
                 raise ValueError(f"ssh has no -{flag}.")
             leave_out(f"-{flag}", _LEFT_OUT.get(flag, "sshcfg doesn't know it as a setting"))
 
-    def spelled(user: str, url: bool) -> str:
-        """The user the way the config needs it. A URL has odd characters as %40."""
+    def spelled(user: str, url: bool = False) -> str:
+        """The user the way the config needs it. A URL has odd characters as %40.
+
+        ValueError if there's no way to say it: here it's always just a name, but the config would fill in a ${VAR}.
+        """
         if url:
             user = re.sub("(?:%[0-9A-Fa-f]{2})+", lambda m: bytes.fromhex(m[0].replace("%", "")).decode(errors="replace"), user)
+        if "${" in user:
+            raise ValueError(f"The user {user} can't go in a config, ssh would fill in the ${{ part there.")
         return literal_user(user)
 
     def user_of(target: str) -> None:
