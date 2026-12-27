@@ -7270,11 +7270,14 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
     if probe_arrived(log):
         keys = _key_names(log, "Server accepts")
         trouble = socket_trouble(values)
-        for name in [h.name for h in plan.hops]:
+        stop, own = _next_stop(values)
+        if not own or re.search(r"\s-\w*S|control(master|path)", values["proxycommand"][0], re.IGNORECASE):
+            stop = ""  # that ssh has its own say about it
+        for name in [h.name for h in plan.hops] + [stop] * bool(stop):
             shared = socket_trouble(plan.settings.get(name, {}))
             if shared and not trouble:
                 return Verdict("fails", "jump host can't share", f"The login works, but only without shared connections. ssh can't "
-                               f"put the socket for {name} where the config says, and quits. {shared}", "proxyjump", said)
+                               f"put the socket for {name} where the config says, and quits. {shared}", "proxycommand" if own else "proxyjump", said)
         if trouble:
             return Verdict("fails", "can't share the connection", f"The login works, but then ssh quits: it can't put the "
                            f"socket for shared connections where the config says. {trouble}", "controlpath", said)

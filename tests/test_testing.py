@@ -178,6 +178,9 @@ class VerdictTests(unittest.TestCase):
         done = self.MET + 'Authenticated to x ([1.1.1.1]:22) using "publickey".\r\n'
         plan = m.TestPlan({}, [], "x", 10, {"j": {"controlmaster": ["auto"], "controlpath": ["/nowhere/at/all/x"]}})
         self.assertEqual(m.judge_test(done, "", plan).kind, "works")
+        for command, kind in (("ssh -W %h:%p j", "fails"), ("ssh -S none -W %h:%p j", "works"),
+                              ("ssh -o ControlMaster=no -W %h:%p j", "works")):
+            self.assertEqual(m.judge_test(done, "", plan._replace(values={"proxycommand": [command]})).kind, kind)
 
     def test_keys_left_out(self):
         for line in ("send_pubkey_test: no mutual signature algorithm",
