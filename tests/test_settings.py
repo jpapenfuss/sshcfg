@@ -89,10 +89,10 @@ class FileTests(FileCase):
         h = self.history()
         h.settings.set("wheel", False)
         self.assertEqual(self.json(self.settings), {"order": "name", "history": False, "wheel": False})
-        self.assertEqual(h.turn(True), "")
+        self.assertEqual(h.turn(True), ("", ""))
         h.used("a")
         self.assertEqual(self.everything(), {**DEFAULTS, "order": "name", "wheel": False})
-        self.assertEqual(list(self.json(self.state)), ["hosts"])
+        self.assertEqual(self.json(self.state), {"hosts": {"/c": mock.ANY}})
 
     @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
     def test_off_stays_off_if_the_settings_cant_be_written(self):
@@ -103,6 +103,62 @@ class FileTests(FileCase):
         self.assertFalse(self.history().on)
         self.history().used("a")
         self.assertEqual(self.json(self.state), {"hosts": {}, "history": False})
+        h = self.history()
+        self.assertEqual(h.turn(True), ("", ""))  # the note in the other file is gone, so that lasts
+        h.used("a")
+        self.assertEqual((h.on, list(self.history().hosts)), (True, ["a"]))
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    def test_on_for_this_session_if_the_settings_say_no(self):
+        write(self.settings, '{"history": false}')
+        os.chmod(os.path.dirname(self.settings), 0o500)
+        self.addCleanup(os.chmod, os.path.dirname(self.settings), 0o700)
+        h = self.history()
+        lasts, forgot = h.turn(True)
+        self.assertEqual((bool(lasts), forgot), (True, ""))
+        h.used("a")
+        self.assertEqual(list(h.hosts), ["a"])
+        self.assertFalse(self.history().on)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    def test_off_but_cant_forget(self):
+        self.history().used("a")
+        os.chmod(os.path.dirname(self.state), 0o500)
+        self.addCleanup(os.chmod, os.path.dirname(self.state), 0o700)
+        lasts, forgot = self.history().turn(False)
+        self.assertEqual((lasts, bool(forgot)), ("", True))
+        self.assertFalse(self.history().on)
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    def test_off_in_another_window_beats_what_still_waits(self):
+        folder = os.path.dirname(self.state)
+        a, b = self.history(), self.history()
+        b.used("x")
+        os.chmod(folder, 0o500)
+        b.used("secret")
+        os.chmod(folder, 0o700)
+        a.turn(False)
+        b.move({"secret": "still-secret"})
+        self.assertNotIn("secret", str(self.json(self.state)))
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_the_old_order_outlives_a_bad_moment(self):
+        write(self.state, '{"order": "name", "history": true, "hosts": {}}', 0)
+        self.history().settings.set("mouse", False)
+        os.chmod(self.state, 0o600)
+        self.assertEqual(self.everything(), {**DEFAULTS, "mouse": False, "order": "name"})
+
+    def test_old_entries_go_once_theyre_in_the_settings(self):
+        write(self.state, '{"order": "name", "history": false, "hosts": {}}')
+        self.history().settings.set("mouse", False)
+        self.assertEqual(self.json(self.state), {"hosts": {}})
+        os.unlink(self.settings)
+        self.assertEqual(self.everything(), DEFAULTS)
+
+    def test_forgetting_a_damaged_one_doesnt_turn_it_on(self):
+        write(self.state, "{oops")
+        self.assertEqual(self.history().clear(), "")
+        self.assertFalse(self.history().on)
 
     @unittest.skipIf(os.geteuid() == 0, "root reads everything")
     def test_a_file_we_cant_read_is_left_alone(self):
@@ -138,7 +194,7 @@ class FileTests(FileCase):
 
     def test_forgetting_leaves_no_copy(self):
         broken = self.state + ".broken"
-        for forget in (lambda h: h.clear(), lambda h: h.turn(False)):
+        for forget in (lambda h: h.clear(), lambda h: h.turn(False)[1]):
             for left in (False, True):
                 write(self.state, '{"hosts": {"/c": {"secret-host": [17')
                 if left:  # from an earlier time

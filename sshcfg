@@ -10643,14 +10643,22 @@ class Settings(Kept):
 
     def set(self, key: str, value: object) -> str:
         """Change one. Returns what went wrong, "" if it's in the file. It counts for this session either way."""
-        old = {k: self.get(k) for k in ("order", "history")}  # their first time in this file, or it was damaged
+        before = Kept(self.before.path)
+        # their first time in this file. If the older one can't be read right now, what's in there still counts later
+        old = {} if before.trouble else {k: self.get(k) for k in ("order", "history")}
+        off = bool(self.trouble) or before.raw.get("history", True) is not True  # that was the careful answer, so it stays
 
         def change(raw: Raw) -> None:
             """Put it in, and what the older file had."""
             for k, v in old.items():
                 raw.setdefault(k, v)
+            if off:
+                raw["history"] = False
             raw[key] = value
-        return self.update(change)
+        error = self.update(change)
+        if not error and not before.trouble and before.raw.keys() & {"order", "history"}:
+            self.before.update(lambda raw: [raw.pop(k, None) for k in ("order", "history")])  # or they'd count again later
+        return error
 
 
 class History(Kept):
@@ -10662,12 +10670,17 @@ class History(Kept):
         self.config = os.path.realpath(config)  # all configs share one file, this is our key in it
         super().__init__(os.path.join(state_dir(), "state.json"))
         self.settings = Settings(self)
+        self.insists = False  # they turned it on, but the settings can't be written and say no
         self.chosen = str(self.settings.get("order"))  # another window's choice shouldn't shuffle this one
 
     @property
     def on(self) -> bool:
         """False once they turned history off. Then used() does nothing."""
-        return bool(self.settings.get("history"))
+        return self.insists or bool(self.settings.get("history"))
+
+    def still_on(self) -> bool:
+        """The same, but as the files have it now. Another window may have switched it off meanwhile."""
+        return self.insists or bool(Settings(Kept(self.path)).get("history"))
 
     @property
     def order(self) -> str:
@@ -10698,6 +10711,8 @@ class History(Kept):
         """update() for just the hosts."""
         def whole(raw: Raw) -> None:
             """Also takes out what's in the settings by now."""
+            if self.trouble and "history" not in self.settings.raw:
+                raw["history"] = False  # nobody can tell anymore if it was off
             hosts = self.all_hosts(raw)
             change(hosts)
             raw["hosts"] = hosts
@@ -10709,11 +10724,12 @@ class History(Kept):
     def used(self, alias: str) -> None:
         """Count a connection to alias, now."""
         def change(every: dict[str, dict[str, tuple[float, int]]]) -> None:
-            """Count one more."""
+            """Count one more. Asks again, this can wait for the next write."""
+            if not self.still_on():
+                return
             hosts = every.setdefault(self.config, {})
             hosts[alias] = time.time(), hosts.get(alias, (0, 0))[1] + 1
-        # another window may have switched it off meanwhile
-        if self.on and Settings(self).get("history") and self._load().get("history") is not False:
+        if self.on and self.still_on():
             self._change(change)
 
     def move(self, names: dict[str, str | None]) -> None:
@@ -10744,10 +10760,13 @@ class History(Kept):
         self.forget = True
         return self._change(lambda hosts: hosts.clear())
 
-    def turn(self, on: bool) -> str:
-        """Switch it on or off. Off forgets everything too. Returns what went wrong, like sort()."""
+    def turn(self, on: bool) -> tuple[str, str]:
+        """Switch it on or off. Off forgets everything too.
+
+        Returns why it only lasts until they quit, and why the hosts are still in the file. "" for each if all is well.
+        """
+        self.insists = False
         error = self.settings.set("history", on)
-        self.forget = self.forget or not on
 
         def change(raw: Raw) -> None:
             """Off is worth writing down twice, if the settings can't be."""
@@ -10755,9 +10774,11 @@ class History(Kept):
             if not on:
                 raw["hosts"] = {}
                 raw.update({"history": False} if error else {})
-        if on and not error and "history" not in self.raw:
-            return ""
-        return error or self.update(change) if on else self.update(change) or error
+        self.forget = self.forget or not on
+        failed = self.update(change) if not on or error or "history" in self.raw or self.trouble else ""
+        lasts = Settings(Kept(self.path)).get("history") == on
+        self.insists = on and not lasts
+        return "" if lasts else error or failed, "" if on else failed
 
 
 # --- installing a key ---
@@ -11944,10 +11965,14 @@ class App:
         wanted = on and self.wants_mouse()
         if wanted or self.mouse:
             os.write(1, MOUSE_ON if wanted else MOUSE_OFF)
-        if self.mouse and not on and time.monotonic() - self.moused < 1:
-            # one more can be on its way, and ssh would take it for typing
-            time.sleep(0.1)
-            curses.flushinp()
+        if self.mouse and not on:
+            waiting = True
+            with suppress(OSError, ValueError):
+                waiting = bool(select.select([0], [], [], 0)[0])
+            if waiting or time.monotonic() - self.moused < 1:
+                # ssh would take a click for typing. There's no telling what's waiting without reading it, so all of it goes
+                time.sleep(0.1)  # one more can be on its way
+                curses.flushinp()
         self.mouse = wanted
 
     def setting(self, key: str) -> bool | str:
@@ -12003,7 +12028,8 @@ class App:
         if self.caret:
             self.scr.move(*self.caret)
         with suppress(OSError, ValueError):
-            self.stale = self.spots != before and bool(select.select([0], [], [], 0)[0])
+            # until none are left, they may all be from before
+            self.stale = (self.stale or self.spots != before) and bool(select.select([0], [], [], 0)[0])
         self.scr.refresh()
         self.pasting = False
         if self.outgrown():
@@ -12016,8 +12042,14 @@ class App:
             key = ""
         if self.event and key == "":
             return self.point(*self.event) if ok else None
+        if key != "":
+            self.let_go()
         self.full = key in (curses.KEY_RESIZE, CTRL_L)
         return key if ok and not self.full else None
+
+    def let_go(self) -> None:
+        """Forget half a double click and a button that's down. Something else happened, so it's not the same row anymore."""
+        self.clicked, self.armed = (0.0, 0, 0, None), None
 
     def point(self, what: str | int, y: int, x: int) -> Press | None:
         """The key that something the mouse did stands for, None for nothing.
@@ -12026,6 +12058,7 @@ class App:
         the button: that's when the terminal is done talking, and ssh may be next.
         """
         if isinstance(what, int):
+            self.let_go()
             return what if self.setting("wheel") else None
         if what == "up":
             armed, self.armed = self.armed, None
@@ -12302,6 +12335,7 @@ class App:
         layer = self.layers[-1]
         layer.paint = draw
         selected = max(0, min(selected, len(items) - 1))
+        self.let_go()  # these can be other rows than last time
         while True:
             if helps:  # the screen below shows it, and that gets painted first
                 layer.caption, layer.help = (items[selected].caption, items[selected].help) if items else ("", "")
@@ -18774,17 +18808,22 @@ class App:
         if what == "clear":
             self.settled("Forgot them.", self.recent.clear(), self.recent.path)
         else:
-            error = self.recent.turn(what == "on")
+            error, kept = self.recent.turn(what == "on")
+            path = tilde(self.recent.path)
             self.settled("History is on. Hosts you connect to from now on are remembered." if what == "on" else
-                         "History is off and forgotten. O turns it back on.", error)
+                         f"History is off, but what was recorded is still in {path}, can't write that: {kept}." if kept else
+                         "History is off and forgotten. O turns it back on.", error, good=not kept)
 
-    def settled(self, done: str, error: str, path: str = "") -> None:
-        """Say what a change to our own settings did, and if it won't last. path is the file, if it isn't the settings."""
+    def settled(self, done: str, error: str, path: str = "", good: bool = True) -> None:
+        """Say what a change to our own settings did, and if it won't last. path is the file, if it isn't the settings.
+
+        good: nothing else went wrong.
+        """
         assert self.recent
         if error:
             self.message(f"{done} But only until you quit, can't write {tilde(path or self.recent.settings.path)}: {error}")
         else:
-            self.message(done, good=True)
+            self.message(done, good=good)
 
     def show_settings(self) -> None:
         """What a comma opens: the settings of sshcfg itself."""
@@ -19130,8 +19169,8 @@ class App:
         """Give the terminal to somebody else for as long as the with block runs. Gets a signal for every Ctrl-C."""
         self.scr.erase()
         self.scr.refresh()
+        self.reports(False)  # first, it can't see what's waiting anymore after endwin()
         curses.endwin()
-        self.reports(False)
         hit: list[int] = []
         # a handler, not SIG_IGN: ssh would inherit that and shrug off ctrl-c
         old = signal.signal(signal.SIGINT, lambda signum, _: hit.append(signum))
@@ -19149,8 +19188,8 @@ class App:
 
     def suspend(self, *_: object) -> None:
         """Somebody sent us a SIGTSTP. curses has a handler of its own, but nobody could put that back after outside()."""
+        self.reports(False)  # first, it can't see what's waiting anymore after endwin()
         curses.endwin()
-        self.reports(False)
         signal.signal(signal.SIGTSTP, signal.SIG_DFL)
         os.kill(os.getpid(), signal.SIGTSTP)  # returns once they're back
         signal.signal(signal.SIGTSTP, self.suspend)

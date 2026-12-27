@@ -216,7 +216,7 @@ class HistoryTests(unittest.TestCase):
             self.assertEqual((h.hosts, h.order, h.on), ({}, "file", known), text[:50])
             h.used("a")
             self.assertEqual(list(self.history().hosts), ["a"] * known)
-            self.assertEqual(h.turn(True), "")
+            self.assertEqual(h.turn(True), ("", ""))
             h.used("a")
             self.assertEqual(list(self.history().hosts), ["a"])
             self.assertEqual(os.path.exists(self.file + ".broken"), not known)

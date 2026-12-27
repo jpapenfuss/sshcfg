@@ -632,9 +632,9 @@ Besides the config and its backups:
 }
 ```
 
-`double_click` can be `connect`, `edit` or `select`, and `order` can be `file`, `name` or `recent`. A value that makes no sense counts as the default, and the others still work.
+`double_click` can be `connect`, `edit` or `select`, and `order` can be `file`, `name` or `recent`. A value that makes no sense counts as the default, and the others still work. Only for `history` it counts as `false`.
 
-If one of these files is damaged, sshcfg says so and goes on without it. It never touches your ssh config over that. It doesn't write over the damaged file until it has something new to put in it, and then keeps the old one as `settings.json.broken` or `state.json.broken`. If it can't tell whether you had turned the history off, it stays off until you turn it on.
+If one of these files is damaged, sshcfg says so and goes on without it. It never touches your ssh config over that. It doesn't write over the damaged file until it has something new to put in it, and then keeps the old one as `settings.json.broken` or `state.json.broken`, in place of an earlier one. If it can't tell whether you had turned the history off, it stays off until you turn it on.
 
 ### As root
 

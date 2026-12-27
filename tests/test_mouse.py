@@ -6,7 +6,7 @@ import time
 import unittest
 from typing import Any
 
-from helpers import Tui, load, write
+from helpers import Tui, fake_ssh, load, write
 from test_edit import EditCase
 
 m = load()
@@ -24,6 +24,74 @@ class MouseCase(EditCase):
         """The row with the bar."""
         t.redraw()
         return next(" ".join(ln.split()[1:]) for ln in t.lines() if ln.lstrip(" │").startswith("> "))
+
+
+    def slow(self, seconds: float = 0) -> None:
+        """Make ssh -G take that long from now on."""
+        write(self.home + "/slow", str(seconds))
+        fake_ssh(self.bin, '''case " $* " in *" -G "*) sleep $(cat "$HOME/slow"); exec /usr/bin/ssh "$@";; esac
+echo "$@" >> "$FAKE_LOG"
+eval "$FAKE_DO"
+''')
+
+
+class HalfwayTests(MouseCase):
+    """Something else happens before the second click, or before they let go."""
+
+    def test_wheel_or_key_in_a_double_click(self):
+        for between in ("65M", "j"):
+            t = self.start(HOSTS)
+            y, x = t.spot("h05")
+            t.mouse(y, x)
+            if between == "j":
+                t.send("j")
+            else:
+                t.mouse(y, x, between)
+            t.mouse(y, x)
+            t.pump(0.3)
+            self.assertIn("Q quit", t.redraw())
+            self.assertEqual(t.connects(), [])
+
+    def test_held_button(self):
+        t = self.start(HOSTS)
+        y, x = t.spot("D delete")
+        t.mouse(y, x, "0M")
+        t.send("jjj")
+        t.mouse(y, x, "0m")
+        self.assertNotIn("Delete", t.redraw())
+
+    def test_an_included_file_changes(self):
+        inc = write(os.path.join(self.home, ".ssh", "inc"), "Host z1\n")
+        for gap in (0.05, 0.2):
+            t = self.start(f"Include {inc}\n" + HOSTS)
+            t.redraw()
+            time.sleep(0.3)
+            y, x = t.spot("h05")
+            write(inc, f"Host z1\n  Port {int(gap * 100)}\n")
+            t.mouse(y, x)
+            time.sleep(gap)
+            t.mouse(y, x)
+            t.pump(0.5)
+            self.assertEqual(t.connects(), [])
+            t.close()
+
+    def test_two_clicks_while_its_busy(self):
+        """Both were about the old screen."""
+        self.slow()
+        t = self.start("".join(f"Host h{i}\n  Port {i + 1}\n" for i in range(9)))
+        t.send("d", "Y delete")
+        t.send("y", "S save")
+        t.redraw()
+        row, hint = t.spot("h5"), t.spot("E edit")
+        self.slow(1)
+        t.send("d", "Y delete")
+        t.send("y")
+        time.sleep(0.3)
+        t.mouse(*row)
+        time.sleep(0.1)
+        t.mouse(*hint)
+        t.pump(1.5)
+        self.assertIn("Q quit", t.redraw())
 
 
 class ListTests(MouseCase):
@@ -179,6 +247,23 @@ class ModeTests(MouseCase):
     def test_nothing_left_for_ssh_to_read(self):
         t = self.start("Host a\n  Port 5\n", FAKE_DO="stty raw -echo; dd bs=100 count=1 2>/dev/null | od -c | head -3; stty sane")
         t.mouse(*t.spot("> a"), "65M 0M 0m 0M 0m 64M 64M")
+        t.until(lambda: t.connects(), "never connected")
+        time.sleep(0.3)
+        t.send("KEY\r")
+        t.until(lambda: b"K   E   Y" in t.out, "ssh never got the keys")
+        self.assertNotIn(b"033   [", t.out)
+
+    def test_clicks_still_waiting_when_ssh_starts(self):
+        """The bar has a host with a jump, so ssh -G runs in between."""
+        self.slow()
+        t = self.start("Host a\n  ProxyJump gw\nHost gw\n  Port 5\n",
+                       FAKE_DO="stty raw -echo; dd bs=100 count=1 2>/dev/null | od -c | head -3; stty sane")
+        t.redraw()
+        y, x = t.spot("gw")
+        self.slow(1)
+        t.send("\r")
+        time.sleep(0.3)
+        t.mouse(y, x)
         t.until(lambda: t.connects(), "never connected")
         time.sleep(0.3)
         t.send("KEY\r")
