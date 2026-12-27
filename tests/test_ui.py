@@ -131,7 +131,7 @@ class ListTests(UiCase):
             t = self.start(FAKE_DO="echo hello", FAKE_RC=status)
             t.reads = True
             t.send("\r")
-            t.until(lambda: b"The connection is closed. Press any key" in t.out, "gone already")
+            t.until(lambda: b"ssh is done. Press any key" in t.out, "gone already")
             self.assertIn("hello", t.screen())
             self.assertNotIn(b"find out why", t.out)  # that's the server's own status
             t.send(" ", "bastion")

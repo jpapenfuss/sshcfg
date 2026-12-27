@@ -1268,7 +1268,11 @@ def alias_error(alias: str) -> str | None:
 
 def odd_character(alias: str) -> str:
     """The first character that makes ssh refuse to connect to a name, "" without one. OpenSSH does that since 9.6."""
-    return next((c for c in alias if c in "'`\"$\\;&<>|(){}" + CURLY or c.isspace() or not c.isprintable()), "")
+    def odd(c: str) -> bool:
+        """A Mac also takes some bytes of other letters for control characters, so it's fine with \u00e9 but not \u00e0."""
+        return c in "'`\"$\\;&<>|(){}" + CURLY or c.isspace() or not c.isprintable() or \
+            sys.platform == "darwin" and any(0x80 <= b <= 0xa0 for b in c.encode("utf-8", "surrogateescape"))
+    return next(filter(odd, alias), "")
 
 
 def refuses_name(alias: str) -> bool:
@@ -1281,9 +1285,14 @@ def refuses_name(alias: str) -> bool:
         return False
 
 
+def name_character(c: str) -> str:
+    """What to call one in a sentence."""
+    return "a space" if c == " " else c if c.isprintable() and c else "an invisible character"
+
+
 def name_refused(alias: str) -> str:
     """What to say about a host with a name ssh won't take."""
-    return f"ssh refuses to connect to a name with {odd_character(alias)} in it. Rename {alias} with E."
+    return f"ssh refuses to connect to a name with {name_character(odd_character(alias))} in it. Rename {alias} with E."
 
 
 def insert_index(doc: Document, alias: str) -> int:
@@ -2803,9 +2812,14 @@ class OrderCheck:
         plain = all(is_concrete(p) for b in moved for p in b.patterns)
         for name in dict.fromkeys(p for b in moved for p in b.patterns) if plain else self.names:
             compare(name, name)
-        unsure = any(self.says(m)[1] for m in moved)  # then it can clash with anybody
+        def meet(p: str, q: str) -> bool:
+            """Whether some name matches both."""
+            if is_concrete(q):
+                return host_matches([p], q)
+            return host_matches([q], p) if is_concrete(p) else "!" not in (p[0], q[0]) and _common_name(p, q) is not None
+        unsure = any(self.says(m)[1] for m in moved)  # then it can clash with whoever it shares a name with
         others = [b for b in self.blocks[1:] if b.index not in moving and (
-            unsure or b.kind == "match" or self.says(b)[1] or not all(map(is_concrete, b.patterns)))]
+            unsure and any(meet(p, q) for m in moved for p in m.patterns for q in b.patterns) or b.kind == "match" or self.says(b)[1] or not all(map(is_concrete, b.patterns)))]
         maybe: dict[str, None] = {}
         for m in moved:
             for c in [c for c in others if (c.index < m.index) != (place[c.index] < place[m.index])]:
@@ -2824,6 +2838,9 @@ class OrderCheck:
                 if "include" in all_m or "include" in all_c:
                     maybe[f"{block_label(m)} or {where} has an Include that only ssh can follow, "
                           "so sshcfg can't tell if the order matters there."] = None
+                elif labels and not set(clash) & set(maybe_c):
+                    maybe[f"{block_label(m)} includes a Match that sets {', '.join(labels)}. Only ssh knows when that applies, "
+                          f"so this may change what {where} gets."] = None
                 elif labels:
                     maybe[f"{where} also sets {', '.join(labels)}. Only ssh knows when that applies, "
                           f"so this may change what {block_label(m)} gets."] = None
@@ -2961,7 +2978,7 @@ def one_spelling(real: str, cases: dict[str, str]) -> str:
 
     cases has the ones so far, by their lowercase.
     """
-    first = cases.setdefault(real.lower(), real)
+    first = cases.setdefault(unicodedata.normalize("NFC", real.lower()), real)
     try:
         return first if first == real or os.path.samefile(first, real) else real
     except OSError:
@@ -2986,7 +3003,7 @@ def load_includes(doc: Document, ssh_dir: str,
         for block in current.blocks():
             # an Include under some other host only counts for that host, so its hosts aren't ours to list
             here = listed and (block.kind == "preamble" or block.patterns == ["*"] or
-                               block.kind == "match" and block.header is not None and block.header.value.strip().lower() == "all")
+                               block.kind == "match" and block.header is not None and [w.lower() for w in split_args(block.header.value)] == ["all"])
             for line in block.options:
                 if line.key != "include":
                     continue
@@ -3142,7 +3159,7 @@ def stand_in(doc: Document, edited: Mapping[str, bytes], ssh_dir: str, folder: s
     No line moves, so ssh's line numbers fit. _BadInclude if it can't be done.
     """
     stands: dict[str, str] = {}
-    cases = {real.lower(): real for real in edited}
+    cases = {unicodedata.normalize("NFC", real.lower()): real for real in edited}
     known: dict[str, str] = {}  # by real path, what to read instead. Empty for the file itself
 
     def instead(path: str, depth: int) -> str:
@@ -4854,9 +4871,10 @@ def _read_g(text: str) -> dict[str, list[str]]:
             out.setdefault(key.lower(), []).append(value)
     # it prints a LocalForward to a socket file a second time, as a DynamicForward that isn't there
     for value in out.get("localforward", []):
-        listen, _, to = value.partition(" ")
-        if to.startswith("/") and listen in out.get("dynamicforward", []):
-            out["dynamicforward"].remove(listen)
+        # anywhere else it leads to is in brackets. And a path can have spaces
+        fake = next((v for v in out.get("dynamicforward", []) if value.startswith(v + " ") and value[len(v) + 1:][:1] != "["), None)
+        if fake is not None:
+            out["dynamicforward"].remove(fake)
     if out.get("dynamicforward") == []:
         del out["dynamicforward"]
     return out
@@ -5215,7 +5233,7 @@ def way_flat(way: Way, got: dict[str, list[str]], usual: dict[str, list[str]], q
             elif key == "obscurekeystroketiming" and value.isdigit():
                 value = f"interval:{value}"
             elif key == "escapechar":
-                value = value[1:] if len(value) > 2 else value
+                value = value[1:] if len(value) > 2 and value[0] == "\\" else value
             elif key == "user":
                 value = literal_user(value)
             if key in FIELD and key not in RAW_KEYS and _rules(key) == ("single", None) or \
@@ -5842,16 +5860,16 @@ def _find_names(s: Survey) -> Iterator[Finding]:
             yield Finding(True, name, "has a user in its alias",
                           "ssh takes the part before @ as the user and looks for the rest here, so this never applies. "
                           "Rename it and set User instead.", place)
-        elif any(is_concrete(p) and odd_character(p) for p in b.patterns):
-            bad = next(p for p in b.patterns if is_concrete(p) and odd_character(p))
+        elif any(set(CURLY) & set(p) or is_concrete(p) and odd_character(p) for p in b.patterns):
+            bad = next(p for p in b.patterns if set(CURLY) & set(p) or is_concrete(p) and odd_character(p))
             plain = [p.strip(CURLY) for p in b.patterns]
             fine = not any(p in s.names or is_concrete(p) and alias_error(p) for p in plain if p not in b.patterns)
 
             def unquote(doc: Document, i: int = b.index, names: list[str] = plain) -> None:
                 set_patterns(doc, doc.blocks()[i], names)
-            yield Finding(True, name, f"has {odd_character(bad)} in its alias" if odd_character(bad).isprintable() and odd_character(bad) != " "
-                          else "has a space in its alias" if odd_character(bad) == " " else "has an invisible character in its alias",
-                          "Those are curly quotes, ssh takes them as part of the name." if set(CURLY) & set(bad) else
+            yield Finding(True, name, f"has {name_character(odd_character(bad))} in its alias",
+                          "Those are curly quotes, ssh takes them as part of the name." if plain != b.patterns else
+                          "A Mac's ssh refuses to connect to a name with that letter in it. Rename it." if odd_character(bad).isalpha() else
                           "ssh refuses to connect to a name like that since OpenSSH 9.6. Rename it.", place,
                           Fix("takes the quotes off", "Took the quotes off", unquote) if plain != b.patterns and fine else None)
         elif len(b.patterns) == 1 and is_concrete(name):
@@ -6172,7 +6190,8 @@ def _is_private(address: str) -> bool:
 
 
 # what fits in the kernel's address for a socket, minus the end and what ssh puts behind it until the socket is ready
-SOCKET_ROOM = (108 if sys.platform == "linux" else 104) - 1 - len(".0123456789abcdef")
+SOCKET_EXTRA = len(".0123456789abcdef")
+SOCKET_ROOM = (108 if sys.platform == "linux" else 104) - 1 - SOCKET_EXTRA
 
 
 def _find_sharing(s: Survey) -> Iterator[Finding]:
@@ -6201,7 +6220,14 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
             yield Finding(True, s.spots([line]), f"folder {folder} doesn't exist",
                           "Shared connections put their socket there. Without the folder ssh quits right after logging "
                           f"in. Run: mkdir -m 700 {_shell(folder)}", [s.place(line)])
-        long = ""  # the host with the longest socket
+        long = ""  # a host whose socket doesn't fit
+        # %C has everything but a proxy command in it
+        blind = any(s.value(n, "proxycommand").lower() not in ("", "none") for n in names)
+        most = max((n for n in names if is_concrete(n)), key=lambda n: len(os.fsencode(n)), default="")
+        better = next((p for p in ([] if blind else [SOCKET]) + [SOCKET.replace("%C", "%n-%C"), SOCKET.replace("%C", "%n")]
+                       if len(os.fsencode(os.path.expanduser(p.replace("%C", "x" * 40).replace("%n", most)))) <= SOCKET_ROOM), "")
+        tells = "%C" if better == SOCKET else "%n"
+        fix = Fix(f"changes it to {better}", f"Changed to {better}", _swap(line, better)) if better else None
         servers: dict[str, set[tuple[str, str]]] = {}  # by socket
         users: dict[str, set[str]] = {}
         jumps: dict[str, set[str]] = {}  # where the address means something else behind each
@@ -6221,13 +6247,13 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
             if way.lower() not in ("", "none") and _is_private(at[0]):
                 # gw and me@gw:22 lead to the same place
                 stops = [m for m in map(_HOP.fullmatch, way.split(",")) if m] if s.value(n, "proxyjump") else []
+                hop = None if stops or re.search(r"\s-\w*[po]", way) else command_hop(way)
                 jumps.setdefault(socket, set()).add(",".join(
-                    f"{m[3]}:{m[4].strip(':/') or 22}" for m in stops) or way)
-        if long and len(os.fsencode(os.path.expanduser(SOCKET.replace("%C", "x" * 40)))) <= SOCKET_ROOM:
+                    f"{m[3]}:{m[4].strip(':/') or 22}" for m in stops) or (f"{way[hop[0]:hop[1]]}:22" if hop else way))
+        if long and better:
             yield Finding(True, s.spots([line]), f"{_label(line)} gets too long for {long}",
-                          f"A socket's path only has room for {SOCKET_ROOM} characters here, with the ones ssh adds itself. With more ssh quits "
-                          "right after logging in. %C is always 40, whatever the host is called.", [s.place(line)],
-                          Fix(f"changes it to {SOCKET}", f"Changed to {SOCKET}", _swap(line, SOCKET)))
+                          f"There's room for {SOCKET_ROOM} characters here, because ssh puts {SOCKET_EXTRA} of its own behind them. With more it "
+                          "quits right after logging in.", [s.place(line)], fix)
             continue
         mixed = [u for u in users.values() if len(u) > 1] if not s.elsewhere("user", names) else []
         if any(len(at) > 1 for at in servers.values()) or (
@@ -6235,12 +6261,9 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
                 mixed or any(len(j) > 1 for j in jumps.values()):
             only_users = bool(mixed) and not any(len(at) > 1 for at in servers.values()) and \
                 not any(len(j) > 1 for j in jumps.values())
-            # %C has everything but a proxy command in it
-            better = SOCKET.replace("%C", "%n-%C") if any(s.value(n, "proxycommand").lower() not in ("", "none") for n in names) else SOCKET
             yield Finding(True, s.spots([line]), f"different {'users' if only_users else 'hosts'} share one socket",
                           f"{_label(line)} {value} is the same for each, so while you're connected to one, connecting to "
-                          f"another gets you the first one again. {'%n' if better != SOCKET else '%C'} makes it different for each.", [s.place(line)],
-                          Fix(f"changes it to {better}", f"Changed to {better}", _swap(line, better)))
+                          f"another gets you the first one again. {tells} makes it different for each.", [s.place(line)], fix)
     for line in s.active("serveralivecountmax"):
         names = s.names_using(line)
         if all(s.value(n, "serveraliveinterval") in ("", "0", "none") for n in names) \
@@ -7756,6 +7779,9 @@ class Tester:
         if any("jumphost loop" in ln for ln in lines):
             return Verdict("fails", "jumps through itself", "ssh won't connect like that. Set Jump through to none on "
                            "the last one in the circle.", "proxyjump", tuple(lines))
+        if INVALID_NAME in lines:
+            return Verdict("fails", "ssh refuses the name", "There's a character in the alias that ssh doesn't take. Rename it.", "alias",
+                           tuple(lines))
         text = next((ln for ln in lines if ": terminating, " not in ln), "no reason given")
         return Verdict("fails", "ssh rejects the config", f"ssh says: {clean_end(text)}.", "", tuple(lines))
 
@@ -15565,6 +15591,8 @@ class App:
                     continue
                 if key == ESC:
                     return
+                if key == "/" and not find:
+                    continue  # finds in other lists, and here typing does that anyway
                 if key != " " and self.typed(find, key) != find:
                     moved_by, when = self.steps  # a j or k that was the first letter
                     if not find and 0 < len(moved_by) < 3 and time.monotonic() - when < 1:
@@ -15574,6 +15602,8 @@ class App:
                     at = (hits or [len(rows)])[0]  # with no such key they likely want to type where it is
                     continue
                 if key in ENTER or key == " ":
+                    if find and key != " " and touched is not None and at < len(rows):
+                        rows[at][3] = "*"  # typed its name, so they want that one as well
                     find = ""
                 if at == len(rows) and (key in ENTER or key == " "):
                     path = self.prompt("Path to a private key", "~/.ssh/", field.name, field.help)
@@ -15635,7 +15665,7 @@ class App:
         for a, b, blocks in each:
             values, where = inherited(self.doc, b, "identityfile", a, blocks)
             mine = get_values(b, "identityfile")
-            found.setdefault(where, []).extend(v for v in values if v not in mine and v.lower() != "none")
+            found.setdefault(where, []).extend(v for v in values if v not in mine and v.lower() != "none" and not key_missing(v))
         said = [f"{few(list(dict.fromkeys(os.path.basename(v) for v in values)))} from {where}" for where, values in found.items() if values]
         return [[(f"ssh goes on offering {few(said)} as well.", self.warn)]] if said else []
 
@@ -16931,6 +16961,9 @@ class App:
             if "jumphost loop" in e.args[0].text:
                 self.message(f"ssh won't connect to {name}, it's set to jump through itself. Set Jump through to none "
                              f"on {name} to stop that.", bad=True)
+                return None
+            if e.args[0].text == name_refused(name):
+                self.message(e.args[0].text, bad=True)
                 return None
             p = find_token(self.main, e.args[0]._replace(alias=name.rpartition("@")[2]))
             if p.text.startswith("RefuseConnection: "):
@@ -18395,7 +18428,7 @@ class App:
                 if status == 255:  # ssh's own failure, not the remote command's
                     explain = self.any_key("\nPress any key to go back, or W to find out why.") in ("w", "W")
                 elif status not in (-signal.SIGINT, 128 + signal.SIGINT) and time.monotonic() - start < patience:
-                    self.any_key("\nThe connection is closed. Press any key to go back.")
+                    self.any_key("\nssh is done. Press any key to go back.")
         except OSError as e:
             self.message(f"can't run ssh: {e.strerror}")
         if explain:
@@ -19316,7 +19349,7 @@ class App:
                 read = way.do in ("run", "forward") or way.debug or way.do == "browse" and status
                 if (status == 255 or read or way.do == "connect" and time.monotonic() - start < patience) and not stopped:
                     ended = f"Ended with status {status}. " if status and way.do == "run" else \
-                        "The connection is closed. " if way.do == "connect" and status != 255 else ""
+                        "ssh is done. " if way.do == "connect" and status != 255 else ""
                     self.any_key(f"\n{ended}Press any key to go back.")
         except OSError as e:
             self.message(f"can't run {plan.args[0]}: {e.strerror}")

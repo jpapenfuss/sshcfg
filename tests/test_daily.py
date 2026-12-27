@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from helpers import doc, load, since, write
+from helpers import doc, load, since, ssh_has, write
 from test_edit import EditCase
 from test_failed import read
 
@@ -16,7 +16,9 @@ m = load()
 class TypedListTests(EditCase):
     def test_several_at_once(self):
         for option, text, wrong in (("CanonicalDomains", "example.com corp.example.com", "example.com -x"),
-                                    ("IgnoreUnknown", "Foo*, Bar*", "")):
+                                    ("LogVerbose", "kex.c:*:1, packet.c:*:2", "")):
+            if not ssh_has(f"{option}=x"):
+                continue
             with self.subTest(option):
                 t = self.edit("a", "Host a\n  Port 5\n")
                 t.send("\x1b[F")
@@ -88,6 +90,15 @@ class KeyTests(EditCase):
         t.wait_for("New key...")
         t.send("id_web\r", "ssh goes on offering id_aaa from Defaults as well.")
 
+    def test_one_ticked_and_one_typed(self):
+        t = self.edit("a", "Host a\n  Port 5\n", HOME=self.home)
+        self.keys()
+        self.pick(t, "Private keys")
+        t.wait_for("New key...")
+        t.send(" id_web\r", "Only offer the chosen")
+        t.send("n", "Esc back")
+        self.assertIn("id_aaa, id_web", t.redraw())
+
     def test_a_path_in_quotes(self):
         t = self.edit("a", "Host a\n  Port 5\n", HOME=self.home)
         self.pick(t, "Private keys")
@@ -107,6 +118,7 @@ class SaysTests(unittest.TestCase):
         out = m._read_g("dynamicforward /tmp/a\ndynamicforward 1080\nlocalforward /tmp/a /run/b\n")
         self.assertEqual(out["dynamicforward"], ["1080"])
         self.assertNotIn("dynamicforward", m._read_g("dynamicforward 2375\nlocalforward 2375 /run/b\n"))
+        self.assertNotIn("dynamicforward", m._read_g("dynamicforward /tmp/a b\nlocalforward /tmp/a b x/c.sock\n"))
         self.assertIn("dynamicforward", m._read_g("dynamicforward 2375\nlocalforward 2376 [db]:1\n"))
 
     def test_what_the_system_sets(self):
@@ -138,6 +150,7 @@ class SaysTests(unittest.TestCase):
         got = {"obscurekeystroketiming": ["80"], "escapechar": ["\\^B"], "remotecommand": ["date +%s"], "xauthlocation": ["/a b/x"]}
         with mock.patch.object(m, "fills_setenv", lambda: True):
             out = m.way_flat(m.Way(), {**got, "setenv": ["A=5%"]}, {}, [], None)
+        self.assertEqual(m.way_flat(m.Way(), {"escapechar": ["none"]}, {}, [], None), ["-o", "EscapeChar=none"])
         self.assertEqual(out[1::2], ["ObscureKeystrokeTiming=interval:80", "EscapeChar=^B", "RemoteCommand=date +%%s",
                                      'XAuthLocation="/a b/x"', "SetEnv=A=5%%"])
 
@@ -172,7 +185,12 @@ class SeveralFilesTests(EditCase):
         sources = m.load_includes(d, self.home)[0]
         blocks = d.blocks()
         check = m.OrderCheck(d, sources)
-        self.assertTrue(any(check.changes([blocks[0], blocks[2], blocks[1]], {1})))
+        said, = check.changes([blocks[0], blocks[2], blocks[1]], {1})[1]
+        self.assertIn("Defaults includes a Match that sets Port", said)
+        self.assertIn("may change what web on line 4 gets", said)
+        d = doc(f"Host a*\n  Include {work}\n\nHost web\n  Port 22\n")
+        blocks = d.blocks()
+        self.assertEqual(m.OrderCheck(d, m.load_includes(d, self.home)[0]).changes([blocks[0], blocks[2], blocks[1]], {1}), ({}, []))
 
     def test_shared_settings_without_the_host_thats_gone(self):
         t = self.start("Host web1\n  Port 22\nHost web3\n  Port 23\nHost gw\n  Port 24\nHost web1 web3 gw\n  User joe\n")

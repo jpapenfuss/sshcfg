@@ -619,7 +619,7 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 
 `--list` doesn't need a terminal or run ssh, so it also works on a broken config. It leaves out aliases ssh wouldn't take on its command line. If an included file can't be read, you get the rest and exit status 1.
 
-`--check` exits with 0 if ssh accepts the config, 1 if it doesn't and 2 if it couldn't be checked. A host that's set up twice is fine with ssh, so that's only a note on stderr. `P` in the program finds a lot more. That last one includes `Match exec` when there's no terminal to ask in: nothing gets run then. For dotfiles in git, put this in `.git/hooks/pre-commit` and make it executable:
+`--check` exits with 0 if ssh accepts the config, 1 if it doesn't and 2 if it couldn't be checked. That last one includes `Match exec` when there's no terminal to ask in: nothing gets run then. A host that's set up twice is fine with ssh, so that's only a note on stderr. `P` in the program finds a lot more. For dotfiles in git, put this in `.git/hooks/pre-commit` and make it executable:
 
 ```sh
 #!/bin/sh

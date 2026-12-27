@@ -323,7 +323,7 @@ class Tui:
             alive = self.pump()
             if check():
                 return self.settle()
-            asked = self.out.count(b"The connection is closed. Press any key")
+            asked = self.out.count(b"ssh is done. Press any key")
             if asked > self.answered and not self.reads:
                 self.answered = asked
                 os.write(self.fd, b" ")

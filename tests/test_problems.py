@@ -13,6 +13,17 @@ from helpers import doc, load, since, write
 from test_edit import EditCase
 
 m = load()
+ROOM = m.SOCKET_ROOM
+
+
+def setUpModule() -> None:
+    """A Mac's temporary folder is so long that hardly any socket fits in there."""
+    m.SOCKET_ROOM = 1000
+
+
+def tearDownModule() -> None:
+    """Other modules may share this process."""
+    m.SOCKET_ROOM = ROOM
 
 
 class Case(unittest.TestCase):
@@ -68,6 +79,14 @@ class IgnoredTests(Case):
         text = "Host \u201cweb1\u201d\n  Port 5\n"
         self.assertEqual(self.fixed(text), "Host web1\n  Port 5\n")
         self.assertIsNone(self.one(text + "Host web1\n  User x\n").fix)
+        self.assertEqual(self.fixed("Host \u201cweb*\u201d\n  Port 5\n"), "Host web*\n  Port 5\n")
+        self.assertIn("Rename it", self.one("Host x\u2019s\n  Port 5\n").why)
+
+    def test_the_same_names_as_ssh(self):
+        for name in ("R&D", "caf\u00e9", "\u00e0b", "\u65e5\u672c", "a{b", "a#b", "\u201cx\u201d", "na\u00efve", "a\u00a0b"):
+            with self.subTest(name):
+                refused = m.INVALID_NAME in m._ssh_g(["-F", "/dev/null", "--", name]).stderr
+                self.assertLessEqual(refused, bool(m.odd_character(name)))
 
     def test_options_where_the_first_doesnt_win(self):
         for a, b in (("StreamLocalBindMask 0111", "StreamLocalBindMask 0177"), ("ForwardAgent yes", "ForwardAgent /two.sock"),
@@ -375,7 +394,8 @@ class SharingTests(Case):
         self.none("Host *\n  ControlMaster auto\n", "Host b\n  ControlPath ~/.ssh/%C\n")
 
     def test_a_path_with_no_room(self):
-        with mock.patch.dict(os.environ, HOME="/h"), mock.patch.object(m.os.path, "isdir", return_value=True):
+        with mock.patch.dict(os.environ, HOME="/h"), mock.patch.object(m.os.path, "isdir", return_value=True), \
+                mock.patch.object(m, "SOCKET_ROOM", ROOM):
             far = "x" * (m.SOCKET_ROOM - len("/h/me@.example.com:22") + 1) + ".example.com"
             text = f"Host web\n  HostName {far}\n  User me\n  ControlMaster auto\n  ControlPath ~/%r@%h:%p\n"
             f = self.one(text)
@@ -383,6 +403,16 @@ class SharingTests(Case):
             self.none(text.replace(far, far[1:]))
             self.assertIn(m.SOCKET, self.fixed(text))
             self.none(f"Host a\n  ControlMaster auto\n  ControlPath ~/%C\n")
+
+    def test_socket_fixes_come_to_an_end(self):
+        for home, names in (("/Users/someoneelse", ("appserver-production-1", "appserver-production-2")), ("/h", ("a", "b"))):
+            with mock.patch.dict(os.environ, HOME=home), mock.patch.object(m.os.path, "isdir", return_value=True), \
+                    mock.patch.object(m, "SOCKET_ROOM", ROOM):
+                text = "".join(f"Host {n}\n  HostName 10.0.0.5\n  ProxyCommand ssh -W %h:%p g{n}\n" for n in names) + \
+                    "Host *\n  ControlMaster auto\n  ControlPath ~/.ssh/cm-%r@%h:%p\n"
+                self.none(self.fixed(text))
+                same = text.replace(f"%h:%p g{names[0]}", "%h:%p gw").replace(f"ssh -W %h:%p g{names[1]}", "ssh gw -W %h:%p")
+                self.none(same)
 
     def test_folder_is_missing(self):
         text = "Host *\n  ControlMaster auto\n  ControlPath ~/.ssh/cm/%C\n"
