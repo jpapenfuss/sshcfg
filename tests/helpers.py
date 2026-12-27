@@ -276,7 +276,8 @@ class Tui:
         self.term = Term(24, 80)
         self.status: int | None = None  # exit code once it's done, or minus the signal
         self.log = os.path.join(home, "ssh.log")
-        env = {**os.environ, "HOME": home, "TERM": "vt100", "FAKE_LOG": self.log, "LC_ALL": UTF8,
+        ours = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "COLORFGBG", "COLORTERM")}
+        env = {**ours, "HOME": home, "TERM": "vt100", "FAKE_LOG": self.log, "LC_ALL": UTF8,
                "XDG_STATE_HOME": os.path.join(home, "state"),
                "PATH": path_dir + ":/usr/bin:/bin:/usr/sbin:/sbin",
                # these lead to the real shell history

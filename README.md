@@ -570,7 +570,19 @@ Dates come from the file names. If your clock was wrong when you saved, so is th
 - **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `B` lists them, see [Backups](#backups). They're never cleaned up on their own.
 - **Saves are atomic.** The new file is swapped in whole. With several files that's one swap each, see [If it gets killed](#if-it-gets-killed). If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version. The file keeps its permissions, except that nobody else gets to write. Access lists and extended attributes are lost.
 - **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error and the line, offers to open `$VISUAL`, `$EDITOR` or vi there, and checks again after.
-- **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the first few bytes, to recognize them.
+- **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the beginning and the end, to recognize them and to see if one got cut off.
+
+### What it reaches into
+
+Besides the config and its backups:
+
+- **Programs it runs:** `ssh`, `ssh-keygen`, `ssh-add`, `ssh-copy-id` and `sftp`, whichever come first in your `PATH`, and your editor for a config that's broken. Commands in the config, like a `ProxyCommand` or `Match exec`, run when ssh runs them.
+- **The network:** never by itself. ssh connects when you press `Enter`, test with `T`, install a key with `Y`, or use `W`. A few options, like `CanonicalizeHostname`, make ssh look up names, and `V` says so.
+- **Your keys:** `K` lists `~/.ssh` and asks your ssh-agent what it holds. It makes, installs, loads or unloads a key and closes its permissions only when you say so.
+- **Your known hosts:** `Forget the old key` takes entries out, after showing them.
+- **Your shell history:** only for `I`, and it asks first.
+- **Your clipboard:** `C` under `W` sends the command to your terminal, which may put it there.
+- **`~/.local/state/sshcfg`:** which hosts you used last, how the list is sorted, and what it needs to finish a save that got cut off.
 
 ### If it gets killed
 
@@ -607,7 +619,7 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 
 `--list` doesn't need a terminal or run ssh, so it also works on a broken config. It leaves out aliases ssh wouldn't take on its command line. If an included file can't be read, you get the rest and exit status 1.
 
-`--check` exits with 0 if ssh accepts the config, 1 if it doesn't and 2 if it couldn't be checked. That last one includes `Match exec` when there's no terminal to ask in: nothing gets run then. For dotfiles in git, put this in `.git/hooks/pre-commit` and make it executable:
+`--check` exits with 0 if ssh accepts the config, 1 if it doesn't and 2 if it couldn't be checked. A host that's set up twice is fine with ssh, so that's only a note on stderr. `P` in the program finds a lot more. That last one includes `Match exec` when there's no terminal to ask in: nothing gets run then. For dotfiles in git, put this in `.git/hooks/pre-commit` and make it executable:
 
 ```sh
 #!/bin/sh
@@ -655,6 +667,8 @@ They drive the real program in a pseudo-terminal, with a fake `ssh` for connecti
 
 `run.py` runs several at a time and takes well under a minute. `python3 -B -m unittest discover -s tests` does the same one by one, in a minute or two. For a single class: `cd tests && python3 -B -m unittest test_edit.KeyTests`. `-B` keeps Python from leaving `__pycache__` folders behind.
 
-Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy --scripts-are-modules --check-untyped-defs sshcfg`.
+Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy==2.5.0`, the settings are in `mypy.ini`.
+
+`tests/ssh_said.json` has what OpenSSH 7.6 to 10.6 really print about broken configs and failed logins, so a change in how sshcfg reads that shows up without having them all installed.
 
 The reasoning behind most decisions is in [the design doc](docs/superpowers/specs/2026-12-24-sshcfg-design.md).

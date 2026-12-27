@@ -5933,7 +5933,7 @@ def _bad_env(value: str) -> str:
         return "ssh fills in ${NAME} from your shell's variables, and gives up here because " + \
             ("there's no name in it." if "${}" in value else "the } is missing.")
     unset = next((n for n in re.findall(r"\$\{([^}]*)\}", value) if n not in os.environ), "")
-    return f"The variable {unset} isn't set in this terminal. ssh doesn't connect at all then, it won't just skip this." if unset else ""
+    return f"The variable {unset} isn't set in this terminal. Since OpenSSH 8.4 ssh doesn't connect at all then, it won't just skip this." if unset else ""
 
 
 def _find_keys(s: Survey) -> Iterator[Finding]:
@@ -6633,7 +6633,7 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         f.kind = "algorithms" if f.option else "other"
     elif said("^.*Too many authentication failures.*$"):
         f.kind = "many"
-    elif now is own and said(r"^env var \$\{.*\} has no value$"):
+    elif now is own and said(r"^(?:\w+: )?env var \$\{.*\} has no value$"):
         f.kind = "variable"
     elif said("unknown key %.?") and "percent" in now:
         f.kind = "token"
@@ -19438,6 +19438,16 @@ def list_hosts(path: str, given: bool, long: bool) -> int:
     return 1 if errors else 0
 
 
+def twice_in(doc: Document) -> list[str]:
+    """What to say about aliases with more than one block of their own."""
+    lines: dict[str, list[str]] = {}
+    for b in doc.blocks():
+        if b.kind == "host" and len(b.patterns) == 1 and is_concrete(b.patterns[0]) and b.header:
+            lines.setdefault(b.patterns[0], []).append(str(doc.lineno(b.header)))
+    return [f"note: {name} is set up more than once, on lines {', '.join(at)}. For most options ssh uses the first value it finds."
+            for name, at in lines.items() if len(at) > 1]
+
+
 def check_only(path: str, given: bool) -> int:
     """--check. 0: fine. 1: ssh rejects it. 2: can't tell, which isn't fine.
 
@@ -19454,7 +19464,7 @@ def check_only(path: str, given: bool) -> int:
 
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, _terminate)
-    store, why = None, ""
+    store, why, twice = None, "", []
     try:
         os.stat(path)
         if not shutil.which("ssh"):
@@ -19465,6 +19475,7 @@ def check_only(path: str, given: bool) -> int:
         else:
             store = Store(path)
             problems = first_check(store, ask)[0]
+            twice = twice_in(store.load())
     except NotChecked as e:
         why = f"not checked, {e}"
     except FileNotFoundError:
@@ -19483,6 +19494,8 @@ def check_only(path: str, given: bool) -> int:
     if why:
         fail(f"{path}: {why}")
         return 2
+    for text in twice:  # fine with ssh, so it doesn't change the answer
+        print(clean(f"{path}: {text}"), file=sys.stderr)
     emit([clean(f"{path}:{p.line}: {p.text}" if p.line else f"{path}: {p.text}") for p in problems] or [f"{path}: OK"])
     return 1 if problems else 0
 

@@ -496,6 +496,12 @@ class CheckArgTests(CliCase):
         self.assertTrue(self.ssh_ran())
         self.assertEqual(self.text(), CONFIG)
 
+    def test_a_host_thats_there_twice(self):
+        self.assertEqual(self.run_("--check", text="Host a\n  HostName x\nHost a\n  HostName y\n"), (0, f"{self.config}: OK\n"))
+        self.assertIn("a is set up more than once, on lines 1, 3.", self.err)
+        self.run_("--check", text=CONFIG)
+        self.assertEqual(self.err, "")
+
     def test_problems(self):
         code, out = self.run_("--check", text="Host a\n  Port x\n")
         self.assertEqual(code, 1)

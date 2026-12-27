@@ -121,9 +121,9 @@ class SaysTests(unittest.TestCase):
                 self.assertEqual(app.system_wide("web"), {})
 
     def test_a_variable_nobody_set(self):
-        f = read("debug1: Connecting to a [1.1.1.1] port 22.\nenv var ${NOPE} has no value\ninvalid environment variable expansion\n")
+        f = read("debug1: Connecting to a [1.1.1.1] port 22.\nvdollar_percent_expand: env var ${NOPE} has no value\ninvalid environment variable expansion\n")
         title, _, tries = m.advise(f, lambda key: "", "")
-        self.assertEqual((f.kind, f.said), ("variable", "env var ${NOPE} has no value"))
+        self.assertEqual((f.kind, f.said), ("variable", "vdollar_percent_expand: env var ${NOPE} has no value"))
         self.assertIn("isn't set", title)
 
     def test_git_servers(self):
