@@ -59,6 +59,7 @@ _WS, _GAP, _TAIL = " \t\r", " \t", " \t\r\f"
 _LINE = re.compile(r'([ \t\r]*(?:(?:=|"")[ \t\r]*)?)("[^"\n]*"|[^ \t\r\n="]+(?:"[^"\n]*"|(?=[ \t\r=]|\Z)))([ \t\r]*=?[ \t\r]*)(.*)', re.S)
 
 
+@lru_cache(maxsize=4096)
 def option_key(name: str) -> str:
     """The option ssh takes a name for: lowercase, no quotes, and an old name counts as the new one."""
     key = name.replace('"', "").lower()
@@ -1236,15 +1237,20 @@ CURLY = "\u201c\u201d\u201e\u2018\u2019"
 INVALID_NAME = "hostname contains invalid characters"  # ssh about its own argument, never about the config
 
 
+@lru_cache(maxsize=4096)
+def _pattern(pattern: str) -> re.Pattern[str]:
+    """A Host pattern with wildcards as a regex."""
+    return re.compile("".join({"*": ".*", "?": "."}.get(c) or re.escape(c) for c in pattern), re.S)
+
+
 def host_matches(patterns: list[str], alias: str) -> bool:
     """Whether a Host line with these patterns applies to alias. A ! that hits rules it out, whatever else does."""
     # not fnmatch: ssh has no [sets]
     def hit(pattern: str) -> bool:
         """One pattern, without its !, against the alias."""
-        if not set("*?") & set(pattern):
+        if "*" not in pattern and "?" not in pattern:
             return pattern == alias  # nearly all of them, and compiling thousands of regexes is slow
-        rx = "".join({"*": ".*", "?": "."}.get(c) or re.escape(c) for c in pattern)
-        return re.fullmatch(rx, alias, re.S) is not None
+        return _pattern(pattern).fullmatch(alias) is not None
 
     if any(p.startswith("!") and hit(p[1:]) for p in patterns):
         return False
@@ -3058,8 +3064,11 @@ class Order:
         self.names = {id(s.doc): s.path for s in reversed(sources)}
         self.names[id(doc)] = path
         self.known: dict[int, tuple[list[Block], Reach]] = {}  # by document
-        # by the id() of an Include line, see behind(): files to always look in, the others by alias, and all by id()
-        self.behinds: dict[int, tuple[dict[int, Source], dict[str, dict[int, Source]], dict[int, dict[int, Source]]]] = {}
+        self.plain: set[int] = set()  # see reads()
+        self.args = [arg for d in [doc] + [s.doc for s in sources] for ln in d.lines if ln.key == "include" for arg in split_args(ln.value)]
+        # by the id() of an Include line, see behind(): files to always look in, the blocks of all, which file each is in,
+        # and the files by id()
+        self.behinds: dict[int, tuple[dict[int, Source], Reach, dict[int, tuple[int, Source]], dict[int, dict[int, Source]]]] = {}
 
     def behind(self, line: Line, home: Document, alias: str | None) -> list[Source]:
         """The files an Include reads that can have something for alias, plus home. In order.
@@ -3068,20 +3077,19 @@ class Order:
         """
         if id(line) not in self.behinds:
             always: dict[int, Source] = {}
-            named: dict[str, dict[int, Source]] = {}
+            blocks: list[Block] = []
+            homes: dict[int, tuple[int, Source]] = {}
             every: dict[int, dict[int, Source]] = {}
             for n, s in enumerate(self.pulled.get(id(line), [])):
                 every.setdefault(id(s.doc), {})[n] = s
-                self.reach(s.doc, "")
-                blocks = [b for b in self.known[id(s.doc)][0] if b.options and b.kind != "match"]
-                if any(ln.key == "include" for b in blocks for ln in b.options) or \
-                        not all(b.kind == "host" and all(map(is_concrete, b.patterns)) for b in blocks):
-                    always[n] = s
-                for p in {p for b in blocks for p in b.patterns}:
-                    named.setdefault(p, {})[n] = s
-            self.behinds[id(line)] = always, named, every
-        always, named, every = self.behinds[id(line)]
-        found = {**always, **named.get(alias or "", {}), **every.get(id(home), {})}
+                for b in (b for b in s.doc.blocks() if b.options and b.kind != "match"):
+                    if any(ln.key == "include" for ln in b.options):
+                        always[n] = s
+                    blocks.append(b)
+                    homes[id(b)] = n, s
+            self.behinds[id(line)] = always, Reach(blocks), homes, every
+        always, reach, homes, every = self.behinds[id(line)]
+        found = {**always, **dict(homes[id(b)] for b in reach.blocks(alias or "")), **every.get(id(home), {})}
         return [found[n] for n in sorted(found)]
 
     def reach(self, doc: Document, alias: str | None) -> list[Block]:
@@ -3139,18 +3147,15 @@ class Order:
 
     def reads(self, doc: Document) -> bool:
         """Whether ssh gets to a file without going through a Match block."""
-        seen: set[int] = set()
-
-        def walk(current: Document) -> bool:
-            """Whether it's this file or one below it."""
-            if current is doc:
-                return True
-            if id(current) in seen:
-                return False
-            seen.add(id(current))
-            return any(walk(s.doc) for b in current.blocks() if b.kind != "match" for ln in b.options if ln.key == "include"
-                       for s in self.pulled.get(id(ln), []))
-        return walk(self.doc)
+        if not self.plain:
+            todo = [self.doc]
+            while todo:
+                current = todo.pop()
+                if id(current) not in self.plain:
+                    self.plain.add(id(current))
+                    todo += [s.doc for b in current.blocks() if b.kind != "match" for ln in b.options if ln.key == "include"
+                             for s in self.pulled.get(id(ln), [])]
+        return id(doc) in self.plain
 
     def all_for(self, alias: str) -> list[Block]:
         """The same for any name, also one that no block lists."""
@@ -3260,7 +3265,7 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
         found = {k: get_values(block, k) for k in ("hostname", "user", "identityfile")}
         if alias in sharing:
             mine = lists | {block.index}
-            reach = sorted(named[alias] + [b for b in loose if applies(b, alias)], key=lambda b: b.index)
+            reach = sorted(named[alias] + loose.blocks(alias or ""), key=lambda b: b.index)
             found["identityfile"] = [v for b in reach if b.index in mine for v in get_values(b, "identityfile")]
             for key in ("hostname", "user"):
                 first = next((b for b in reach if get_values(b, key)), None)
@@ -3270,22 +3275,26 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
         rows.append(Row(alias, label, block, source, host, user, os.path.basename(key), d, note,
                         groups.get(block.index, "") if alias else "", found["identityfile"]))
 
+    # in how many files each name is
+    known = Counter(p for d in {id(d): d for d in [doc] + [s.doc for s in sources if s.listed]}.values()
+                    for p in {p for ln in d.lines if ln.key == "host" for p in split_args(ln.value)})
     # a file that's read twice still has its hosts only once
     once = {id(s.doc): s for s in reversed(sources) if s.listed}
     for path, d in [(None, doc)] + [(s.path, s.doc) for s in sources if once.get(id(s.doc)) is s]:
         # these hosts have a row already, the settings they share get one of their own
         blocks, groups = d.blocks(), block_groups(d)
-        shared = name_lists(blocks, listed_names(sources, d, doc))
+        shared = name_lists(blocks, {p for b in blocks for p in b.patterns if known[p] > 1})
         lists, sharing = {b.index for b in shared}, {p for b in shared for p in b.patterns}
         # the blocks that list a host by name, so not every host tries them all
         named: dict[str | None, list[Block]] = {}
-        loose = []
+        wild = []
         for b in blocks:
             if b.kind == "host" and all(map(is_concrete, b.patterns)):
                 for p in set(b.patterns):
                     named.setdefault(p, []).append(b)
             else:
-                loose.append(b)
+                wild.append(b)
+        loose = Reach(wild)
         for block in blocks:
             if block.index in lists:
                 add(None, " ".join(block.patterns), block, path, d, get_note(d, block))
@@ -3316,6 +3325,9 @@ def _key_info(pub: str) -> str:
     """Type and fingerprint of a public key file. Empty if it's missing or ssh-keygen can't read it."""
     if not os.path.isfile(pub):
         return ""
+    own = load_public(pub)
+    if own and not own.certificate:  # nearly all of them, and one ssh-keygen each takes seconds with hundreds
+        return f"{own.kind.split()[0]} {own.print}"
     try:
         out = subprocess.run(["ssh-keygen", "-lf", pub], stdin=subprocess.DEVNULL, capture_output=True,
                              text=True, errors="replace", timeout=5)
@@ -4529,11 +4541,14 @@ def find_token(doc: Document, problem: Problem) -> Problem:
     return problem._replace(line=doc.lineno(found[0])) if found else problem
 
 
-def token_hosts(docs: Iterable[Document]) -> list[str]:
+def token_hosts(docs: Iterable[Document], most: int = sys.maxsize) -> list[str]:
     """Hosts to ask ssh about for bad % tokens and ${}, those only show up for a host that uses them.
 
-    For a wildcard that's a few it covers. Host * needs none, ssh gets to that one for any name.
+    For a wildcard that's a few it covers. Host * needs none, ssh gets to that one for any name. most is how many to
+    take of hosts that are alike: ssh reads the same options with the same tokens for them, in the same order. A thousand
+    times HostName %h.example.com takes it a while.
     """
+    docs = list(docs)
     blocks = [b for d in {id(d): d for d in docs}.values() for b in d.blocks() if b.kind == "host"]
     known = list(dict.fromkeys(p for b in blocks for p in b.patterns if is_concrete(p)))
     out: dict[str, None] = {}
@@ -4545,7 +4560,19 @@ def token_hosts(docs: Iterable[Document]) -> list[str]:
             some = [re.sub(r"[*?]", "x", p) for p in b.patterns if not p.startswith("!")]
             out.update((n, None) for n in list(islice((n for n in known if host_matches(b.patterns, n)), 3))
                        or [n for n in some if host_matches(b.patterns, n)][:1])
-    return [n for n in out if not alias_error(n)]  # or ssh rejects the name, and not the config
+    names = [n for n in out if not alias_error(n)]  # or ssh rejects the name, and not the config
+    every = [b for d in {id(d): d for d in docs}.values() for b in d.blocks()]
+    if len(names) <= most or any(b.kind == "match" for b in every):  # one of those can go by anything
+        return names
+    reach, says = Reach(every), {id(b): tuple((ln.key, *([ln.value] if ln.key == "include" else re.findall(
+        r"%.?|\$\{[^}]*\}?", ln.value))) for ln in b.options) for b in every}
+    alike: Counter[Hashable] = Counter()
+    few = []
+    for name in names:
+        kind = tuple(says[id(b)] for b in reach.blocks(name))
+        alike[kind] += 1
+        few += [name] * (alike[kind] <= most)
+    return few
 
 
 def check_config(path: str, doc: Document, agreed: bool | None = None, also: tuple[str | None, ...] = (),
@@ -4560,12 +4587,14 @@ def check_config(path: str, doc: Document, agreed: bool | None = None, also: tup
         return problems  # every host gets the same ones
     if docs is None:
         docs = [doc] + [s.doc for s in load_includes(doc, os.path.join(ssh_home(), ".ssh"))[0]]
-    names = list(dict.fromkeys(token_hosts(docs) + [a for a in also if a]))
+    docs = list(docs)
+    names = list(dict.fromkeys(token_hosts(docs, AT_ONCE) + [a for a in also if a]))
     written = options_in([doc, *docs])
     more = no_dns(written) if written & set(CANONICAL) and "canonical" not in written else ()
     # several at once, unless that would run their Match exec commands on top of each other
-    size = 1 if agreed else AT_ONCE
-    if names:
+    size, done = 1 if agreed else AT_ONCE, set[str]()
+    hangs = False
+    while names:
         # here because it's slow to import and most configs don't need it
         from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(size) as pool:
@@ -4578,7 +4607,11 @@ def check_config(path: str, doc: Document, agreed: bool | None = None, also: tup
                 except NotChecked:
                     if not problems:
                         raise
+                    hangs = True
                     break  # what we have is enough to refuse it
+        done = {*names, *done}
+        # something's wrong, so now every host that has it
+        names = [n for n in token_hosts(docs) if n not in done] if problems and not hangs else []
     # hosts can share a bad line, it's still one error
     unique: dict[tuple[int | None, str], Problem] = {}
     for p in problems:
@@ -5595,26 +5628,54 @@ class Reach:
             p.startswith("!") and _common_name(pattern, p[1:]) is not None for p in b.patterns)]
 
 
+class Others:
+    """What Survey wants to know about every other file, worked out once for all of them."""
+
+    def __init__(self, docs: list[Document]) -> None:
+        """docs are all the files, the config first."""
+        self.blocks = [(id(d), b) for d in docs for b in d.blocks()]
+        self.home = {id(b): d for d, b in self.blocks}
+        self.reach = Reach([b for _, b in self.blocks if b.kind != "match"])
+        self.keys: dict[str, set[int]] = {}
+        for d, b in self.blocks:
+            for ln in b.options:
+                self.keys.setdefault(ln.key, set()).add(d)
+        self.matches = [(d, b) for d, b in self.blocks if b.kind == "match"]
+        self.domains = [d for doc in docs for ln in doc.lines if ln.key == "canonicaldomains" for d in split_args(ln.value)]
+        self.full = full_names(docs[0], [Source("", d, True) for d in docs[1:]]) if docs else False
+
+
+class But:
+    """A Reach without the blocks of one file."""
+
+    def __init__(self, others: Others, doc: Document) -> None:
+        self.others, self.doc = others, id(doc)
+
+    def blocks(self, name: str) -> list[Block]:
+        """As in Reach."""
+        return [b for b in self.others.reach.blocks(name) if self.others.home[id(b)] != self.doc]
+
+
 class Survey:
     """Who gets which line. One pass over the file, so a thousand hosts stay quick.
 
     Only good until the next edit. Match blocks and included files aren't worked out, see elsewhere().
     """
 
-    def __init__(self, doc: Document, sources: list[Source]) -> None:
+    def __init__(self, doc: Document, sources: list[Source], others: Others | None = None) -> None:
         """Work out once what every line does for every name, so each check only has to look it up."""
         self.doc, self.blocks = doc, doc.blocks()
         self.lines = {id(ln): n for n, ln in enumerate(doc.lines, 1)}  # by id(), like the rest here
         self.home = {id(ln): b for b in self.blocks for ln in ([b.header] if b.header else []) + b.options}
         self.reach = Reach([b for b in self.blocks if b.kind != "match"])
-        others = [b for s in sources for b in s.doc.blocks()]
-        self.included = Reach([b for b in others if b.kind != "match"])
-        self.pulled = pulled_in(sources)
-        self.matched = [b for b in self.blocks + others if b.kind == "match"]
-        self.domains = [d for ln in doc.lines + [ln for s in sources for ln in s.doc.lines] if ln.key == "canonicaldomains"
-                        for d in split_args(ln.value)] if full_names(doc, sources) else []
-        self.twice = full_names(doc, sources) or any("final" in match_words(b.header) for b in self.matched if b.header)
-        self.anywhere = {ln.key for b in self.matched + others for ln in b.options}  # in a Match or an included file
+        others = others or Others([doc] + [s.doc for s in sources])
+        self.sources, self.included = sources, But(others, doc)
+        self.matched = [b for b in self.blocks if b.kind == "match"] + [b for d, b in others.matches if d != id(doc)]
+        self.domains = others.domains if others.full else []
+        self.twice = others.full or any("final" in match_words(b.header) for b in self.matched if b.header)
+        self.anywhere = {ln.key for b in self.matched for ln in b.options} | {
+            k for k, where in others.keys.items() if len(where) > 1 or id(doc) not in where}  # in a Match or an included file
+        self.setting: dict[str, tuple[Reach, bool]] = {}  # see elsewhere()
         self.names = list(dict.fromkeys(p for b in self.blocks for p in b.patterns if is_concrete(p)))
         self.uses: dict[int, list[str]] = {}  # line to the names and wildcards it works for
         self.gets: dict[str, dict[str, Line]] = {}  # name to the line that wins for each key
@@ -5671,17 +5732,20 @@ class Survey:
     def elsewhere(self, key: str, names: list[str]) -> bool:
         """Whether a Match block or an included file may set it for one of them. Or a Host with the full name, if ssh
         goes over the config twice."""
-        for b in self.blocks if self.twice else []:
-            if b.kind == "host" and b.patterns != ["*"] and any(ln.key == key for ln in b.options):
-                for n in names:
-                    if not is_concrete(n):
-                        if not all(map(is_concrete, b.patterns)):
-                            return True
-                        continue
-                    address = ((self.value(n, "hostname") if n in self.gets else "") or n).replace("%h", n).lower()
-                    if not host_matches(b.patterns, n) and any(host_matches(b.patterns, a) for a in [
-                            address, *(f"{address}.{d}" for d in self.domains)]):
+        if self.twice:
+            if key not in self.setting:
+                blocks = [b for b in self.blocks if b.kind == "host" and b.patterns != ["*"] and any(ln.key == key for ln in b.options)]
+                self.setting[key] = Reach(blocks), not all(is_concrete(p) for b in blocks for p in b.patterns)
+            reach, loose = self.setting[key]
+            for n in names:
+                if not is_concrete(n):
+                    if loose:
                         return True
+                    continue
+                address = ((self.value(n, "hostname") if n in self.gets else "") or n).replace("%h", n).lower()
+                if any(not host_matches(b.patterns, n) for a in [address, *(f"{address}.{d}" for d in self.domains)]
+                       for b in reach.blocks(a)):
+                    return True
         if key in self.anywhere:
             wild = not all(map(is_concrete, names))  # could be any host in there
             return wild or any(ln.key == key for b in self.matched for ln in b.options) or any(
@@ -6218,7 +6282,7 @@ def _find_includes(s: Survey) -> Iterator[Finding]:
                 continue
             around = s.home[id(line)]
             if around.kind == "host" and around.patterns != ["*"]:
-                docs = [f.doc for f in s.pulled.get(id(line), []) if f.path in (names or [])]
+                docs = [f.doc for f in s.sources if f.line is line and f.path in (names or [])]
                 blocks = [b for d in docs for b in d.blocks() if b.options]
                 lost = list(dict.fromkeys(p for b in blocks if b.kind == "host" for p in b.patterns
                                           if is_concrete(p) and not host_matches(around.patterns, p)))
@@ -6432,12 +6496,12 @@ def _find_outdated(s: Survey, outdated: set[str]) -> Iterator[Finding]:
                           _all([_drop(ln) for ln in lines])))
 
 
-def find_mistakes(doc: Document, sources: list[Source], outdated: set[str]) -> list[Finding]:
+def find_mistakes(doc: Document, sources: list[Source], outdated: set[str], others: Others | None = None) -> list[Finding]:
     """Everything for the problem list, broken things first, then by line. outdated is what outdated() said.
 
     Looks at key files and folders on disk, but never runs ssh.
     """
-    s = Survey(doc, sources)
+    s = Survey(doc, sources, others)
     found = [*_find_ignored(s, outdated), *_find_names(s), *_find_addresses(s), *_find_keys(s), *_find_jumps(s), *_find_tokens(s),
              *_find_forwards(s), *_find_includes(s), *_find_sharing(s), *_find_switched_off(s), *_find_risks(s), *_find_copies(s), *_find_outdated(s, outdated)]
     return sorted(found, key=lambda f: (not f.broken, f.places[0].line))
@@ -8032,6 +8096,8 @@ class Ledger:
         """sources are the included files. They still fit after an edit, as long as no Include line changed."""
         self.doc, self.pulled = doc, pulled_in(sources)
         self.known: dict[int, tuple[Reach, list[Block]]] = {}  # by document: how to find blocks, and the Match ones
+        # by the id() of an Include line, see behind(): its files, the ones to always look in, and where the blocks are
+        self.behinds: dict[int, tuple[list[Source], set[int], Reach, dict[int, int]]] = {}
         self.canonical = full_names(doc, sources)
         self.twice = self.canonical or any(ln.key == "match" and "final" in ln.value.lower()
                                            for d in [doc] + [s.doc for s in sources] for ln in d.lines)
@@ -8068,10 +8134,26 @@ class Ledger:
                 if line.key != "include":
                     yield b, line, inner
                     continue
-                for s in self.pulled.get(id(line), []):
+                for s in self.behind(line, name):
                     yield from self.one_pass(name, s.doc, inner)
                 if set(line.value) & set("%[\\"):
                     yield b, line, inner
+
+    def behind(self, line: Line, name: str) -> list[Source]:
+        """The files an Include reads that can have something for name, in order. Trying them all takes forever with
+        a file per host."""
+        if id(line) not in self.behinds:
+            files = self.pulled.get(id(line), [])
+            always, blocks, home = set(), [], {}
+            for n, s in enumerate(files):
+                for b in (b for b in s.doc.blocks() if b.options):
+                    if b.kind == "match" or any(ln.key == "include" for ln in b.options):
+                        always.add(n)
+                    home[id(b)] = n
+                    blocks.append(b)
+            self.behinds[id(line)] = files, always, Reach(blocks), home
+        files, always, reach, home = self.behinds[id(line)]
+        return [files[n] for n in sorted(always | {home[id(b)] for b in reach.blocks(name)})]
 
     def gets(self, name: str) -> GETS:
         """What counts for name. Two configs where this is the same do the same for it."""
@@ -8971,10 +9053,10 @@ class Store:
         raise BlockingIOError(errno.EWOULDBLOCK, "busy")
 
     @classmethod
-    def traces(cls, path: str) -> set[str]:
+    def traces(cls, path: str, seen: dict[str, set[str]]) -> set[str]:
         """The tokens of any working copies of a file, for one nobody has opened yet.
 
-        Sweeps up what's left of half a save, as leftovers() does.
+        Sweeps up what's left of half a save, as leftovers() does. seen holds what's in each folder, for the next file.
         """
         out, spots = set(), []
         for folder, name in cls.places(path):
@@ -8983,7 +9065,9 @@ class Store:
         for where, name, tag in spots:
             copy, base = f".{name}.sshcfg-{tag}", f".{name}.sshcfg.base-{tag}"
             with suppress(OSError):
-                names = set(os.listdir(where))
+                if where not in seen:
+                    seen[where] = {n for n in os.listdir(where) if ".sshcfg" in n}
+                names = seen[where]
                 out |= {cls.token(n) for n in names if n.startswith(copy) and not n.endswith(".tmp")}
                 for n in names:
                     if n.startswith(copy) and n.endswith(".tmp") or \
@@ -9875,7 +9959,7 @@ def pair_blocks(old: Document, new: Document) -> dict[int, int]:
     def unpaired(doc: Document, taken: set[int], key: Callable[[Document, Block], Hashable]) -> dict[Hashable, list[int]]:
         """Blocks that don't have a partner yet, by whatever key says about them."""
         out: dict[Hashable, list[int]] = {}
-        for b in doc.blocks():
+        for b in blocks[id(doc)]:
             if b.index not in taken:
                 out.setdefault(key(doc, b), []).append(b.index)
         return out
@@ -9883,6 +9967,7 @@ def pair_blocks(old: Document, new: Document) -> dict[int, int]:
     def name(doc: Document, b: Block) -> Hashable:
         return b.kind, tuple(b.patterns) or (b.header.value if b.header else "")
 
+    blocks = {id(d): d.blocks() for d in (old, new)}
     pairs: dict[int, int] = {}
     for key in (lambda doc, b: (name(doc, b), tuple(_block_text(doc, b))), name):  # identical ones first
         theirs = unpaired(new, set(pairs.values()), key)
@@ -9901,7 +9986,8 @@ def what_changed(old: Document, new: Document) -> tuple[str, str]:
         return [n for b in blocks for n in ([p for p in b.patterns if is_concrete(p)] or [block_label(b)])]
     # by name, so an alias that moved to another block isn't both gone and new
     lost = names(b for b in was if b.index not in pairs)
-    came = names(b for b in now if b.index not in pairs.values())
+    taken = set(pairs.values())
+    came = names(b for b in now if b.index not in taken)
     before, after = set(names(was)), set(names(now))
     differ = names(b for b in was if b.index in pairs and _block_text(old, b) != _block_text(new, now[pairs[b.index]]))
     parts, found = [], []
@@ -11151,13 +11237,12 @@ class App:
             return "you can't write there"
         # our own files next to it start with a dot, and those would turn into live config
         ours = os.path.join(folder, f".{name}.sshcfg-x")
-        for line in (ln for d in [self.main] + [s.doc for s in self.sources] for ln in d.lines if ln.key == "include"):
-            for arg in split_args(line.value):
-                pattern = os.path.join(ssh_home(), ".ssh", os.path.expanduser(arg))
-                where, last = os.path.split(pattern)
-                if last[:1] == "." and set(last) & set("*?[") and fnmatch.fnmatchcase(os.path.basename(ours), last) \
-                        and fnmatch.fnmatchcase(folder, os.path.realpath(where)):
-                    return f"ssh would read sshcfg's own files there, through Include {arg}"
+        for arg in self.reading().args:
+            pattern = os.path.join(ssh_home(), ".ssh", os.path.expanduser(arg))
+            where, last = os.path.split(pattern)
+            if last[:1] == "." and set(last) & set("*?[") and fnmatch.fnmatchcase(os.path.basename(ours), last) \
+                    and fnmatch.fnmatchcase(folder, os.path.realpath(where)):
+                return f"ssh would read sshcfg's own files there, through Include {arg}"
         return ""
 
     def other_names(self) -> set[str]:
@@ -11180,7 +11265,7 @@ class App:
 
         names is as for follow_names().
         """
-        return [d for d in self.other_files() if any(
+        return [d for d in self.other_files() if any(len(b.patterns) > 1 and set(names) & set(b.patterns) for b in d.blocks()) and any(
             set(names) & set(b.patterns) for b in name_lists(d.blocks(), listed_names(self.sources, d, self.main)))
             or not self.locked(d) and shut_out(d, names)]
 
@@ -12829,10 +12914,11 @@ class App:
         Session.sweep()
         found, busy, unsure = self.config.leftovers()
         mine = [(self.config, self.main, old) for old in found]
+        folders: dict[str, set[str]] = {}
         away: dict[str, list[str]] = {}  # files we can't get at that may have some too, by token
         try:
             for path, doc in list(self.files.items()):
-                traces = Store.traces(self.link_to(path))
+                traces = Store.traces(self.link_to(path), folders)
                 if not traces:
                     continue
                 if self.locked(doc) or not self.open_file(doc, ask=False):
@@ -13880,6 +13966,12 @@ class App:
         # by file, so a second look is free
         texts: dict[tuple[tuple[int, ...], tuple[int, ...] | bytes | None], tuple[str, str]] = {}
         diffs: dict[tuple[int, ...], list[Text]] = {}
+        lines: dict[str, Line] = {}  # by what's in them, versions have nearly all of them in common
+
+        def parsed(data: bytes) -> Document:
+            """Only for what_changed(): the same line twice is one Line here."""
+            return Document([lines.get(raw) or lines.setdefault(raw, parse_line(raw)) for raw in
+                             re.findall(r"[^\n]*\n|[^\n]+", data.decode("utf-8", "surrogateescape"))])
         with self.layer():
             while True:
                 # read again every time, another sshcfg can add one
@@ -13906,7 +13998,7 @@ class App:
                             new = self.store.read_backup(backups[i - 1]) if i else live
                             old = self.store.read_backup(backups[i])
                             said = "?" if new is None else "nothing" if new == old else \
-                                what_changed(Document.from_bytes(old), Document.from_bytes(new))
+                                what_changed(parsed(old), parsed(new))
                         except OSError:
                             pass
                         texts[key] = (said, "") if isinstance(said, str) else said
@@ -13929,15 +14021,15 @@ class App:
                     """The screen around the list, with what restoring the selected one would change."""
                     h, w = self.scr.getmaxyx()
                     n = next((n for n, x in enumerate(items) if x is item), 0)
-                    # comparing hundreds takes a while, so only the ones near the screen
-                    for x, i in list(zip(items, shown))[max(0, n - h):n + h]:
-                        assert isinstance(x.text, list)  # see items
-                        x.text[1:] = [(change(i)[0], 0)]
                     room = max(1, min((h - 4) // 2, h - 9))
                     y, height = self.frame(
                         f"{tilde(self.store.target)} > backups", footer,
                         "" if find else f"Each one is {self.call(self.store, False)} as it was right before a save.",
                         "If you restore it" if item else "", preview(backups[shown[n]], room) if item else "", room)
+                    # comparing hundreds takes a while, so only the ones that can be on screen
+                    for x, i in list(zip(items, shown))[max(0, n - height):n + height]:
+                        assert isinstance(x.text, list)  # see items
+                        x.text[1:] = [(change(i)[0], 0)]
                     if find:
                         self.put(1, cut(find, w - 12), 0, self.put(1, "Filter: ", self.accent, 1))
                     self.put(y, pad("From", 18) + pad("Age", 11) + (pad("Size", 10) if wide else "") +
@@ -17836,12 +17928,13 @@ class App:
                                  row.doc if row and not block else self.main))
         self.rejects = len(found)
         more: list[Finding] = []
+        others = Others([self.main] + [s.doc for s in self.sources])
         for d in docs.values():
             rest = self.sources if d is self.main else \
                 [Source(self.config.target, self.main, True)] + [s for s in self.sources if s.doc is not d]
             # what another program writes only gets a mention if it doesn't work
             made = _GENERATED.search(d.top_comment()) if d is not self.main else None
-            more += [f._replace(doc=d) for f in find_mistakes(d, rest, self.old) if f.broken or not made]
+            more += [f._replace(doc=d) for f in find_mistakes(d, rest, self.old, others) if f.broken or not made]
         more += [f for f in find_beaten(self.main, self.sources, self.file_name) if id(f.doc) in docs]
         found += sorted(more, key=lambda f: not f.broken)
         self.counted = self.rows, sum(f.broken for f in found), sum(not f.broken for f in found)

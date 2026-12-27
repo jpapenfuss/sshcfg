@@ -105,7 +105,21 @@ class CheckConfigTests(StartupCase):
     def test_every_host_gets_checked(self):
         self.ssh('echo "$@" >> "$0.calls"\n')
         self.assertEqual(self.check(), [])
-        self.assertEqual({c.split()[-1] for c in self.calls()}, {"sshcfg-check"} | {f"h{i}" for i in range(24)})
+        # they're all alike, so a few tell about the rest
+        self.assertEqual({c.split()[-1] for c in self.calls()}, {"sshcfg-check"} | {f"h{i}" for i in range(m.AT_ONCE)})
+
+    def test_every_host_once_theres_trouble(self):
+        self.ssh('echo "$@" >> "$0.calls"\ncase "$*" in *h3) echo no h3 >&2; exit 1;; esac\n')
+        self.assertEqual([p.text for p in self.check()], ["no h3"])
+        self.assertEqual(len({c.split()[-1] for c in self.calls()}), 25)
+
+    def test_only_the_ones_that_are_alike(self):
+        def hosts(text: str) -> int:
+            return len(m.token_hosts([doc(text)], 8))
+        same = "".join(f"Host h{i}\n  HostName %h.x\n  Port {i + 1}\n" for i in range(20))
+        self.assertEqual(hosts(same), 8)
+        self.assertEqual(hosts(same + "Host odd\n  HostName %h.%z\nHost h15\n  User ${X}\n"), 10)
+        self.assertEqual(hosts(same + "Match user x\n  Port 1\n"), 20)
 
     def test_hosts_overlap(self):
         self.ssh("sleep 0.2\n")
