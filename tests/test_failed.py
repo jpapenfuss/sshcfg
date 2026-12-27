@@ -237,6 +237,7 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(m.old_algorithm("HostKeyAlgorithms", ("nope", "ssh-rsa")), "ssh-rsa")
         self.assertEqual(m.old_algorithm("HostKeyAlgorithms", ("nope",)), "")
 
+    @since(8, 8)  # ssh-rsa was fine until then
     def test_a_picky_config_isnt_an_old_server(self):
         usual = m.ssh_algorithms("ciphers")[1][-1]
         self.assertEqual(m.old_algorithm("Ciphers", ("aes128-cbc", usual)), usual)
@@ -549,6 +550,7 @@ class ScreenTests(FailedCase):
     def test_stops_once_logged_in(self):
         self.explain(START + KEYS + IN.format("web1"), "web1 lets you in now", PROBE_DO="exec sleep 60")
 
+    @since(8, 8)
     def test_adds_an_old_algorithm(self):
         t = self.explain(hello() + "Unable to negotiate with 10.0.0.5 port 22: no matching key exchange method found. "
                          "Their offer: diffie-hellman-group14-sha1\n", "older ssh")

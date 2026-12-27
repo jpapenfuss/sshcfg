@@ -303,6 +303,7 @@ class OfferedTests(WaysCase):
 
 
 class CertificateTests(WaysCase):
+    @since(8, 0)  # ssh -G in 7.6 keeps quiet about certificates
     def test_the_keys_own_certificate_stays(self):
         path = {}
         for name in ("ca", "id_a", "id_b"):
