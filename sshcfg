@@ -1271,7 +1271,7 @@ def odd_character(alias: str) -> str:
     def odd(c: str) -> bool:
         """A Mac also takes some bytes of other letters for control characters, so it's fine with \u00e9 but not \u00e0."""
         return c in "'`\"$\\;&<>|(){}" + CURLY or c.isspace() or not c.isprintable() or \
-            sys.platform == "darwin" and any(0x80 <= b <= 0xa0 for b in c.encode("utf-8", "surrogateescape"))
+            sys.platform == "darwin" and any(0x80 <= b <= 0xa0 or b == 0xad for b in c.encode("utf-8", "surrogateescape"))
     return next(filter(odd, alias), "")
 
 
@@ -1287,7 +1287,7 @@ def refuses_name(alias: str) -> bool:
 
 def name_character(c: str) -> str:
     """What to call one in a sentence."""
-    return "a space" if c == " " else c if c.isprintable() and c else "an invisible character"
+    return "a space" if c == " " else c if c.isprintable() and c else "an invisible character" if c else "a character it doesn't take"
 
 
 def name_refused(alias: str) -> str:
@@ -2821,6 +2821,7 @@ class OrderCheck:
         others = [b for b in self.blocks[1:] if b.index not in moving and (
             unsure and any(meet(p, q) for m in moved for p in m.patterns for q in b.patterns) or b.kind == "match" or self.says(b)[1] or not all(map(is_concrete, b.patterns)))]
         maybe: dict[str, None] = {}
+        behind: dict[str, list[str]] = {}  # the same for many hosts, by how it starts
         for m in moved:
             for c in [c for c in others if (c.index < m.index) != (place[c.index] < place[m.index])]:
                 for p in m.patterns:
@@ -2839,8 +2840,8 @@ class OrderCheck:
                     maybe[f"{block_label(m)} or {where} has an Include that only ssh can follow, "
                           "so sshcfg can't tell if the order matters there."] = None
                 elif labels and not set(clash) & set(maybe_c):
-                    maybe[f"{block_label(m)} includes a Match that sets {', '.join(labels)}. Only ssh knows when that applies, "
-                          f"so this may change what {where} gets."] = None
+                    behind.setdefault(f"{block_label(m)} includes a Match that sets {', '.join(labels)}. Only ssh knows when that applies, "
+                                      "so this may change what", []).append(where)
                 elif labels:
                     maybe[f"{where} also sets {', '.join(labels)}. Only ssh knows when that applies, "
                           f"so this may change what {block_label(m)} gets."] = None
@@ -2849,7 +2850,7 @@ class OrderCheck:
                 if looks:
                     maybe[f"{where} looks at {', '.join(looks)}. ssh only goes by what's above it, "
                           f"so this may change what {block_label(m)} gets."] = None
-        return out, list(maybe)
+        return out, list(maybe) + [f"{text} {few(who)} {'get' if who[1:] else 'gets'}." for text, who in behind.items()]
 
 
 # --- several hosts at once ---
@@ -4335,6 +4336,10 @@ class NotChecked(Exception):
     """ssh didn't get to judge the config, so it may be fine or not. The message says why."""
 
 
+class NoSsh(NotChecked):
+    """The same, because ssh didn't run or crashed. It may well work the next time."""
+
+
 def ssh_command(alias: str, config: str | None) -> list[str]:
     """What to run to connect. config is the -F they started us with, if any."""
     return ["ssh"] + (["-F", config] if config else []) + ["--", alias]
@@ -4438,9 +4443,9 @@ def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | N
     try:
         run = _ssh_g(["-F", path, *more, "--", alias or "sshcfg-check"], commands=bool(agreed), tty=out is not None)
     except OSError as e:
-        raise NotChecked("ssh not found" if isinstance(e, FileNotFoundError) else f"can't run ssh: {e.strerror}") from None
+        raise NoSsh("ssh not found" if isinstance(e, FileNotFoundError) else f"can't run ssh: {e.strerror}") from None
     if run.returncode < 0:
-        raise NotChecked(f"ssh crashed, with signal {-run.returncode}")
+        raise NoSsh(f"ssh crashed, with signal {-run.returncode}")
     if run.returncode == 0:
         if out is not None:
             out.append(run.stdout)
@@ -6224,8 +6229,10 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
         # %C has everything but a proxy command in it
         blind = any(s.value(n, "proxycommand").lower() not in ("", "none") for n in names)
         most = max((n for n in names if is_concrete(n)), key=lambda n: len(os.fsencode(n)), default="")
-        better = next((p for p in ([] if blind else [SOCKET]) + [SOCKET.replace("%C", "%n-%C"), SOCKET.replace("%C", "%n")]
-                       if len(os.fsencode(os.path.expanduser(p.replace("%C", "x" * 40).replace("%n", most)))) <= SOCKET_ROOM), "")
+        who = max([local_user(), *(s.value(n, "user") for n in names)], key=len)
+        better = next((p for p in ([] if blind else [SOCKET]) + [SOCKET.replace("%C", "%n-%C"), SOCKET.replace("%C", "%r@%n:%p")]
+                       if len(os.fsencode(os.path.expanduser(p.replace("%C", "x" * 40).replace("%n", most).replace("%r", who).replace("%p", "65535"))))
+                       <= SOCKET_ROOM), "")
         tells = "%C" if better == SOCKET else "%n"
         fix = Fix(f"changes it to {better}", f"Changed to {better}", _swap(line, better)) if better else None
         servers: dict[str, set[tuple[str, str]]] = {}  # by socket
@@ -7757,6 +7764,7 @@ class Tester:
                 self.runs.remove(run)
                 self._stop(run.process)
                 self.asked[run.asking] = _read_g(self._slurp(run.files + ".out")) if run.process.returncode == 0 else \
+                    Verdict("none", "not tested", "ssh crashed when it should read the config.") if ended and run.process.returncode < 0 else \
                     self._refused(self._slurp(run.files + ".err"), late)
             return
         said = self._slurp(run.log)
@@ -10198,6 +10206,7 @@ class History:
         self.path = os.path.join(self.dir, "state.json")
         self.unsaved = False  # the file is behind on what we have
         self.blind = False  # there's a file, but we couldn't read it. Writing would wipe what's in it
+        self.pending: list[Callable[[State], None]] = []  # what changed since, for when we can
         self.data: State  # see _read() for what's in it
         try:
             self.data = self._read()
@@ -10266,6 +10275,9 @@ class History:
                     self.blind = True
                     self.data = self._read()
                     self.blind = False
+                    for earlier in self.pending:
+                        earlier(self.data)
+                    self.pending = []
                 change(self.data)
                 done = True
                 self._write(json.dumps(self.data, indent=1).encode())
@@ -10274,6 +10286,7 @@ class History:
         except OSError as e:
             if not done:
                 change(self.data)
+                self.pending += [change] * self.blind
             self.unsaved = True
             return e.strerror or str(e)
 
@@ -10752,6 +10765,7 @@ MARKS = [
     ("form", "ssh rejects this", "ssh can't use it. Fix it or you can't save"),
     ("list", "can't save", "ssh rejects something. S says what and where"),
     ("any", NOT_CHECKED, "ssh didn't get to look for mistakes"),
+    ("any", "can't read ...", "An included file. Its hosts are missing until that works"),
 ]
 HELP = "  ? help"
 
@@ -11610,6 +11624,7 @@ class App:
         flags = ", ".join(t for t, on in (
             (NOT_CHECKED, not self.checked),
             ("changed on disk", self.outdated()),
+            (f"can't read {os.path.basename(self.unread[0].rpartition(': ')[0])}" if self.unread else "", self.unread),
             (f"{errors} error{'s' * (errors > 1)}, can't save", errors),
             ("unsaved changes", self.modified() and not errors)) if on)
         # ? sits up here, so it never costs a line or falls off a full footer
@@ -18067,7 +18082,9 @@ class App:
             values = self.effective(f.host, saved=True).values
             files = [os.path.realpath(os.path.expanduser(p)) for k in ("userknownhostsfile", "globalknownhostsfile")
                      for v in values.get(k, []) for p in v.split()]
-            more = [p for p in dict.fromkeys(files) if p != real and os.path.isfile(p) and host_key_lines(name, p)]
+            for p in dict.fromkeys(files):
+                with suppress(OSError):  # it may not be ours to read, and the next one is
+                    more += [p] if p != real and os.path.isfile(p) and host_key_lines(name, p) else []
         if more:
             self.message(f"Forgotten there, but {_some([tilde(p) for p in more])} has a key for {name} too. If ssh still "
                          "complains, W on the host leads to that one.")
@@ -19599,7 +19616,7 @@ def check_only(path: str, given: bool) -> int:
             problems = first_check(store, ask)[0]
             twice = twice_in(store.load())
     except NotChecked as e:
-        why = f"not checked, {e}"
+        why = f"not checked, {e.args[0]}"
     except FileNotFoundError:
         why = "doesn't exist"
     except OSError as e:
@@ -19626,7 +19643,7 @@ def first_check(store: Store, ask: Callable[[], bool]) -> tuple[list[Problem], b
     """What has to pass before a config opens, the answer about Match exec if ask() had to be called, and the
     command_lines() there were when it was.
 
-    Raises NotChecked if ssh didn't get to look.
+    Raises NotChecked if ssh didn't get to look. A NoSsh carries the answer and the lines.
     """
     agreed = None
     while True:
@@ -19638,7 +19655,11 @@ def first_check(store: Store, ask: Callable[[], bool]) -> tuple[list[Problem], b
         agreed = ask()
         if scan_config(store.copy)[2] <= lines:  # or a file changed while they thought about it
             break
-    return check_config(store.copy, store.load(), agreed), agreed, lines
+    try:
+        return check_config(store.copy, store.load(), agreed), agreed, lines
+    except NoSsh as e:
+        e.args = (*e.args, agreed, lines)
+        raise
 
 
 def edit_broken(path: str, problem: Problem, lines: list[Line]) -> bool:
@@ -19743,6 +19764,7 @@ def main(argv: list[str] | None = None) -> int:
         return fail(f"ssh rejects {path}: Bad owner or permissions. Somebody else could have changed it, so look "
                     f"through it first. Then make sure it's yours and run: chmod go-w {path}")
     agreed = store = vetted = None
+    checked = True
     app: App | None = None
     try:
         while True:
@@ -19750,6 +19772,8 @@ def main(argv: list[str] | None = None) -> int:
             store = Store(path)
             try:
                 problems, agreed, vetted = first_check(store, ask_match_exec)
+            except NoSsh as e:
+                problems, agreed, vetted, checked = [], e.args[1], e.args[2], False  # every edit tries again
             except NotChecked:
                 problems, agreed = [], False  # said no, or it hangs and would again on every edit
             if not problems:
@@ -19769,6 +19793,7 @@ def main(argv: list[str] | None = None) -> int:
             """The interface, once curses is up."""
             nonlocal app
             app = App(scr, store, config, agreed, vetted=vetted)
+            app.checked = app.checked and checked
             app.run(" ".join(args.filter))
         curses.setupterm()
         if not curses.tigetstr("cup"):  # it would take keys and show nothing

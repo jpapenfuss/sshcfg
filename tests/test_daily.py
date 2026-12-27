@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 import unittest
 from unittest import mock
 
-from helpers import doc, load, since, ssh_has, write
+from helpers import doc, fake_ssh, load, since, ssh_has, write
 from test_edit import EditCase
 from test_failed import read
 
@@ -240,7 +241,7 @@ class OutsideTests(EditCase):
         os.rename(work + ".x", work)
         t.send("j", "w1")
         os.chmod(work, 0)
-        t.send("j", "Can't read ~/work")
+        t.send("j", "can't read work")
         os.chmod(work, 0o600)
         write(work, "Host w3\n")
         t.send("j", "w3")
@@ -293,6 +294,31 @@ class OutsideTests(EditCase):
                 self.assertEqual(f.read(), text)
             self.assertEqual(history.sort("recent"), "")
             self.assertFalse(history.on)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_turning_history_off_sticks(self):
+        with mock.patch.dict(os.environ, XDG_STATE_HOME=self.home + "/st"):
+            path = write(self.home + "/st/sshcfg/state.json", '{"order": "name", "history": true, "hosts": {}}', 0)
+            history = m.History(self.config)
+            self.assertTrue(history.turn(False))
+            os.chmod(path, 0o600)
+            self.assertEqual(history.sort("recent"), "")
+            self.assertFalse(history.on)
+            self.assertFalse(m.History(self.config).on)
+
+    def test_ssh_crashes_only_once(self):
+        ran = os.path.join(self.home, "ran")
+        fake_ssh(self.bin, f"""\
+case " $* " in *" -G "*) [ -e {ran} ] || {{ touch {ran}; kill -9 $$; }};; esac
+exec {shutil.which("ssh")} "$@"
+""")
+        t = self.start("Host a\n  Port 5\n", "Not checked by ssh")
+        self.pick(t, "a", "e")
+        self.pick(t, "Port")
+        t.wait_for("Enter accept")
+        self.type(t, "6")
+        t.wait_for("> Port 6")
+        self.assertNotIn("Not checked by ssh", t.redraw())
 
 
 class RightAlreadyTests(EditCase):
