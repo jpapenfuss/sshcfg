@@ -1539,8 +1539,14 @@ def drop_line(doc: Document, line: Line) -> None:
 _HOP = re.compile(r"(ssh://)?([^,]*@)?(\[[^\]]*\]|[^:,@/]*)((?::\w*)?(?(1)/?))")
 
 
+def unquoted(jump: str) -> str:
+    """A ProxyJump the way it works out. ssh keeps quotes in there, but the shell it hands them to doesn't."""
+    return re.sub("[\"']", "", jump)
+
+
 def hops(value: str) -> list[str]:
     """The hosts in a ProxyJump, in order, without user and port. Empty if it's none."""
+    value = unquoted(value)
     if value.lower() == "none":
         return []
     return [m[3].strip("[]") for m in map(_HOP.fullmatch, value.split(",")) if m and m[3]]
@@ -1550,7 +1556,7 @@ def replace_hop(value: str, old: str, new: str) -> str:
     """Swap a host in a ProxyJump for another, wherever it's a hop. Users and ports stay."""
     new = f"[{new}]" if ":" in new else new
     parts = []
-    for part in value.split(","):
+    for part in unquoted(value).split(","):
         m = _HOP.fullmatch(part)
         parts.append((m[1] or "") + (m[2] or "") + new + (m[4] or "") if m and m[3].strip("[]") == old else part)
     return ",".join(parts)
@@ -4980,7 +4986,7 @@ def _next_stop(got: dict[str, list[str]]) -> tuple[str, bool]:
     """
     jump, command = (got.get(k, [""])[0] for k in ("proxyjump", "proxycommand"))
     if jump and jump.lower() != "none":
-        return jump, False
+        return unquoted(jump), False
     at = command_hop(command)
     if not at or "%" in command[at[0]:at[1]] or re.search(r"\s-\w*J|proxy(jump|command)", command, re.IGNORECASE):
         return "", False  # with its own way there it doesn't go by the config
@@ -5227,7 +5233,7 @@ def way_through(jump: str, config: str | None, debug: bool = False) -> str:
 
     ValueError if it isn't a jump host we understand.
     """
-    *before, last = jump.split(",")
+    *before, last = unquoted(jump).split(",")
     match = _HOP.fullmatch(last)
     if not match or not match[3]:
         raise ValueError(f"sshcfg can't make out the jump host {last}")
@@ -5599,6 +5605,7 @@ class Survey:
         self.reach = Reach([b for b in self.blocks if b.kind != "match"])
         others = [b for s in sources for b in s.doc.blocks()]
         self.included = Reach([b for b in others if b.kind != "match"])
+        self.pulled = pulled_in(sources)
         self.matched = [b for b in self.blocks + others if b.kind == "match"]
         self.domains = [d for ln in doc.lines + [ln for s in sources for ln in s.doc.lines] if ln.key == "canonicaldomains"
                         for d in split_args(ln.value)] if full_names(doc, sources) else []
@@ -5884,10 +5891,11 @@ def _find_names(s: Survey) -> Iterator[Finding]:
 
             def respace(doc: Document, i: int = b.index, names: list[str] = names) -> None:
                 set_patterns(doc, doc.blocks()[i], names)
+            clash_with = next((n for n in names if n in s.names and n not in b.patterns), "")
             yield Finding(True, name, "has a comma in its alias",
                           "Several aliases are separated by spaces. With a comma ssh takes it as part of the name, so "
-                          "this never applies.", place,
-                          Fix("replaces commas with spaces", "Replaced the commas", respace))
+                          "this never applies." + f" There's another {clash_with} already, so take that name out." * bool(clash_with), place,
+                          None if clash_with else Fix("replaces commas with spaces", "Replaced the commas", respace))
         elif any("@" in p for p in b.patterns):
             yield Finding(True, name, "has a user in its alias",
                           "ssh takes the part before @ as the user and looks for the rest here, so this never applies. "
@@ -6110,7 +6118,7 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
 
     def itself(name: str, hop: str) -> bool:
         """Whether ssh takes the last jump host for the server itself. It goes by address, port and user then."""
-        m = _HOP.fullmatch(hop)
+        m = _HOP.fullmatch(unquoted(hop))
         user = (m[2] or "")[:-1] if m else ""
         address, port, own = (s.value(name, k) if name in s.gets else "" for k in ("hostname", "port", "user"))
         return m is not None and m[3].strip("[]") == (address or name).replace("%h", name).lower() and \
@@ -6178,11 +6186,11 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
 
 
 def _find_forwards(s: Survey) -> Iterator[Finding]:
-    """Two forwards on the same host that want the same port here."""
+    """Two forwards on the same host that want the same port, here or on the server."""
     told: set[tuple[int, int]] = set()
-    for name in s.names:
+    for name, keys in ((n, k) for n in s.names for k in (("localforward", "dynamicforward"), ("remoteforward",))):
         seen: list[tuple[Forward, Line]] = []
-        for line in (ln for b in s.reach.blocks(name) for ln in b.options if ln.key in ("localforward", "dynamicforward")):
+        for line in (ln for b in s.reach.blocks(name) for ln in b.options if ln.key in keys):
             f = read_forward(line.key, line.value)
             if not f:
                 continue
@@ -6204,6 +6212,26 @@ def _find_includes(s: Survey) -> Iterator[Finding]:
                 names = included_files(arg, ssh_dir)
             except _BadInclude:
                 continue
+            around = s.home[id(line)]
+            if around.kind == "host" and around.patterns != ["*"]:
+                docs = [f.doc for f in s.pulled.get(id(line), []) if f.path in (names or [])]
+                blocks = [b for d in docs for b in d.blocks() if b.options]
+                lost = list(dict.fromkeys(p for b in blocks if b.kind == "host" for p in b.patterns
+                                          if is_concrete(p) and not host_matches(around.patterns, p)))
+                if lost:
+                    # at the top it's read first, so only if it can't get in anybody's way there
+                    alone = len(split_args(line.value)) == 1 and all(b.kind == "host" and all(map(is_concrete, b.patterns)) and
+                                                                     not set(b.patterns) & set(s.names) for b in blocks)
+
+                    def lift(doc: Document, line: Line = line) -> None:
+                        """Move it above everything else."""
+                        del doc.lines[doc.lineno(line) - 1]
+                        doc.lines.insert(0, parse_line(doc.eol))
+                        _insert(doc, 0, line.raw.strip())
+                    yield Finding(True, _spot(around), f"Include {arg} only counts for {_spot(around)}",
+                                  f"It belongs to the host above it, a blank line doesn't end that. So {few(lost)} never get{'s' * (len(lost) == 1)} "
+                                  "what's in there. Move the line to the top of the file, above the first host.", [s.place(line)],
+                                  Fix("moves it to the top", "Moved to the top", lift) if alone else None)
             if names == []:
                 whole = os.path.isabs(arg) or arg.startswith(("~", "${"))
                 unset = [n for n in re.findall(r"\$\{([^}]+)\}", arg) if n not in os.environ]
@@ -6228,30 +6256,36 @@ SOCKET_ROOM = (108 if sys.platform == "linux" else 104) - 1 - SOCKET_EXTRA
 
 def _find_sharing(s: Survey) -> Iterator[Finding]:
     """Shared connections and keepalives that don't work, or put different hosts on one socket."""
-    sockets: dict[int, tuple[Line, list[str]]] = {}
+    masters: set[str] = set()  # who opens a shared connection. Anybody with the same path uses that, ControlMaster or not
     for line in s.active("controlmaster"):
         if _decode(line, "single").lower() in ("no", "false"):
             continue
         names = s.names_using(line)
         paths = {id(ln): ln for n in names for ln in [s.gets[n].get("controlpath")] if ln}
-        for n in names:
-            path = s.gets[n].get("controlpath")
-            if path:
-                sockets.setdefault(id(path), (path, []))[1].append(n)
+        masters.update(names)
         if not paths and not s.elsewhere("controlpath", names):
             yield Finding(True, s.spots([line]), f"{_label(line)} does nothing",
                           "Sharing also needs a Shared socket path, and none is set.", [s.place(line, "controlpath")],
                           Fix(f"sets it to {SOCKET}", f"Shared socket path is now {SOCKET}",
                               _set(s.home[id(line)].index, "controlpath", SOCKET)))
-    for line, names in sockets.values():
-        value = _decode(line, "single")
+    sockets: dict[str, tuple[dict[int, Line], list[str]]] = {}
+    for n, got in s.gets.items():
+        if "controlpath" in got:
+            by, names = sockets.setdefault(_decode(got["controlpath"], "single"), ({}, []))
+            by[id(got["controlpath"])] = got["controlpath"]
+            names.append(n)
+    for value, (by, names) in sockets.items():
+        if not masters & set(names):
+            continue
+        lines, places = list(by.values()), [s.place(ln) for ln in by.values()]
+        line = lines[0]
         folder = os.path.dirname(value)
         if value.lower() == "none" or "${" in value:
             continue
         if folder[:1] in ("/", "~") and "%" not in folder and not os.path.isdir(os.path.expanduser(folder)):
-            yield Finding(True, s.spots([line]), f"folder {folder} doesn't exist",
+            yield Finding(True, s.spots(lines), f"folder {folder} doesn't exist",
                           "Shared connections put their socket there. Without the folder ssh quits right after logging "
-                          f"in. Run: mkdir -m 700 {_shell(folder)}", [s.place(line)])
+                          f"in. Run: mkdir -m 700 {_shell(folder)}", places)
         long = ""  # a host whose socket doesn't fit
         # %C has everything but a proxy command in it
         blind = any(s.value(n, "proxycommand").lower() not in ("", "none") for n in names)
@@ -6261,13 +6295,13 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
                        if len(os.fsencode(os.path.expanduser(p.replace("%C", "x" * 40).replace("%n", most).replace("%r", who).replace("%p", "65535"))))
                        <= SOCKET_ROOM), "")
         tells = "%C" if better == SOCKET else "%n"
-        fix = Fix(f"changes it to {better}", f"Changed to {better}", _swap(line, better)) if better else None
+        fix = Fix(f"changes it to {better}", f"Changed to {better}", _all([_swap(ln, better) for ln in lines])) if better else None
         servers: dict[str, set[tuple[str, str]]] = {}  # by socket
         users: dict[str, set[str]] = {}
         jumps: dict[str, set[str]] = {}  # where the address means something else behind each
         for n in names:
             at = (s.value(n, "hostname") or n).replace("%h", n), s.value(n, "port") or "22"
-            way = s.value(n, "proxyjump") or s.value(n, "proxycommand")
+            way = unquoted(s.value(n, "proxyjump")) or s.value(n, "proxycommand")
             fill = {"h": at[0], "p": at[1], "n": n, "k": s.value(n, "hostkeyalias") or n, "r": s.value(n, "user"),
                     "j": s.value(n, "proxyjump"), "%": "%"}
             fill["C"] = str([at, fill["r"], fill["j"]])  # a proxy command isn't part of it
@@ -6285,9 +6319,9 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
                 jumps.setdefault(socket, set()).add(",".join(
                     f"{m[3]}:{m[4].strip(':/') or 22}" for m in stops) or (f"{way[hop[0]:hop[1]]}:22" if hop else way))
         if long and better:
-            yield Finding(True, s.spots([line]), f"{_label(line)} gets too long for {long}",
+            yield Finding(True, s.spots(lines), f"{_label(line)} gets too long for {long}",
                           f"There's room for {SOCKET_ROOM} characters here, because ssh puts {SOCKET_EXTRA} of its own behind them. With more it "
-                          "quits right after logging in.", [s.place(line)], fix)
+                          "quits right after logging in.", places, fix)
             continue
         mixed = [u for u in users.values() if len(u) > 1] if not s.elsewhere("user", names) else []
         if any(len(at) > 1 for at in servers.values()) or (
@@ -6295,9 +6329,9 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
                 mixed or any(len(j) > 1 for j in jumps.values()):
             only_users = bool(mixed) and not any(len(at) > 1 for at in servers.values()) and \
                 not any(len(j) > 1 for j in jumps.values())
-            yield Finding(True, s.spots([line]), f"different {'users' if only_users else 'hosts'} share one socket",
+            yield Finding(True, s.spots(lines), f"different {'users' if only_users else 'hosts'} share one socket",
                           f"{_label(line)} {value} is the same for each, so while you're connected to one, connecting to "
-                          f"another gets you the first one again. {tells} makes it different for each.", [s.place(line)], fix)
+                          f"another gets you the first one again. {tells} makes it different for each.", places, fix)
     for line in s.active("serveralivecountmax"):
         names = s.names_using(line)
         if all(s.value(n, "serveraliveinterval") in ("", "0", "none") for n in names) \
@@ -6305,6 +6339,16 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
             yield Finding(True, s.spots([line]), f"{_setting(line)} does nothing",
                           "It counts missed keepalive checks, and those are off. Set Keepalive interval too, 30 for "
                           "example.", [s.place(line, "serveraliveinterval")])
+
+
+def _find_switched_off(s: Survey) -> Iterator[Finding]:
+    """A LocalCommand that's never allowed to run."""
+    for line in s.active("localcommand"):
+        names = s.names_using(line)
+        if _decode(line, "rest").lower() != "none" and all(s.value(n, "permitlocalcommand") in ("", "no") for n in names) \
+                and not s.elsewhere("permitlocalcommand", names):
+            yield Finding(True, s.spots([line]), f"{_label(line)} never runs", "ssh only runs it if PermitLocalCommand is yes, and "
+                          "that's off. Turn it on if you want this command to run every time you connect.", [s.place(line, "permitlocalcommand")])
 
 
 def _find_risks(s: Survey) -> Iterator[Finding]:
@@ -6325,7 +6369,7 @@ def _find_risks(s: Survey) -> Iterator[Finding]:
                           _all([_swap(ln, "accept-new") for ln in loose])))
     for line in s.active("forwardagent"):
         said = _decode(line, "single")
-        if said.lower() not in ("yes", "no", "true", "false", "ask") and not re.match(r"[$/~%]", said):
+        if said.lower() not in ("yes", "no", "true", "false") and not re.match(r"[$/~%]", said):
             yield Finding(True, s.spots([line]), f"{_setting(line)} is neither yes nor no",
                           "ssh takes anything else for the path of an agent's socket, and there's none by that name.",
                           [s.place(line)], Fix("turns it off", f"{_label(line)} is off now", _swap(line, "no")))
@@ -6391,7 +6435,7 @@ def find_mistakes(doc: Document, sources: list[Source], outdated: set[str]) -> l
     """
     s = Survey(doc, sources)
     found = [*_find_ignored(s, outdated), *_find_names(s), *_find_addresses(s), *_find_keys(s), *_find_jumps(s), *_find_tokens(s),
-             *_find_forwards(s), *_find_includes(s), *_find_sharing(s), *_find_risks(s), *_find_copies(s), *_find_outdated(s, outdated)]
+             *_find_forwards(s), *_find_includes(s), *_find_sharing(s), *_find_switched_off(s), *_find_risks(s), *_find_copies(s), *_find_outdated(s, outdated)]
     return sorted(found, key=lambda f: (not f.broken, f.places[0].line))
 
 
@@ -17359,7 +17403,7 @@ class App:
                     self.use_key(now)
                 elif key in ("f", "F"):
                     self.close_key(now)
-                    scanned = None
+                    scanned, self.counted = None, (None, 0, 0)
                 elif key in ("a", "A"):
                     if silent:
                         self.message(f"{silent} {self.agent_hint(socket, off)}".strip())
@@ -17388,7 +17432,7 @@ class App:
                     self.message(said[0], good=said[1])
                 elif key in ("y", "Y"):
                     self.send_key(now)
-                    scanned = None  # it may have written the .pub, or set the key for the host
+                    scanned, self.counted = None, (None, 0, 0)  # it may have written the .pub, or set the key for the host
 
     def key_agent(self) -> tuple[str, str]:
         """The socket of the agent ssh asks for a host without its own Agent socket, and why there's none to ask."""

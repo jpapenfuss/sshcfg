@@ -116,7 +116,7 @@ class IgnoredTests(Case):
     def test_percent_in_a_command(self):
         self.assertEqual(self.fixed("Host x\n  ProxyCommand sh -c 'date +%s; nc %h %p 100%%'\n"),
                          "Host x\n  ProxyCommand sh -c 'date +%%s; nc %h %p 100%%'\n")
-        self.none("Host x\n  ProxyCommand nc %h %p %k\n  LocalCommand echo %C%%q\n")
+        self.none("Host x\n  ProxyCommand nc %h %p %k\n  LocalCommand echo %C%%q\n  PermitLocalCommand yes\n")
 
     def test_none_with_a_comment(self):
         out = self.fixed("Host b\n  Port 5\nHost a\n  ProxyJump none  # not that way\nHost *\n  Port 6\n")
@@ -130,6 +130,52 @@ class IgnoredTests(Case):
     def test_odd_users_can_work(self):
         self.none('Host a\n  User "John Smith"\nHost b\n  User x$\n')
         self.one("Host a\n  User -x\n")
+
+    def test_the_same_path_on_two_lines(self):
+        a, b = (f"Host {n}\n  HostName 10.0.0.{i}\n  ControlMaster auto\n  ControlPath /tmp/cm-%r\n" for i, n in enumerate("ab"))
+        f = self.one(a + b)
+        self.assertIn("share one socket", f.what)
+        self.assertEqual(len(f.places), 2)
+        self.assertEqual(self.fixed(a + b).count("ControlPath ~/.ssh/cm-%C"), 2)
+        # ssh uses one that's there, whether it may open its own or not
+        self.one(a + b.replace("  ControlMaster auto\n", ""))
+        self.none(a.replace("auto", "no") + b.replace("  ControlMaster auto\n", ""))
+        self.none(a.replace("%r", "a") + b)
+
+    def test_quotes_around_a_jump_host(self):
+        for value in ('"gw"', '"me@gw:22"', '"gw":22', "'gw'"):
+            self.assertIn("jumps through itself", self.one(f"Host gw\n  HostName 1.2.3.4\nHost *\n  ProxyJump {value}\n").what)
+        self.assertEqual(m.replace_hop('"me@gw:22"', "gw", "new"), "me@new:22")
+        chain = m.jump_chain({"proxyjump": ['"gw"']}, "a", lambda name, args: {"proxyjump": ['"gw"']} if name == "gw" else {})
+        self.assertTrue(any(h.circle for h in chain))
+
+    def test_an_include_that_belongs_to_a_host(self):
+        work = "Host prod\n  HostName 10.1.0.1\n"
+        path = write(self.home + "/work", work)
+        text = f"Host web1\n  HostName 10.0.0.1\n\nInclude {path}\n"
+        f = self.find(text, work)
+        d = doc(text)
+        found = m.find_mistakes(d, m.load_includes(d, self.home)[0], set())
+        self.assertEqual([x.what for x in found], [f"Include {path} only counts for web1"], f)
+        self.assertIn("prod never gets", found[0].why)
+        found[0].fix.change(d)
+        self.assertEqual(d.to_bytes().decode(), f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n\n")
+        self.assertEqual(m.find_mistakes(d, m.load_includes(d, self.home)[0], set()), [])
+        write(path, "Host web1\n  User x\n")  # that's fine there
+        d = doc(text)
+        self.assertEqual(m.find_mistakes(d, m.load_includes(d, self.home)[0], set()), [])
+
+    def test_more_that_does_nothing(self):
+        self.one("Host a\n  RemoteForward 9000 a:1\n  RemoteForward 9000 b:2\n")
+        self.none("Host a\n  RemoteForward 9000 a:1\n  LocalForward 9000 b:2\n")
+        self.one("Host a\n  ForwardAgent ask\n")
+        self.assertIn("never runs", self.one("Host a\n  LocalCommand echo hi\n").what)
+        self.none("Host a\n  LocalCommand echo hi\nHost *\n  PermitLocalCommand yes\n")
+        self.none("Host a\n  LocalCommand echo hi\nMatch user x\n  PermitLocalCommand yes\n")
+
+    def test_a_comma_and_a_name_thats_taken(self):
+        found = self.find("Host web1,web2\n  User x\nHost web1\n  Port 1\n")
+        self.assertEqual([f.fix for f in found if "comma" in f.what], [None])
 
     def test_same_address_behind_other_commands(self):
         # %C doesn't know about the command, so it isn't enough
