@@ -141,6 +141,73 @@ class SaysTests(unittest.TestCase):
                                      'XAuthLocation="/a b/x"', "SetEnv=A=5%%"])
 
 
+class SeveralFilesTests(EditCase):
+    def include(self, name: str, text: str) -> str:
+        """Another file, returns its path."""
+        return write(os.path.join(self.home, name), text)
+
+    def test_hosts_below_match_all(self):
+        work = self.include("work", "Host w1\n  HostName 10.0.0.1\nHost w2\n  User y\n")
+        t = self.start(f"Host a\n  Port 5\n\nMatch all\n  Include {work}\n")
+        t.wait_for("w1 10.0.0.1")
+        t.send("a", "Enter accept")
+        self.type(t, "w2")
+        t.wait_for("w2 is already in")
+        t.send("\x1b", "Q quit")
+        self.pick(t, "w1", "e")
+        t.wait_for("Read-only")
+        self.assertIn("a Match block includes it", t.redraw())
+
+    def test_an_address_from_a_match(self):
+        t = self.edit("a", "Host a\n  Port 5\n\nMatch all\n  HostName 10.0.0.7\n")
+        self.pick(t, "Alias")
+        self.type(t, "b")
+        t.wait_for("> Alias b")
+        self.assertNotIn("has no address", t.redraw())
+
+    def test_moving_defaults_that_include_a_match(self):
+        work = self.include("work", "Match all\n  Port 2222\n")
+        d = doc(f"Host *\n  Include {work}\n\nHost web\n  Port 22\n")
+        sources = m.load_includes(d, self.home)[0]
+        blocks = d.blocks()
+        check = m.OrderCheck(d, sources)
+        self.assertTrue(any(check.changes([blocks[0], blocks[2], blocks[1]], {1})))
+
+    def test_shared_settings_without_the_host_thats_gone(self):
+        t = self.start("Host web1\n  Port 22\nHost web3\n  Port 23\nHost gw\n  Port 24\nHost web1 web3 gw\n  User joe\n")
+        self.pick(t, "web1", "d")
+        t.send("y", "Deleted web1")
+        self.pick(t, "web3 gw", "d")
+        t.send("y", "eleted")
+        self.save(t)
+        t.send("b", "backups")
+        t.send("h", "Bring back which host?")
+        self.pick(t, "( ) web1 web3 gw")
+        t.wait_for("Bring back web3 gw?")
+        t.send("y", "web3 gw is back.")
+        self.assertNotIn("different then", t.redraw())
+
+    def test_a_new_file_shows_up(self):
+        folder = os.path.dirname(self.include("conf.d/1.conf", "Host b\n"))
+        t = self.start(f"Include {folder}/*\nHost a\n  Port 5\n")
+        self.include("conf.d/2.conf", "Host new9\n")
+        t.send("j", "new9")
+
+    def test_one_file_in_two_spellings(self):
+        work = self.include("work", "Host w1\n  User x\nHost w2\n  User y\nHost w3\n  User z\n")
+        if not os.path.exists(work.upper().replace(self.home.upper(), self.home)):
+            self.skipTest("the disk minds the case")
+        t = self.start(f"Include {work}\nInclude {os.path.join(self.home, 'WORK')}\n")
+        self.assertEqual(t.redraw().count("w2"), 1)
+        for name in ("w1", "w3"):
+            self.pick(t, name, "d")
+            t.send("y", "eleted")
+        self.save(t)
+        with open(work) as f:
+            self.assertEqual(f.read(), "Host w2\n  User y\n")
+        self.assertTrue(any(n.startswith(".work.bak-") for n in os.listdir(self.home)), os.listdir(self.home))
+
+
 class RightAlreadyTests(EditCase):
     """Nothing was wrong with these, but nothing would have noticed either."""
 
