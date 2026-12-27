@@ -101,6 +101,18 @@ class ReadingTests(Case):
         finally:
             os.chmod(self.ssh, 0o700)
 
+    def test_damaged_by_copying(self):
+        path = keygen(self.ssh + "/work")
+        with open(path, "rb") as f:
+            good = f.read()
+        text = "Host a\n  IdentityFile ~/.ssh/work\n"
+        self.assertEqual(self.scan(text)["~/.ssh/work"].state, "")
+        for bad in (good.rstrip(b"\n"), good.replace(b"\n", b"\r\n")):
+            write(path, bad)
+            self.assertNotEqual(subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True).returncode, 0)
+            self.assertEqual(self.scan(text)["~/.ssh/work"].state, "damaged")
+            self.assertTrue(any("is damaged" in f.what for f in m.find_mistakes(doc(text), [], set())))
+
     def test_unknown_passphrase(self):
         for head in (b"", b"hello", b"-----BEGIN OPENSSH PRIVATE KEY-----\nxx", b"-----BEGIN RSA PRIVATE KEY-----\n",
                      b"-----BEGIN OPENSSH PRIVATE KEY-----\n!!!!"):

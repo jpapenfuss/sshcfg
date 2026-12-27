@@ -3393,6 +3393,22 @@ def read_public(line: str) -> PublicKey | None:
     return PublicKey(f"{kind} {bits}", f"SHA256:{digest}", comment.strip(), f"{name} {data}")
 
 
+def signed_for(cert: PublicKey | None, key: PublicKey | None) -> bool:
+    """Whether a certificate is for this key."""
+    if not cert or not key or not cert.certificate:
+        return False
+    whole, plain = (base64.b64decode(k.text.partition(" ")[2]) for k in (cert, key))
+
+    def skip(blob: bytes, n: int) -> bytes:
+        """The rest without the first n parts, each has its length in front."""
+        for _ in range(n):
+            blob = blob[4 + int.from_bytes(blob[:4], "big"):]
+        return blob
+    # it has the key's own numbers in it, behind its type and something random
+    return cert.text.partition("-cert-v0")[0] == key.text.partition(" ")[0].partition("@")[0] and \
+        skip(whole, 2).startswith(skip(plain, 1))
+
+
 def load_public(path: str) -> PublicKey | None:
     """What's in a .pub file. None if it's missing, unreadable or something else."""
     if not os.path.isfile(path):  # opening a fifo would hang
@@ -3422,6 +3438,22 @@ def key_head(path: str) -> bytes:
         return b""
     late = _LATE_HEADER.search(more)
     return more[late.start():][:100] if late else head
+
+
+def key_damage(path: str, head: bytes) -> str:
+    """What copying did to a private key that keeps ssh from reading it. Empty if we see nothing. head is key_head()'s.
+
+    Only looks at the last byte, and never at the key itself.
+    """
+    if not head.startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"):
+        return ""  # others put up with it
+    if b"\r" in head:
+        return "It has Windows line ends, which ssh can't read in a key. Get it again without them, or run: " \
+            f"perl -pi -e 's/\\r//g' {_shell(tilde(path))}"
+    with suppress(OSError), open(path, "rb", buffering=0) as f:
+        if f.seek(-1, os.SEEK_END) and f.read(1) not in b"\n":
+            return f"The line break at the end is missing, and without that ssh can't read it. To add it, run: echo >> {_shell(tilde(path))}"
+    return ""
 
 
 def has_passphrase(head: bytes) -> bool | None:
@@ -3499,7 +3531,7 @@ class KeyFile:
     @property
     def usable(self) -> bool:
         """Whether there's any point in giving it to a host."""
-        return self.path is not None and self.state not in ("not found", "a folder", "not a key")
+        return self.path is not None and self.state not in ("not found", "a folder", "not a key", "damaged")
 
     @property
     def serious(self) -> bool:
@@ -3543,6 +3575,8 @@ class KeyFile:
         elif self.head.startswith(b"PuTTY-User-Key-File"):
             self.state = "not a key"
             self.why = "It's in PuTTY's own format, which ssh can't read. PuTTYgen can export it as an OpenSSH key."
+        elif key_damage(self.path, self.head):
+            self.state, self.why = "damaged", key_damage(self.path, self.head)
         elif not KEY_HEADER.match(self.head):
             self.state, self.why = "not a key", "It doesn't look like a private key, so ssh can't use it."
 
@@ -3768,7 +3802,7 @@ def shell_words(text: str) -> tuple[list[Word], bool]:
         ended = i < len(text) and text[i] in "\n;&|<>()"
         if i > start and not (ended and text[i] in "<>" and text[start:i].isdigit()):  # the 2 in 2>file
             words.append(Word(word, len(word) if fixed is None else fixed))
-        redirect = re.match(r"&?[<>]{1,2}(?:&\d|&-|[ \t]*(?:\$\([^)]*\)|[^\s;&|<>()])+)", text[i:]) if ended else None
+        redirect = re.match(r"&?[<>]{1,2}(?:&\d|&-|[ \t]*(?:\$\([^)]*\)|\"[^\"]*\"|'[^']*'|\\.|[^\s;&|<>()])+)", text[i:]) if ended else None
         if redirect and not text.startswith("<<", i):  # where the output goes, the command goes on behind it
             i += redirect.end()
             continue
@@ -3854,18 +3888,18 @@ def _read(program: str, text: str) -> Login:
         elif flag in "LR" and program == "ssh":
             match = _FORWARD.fullmatch(value)
             port = (match[1] if match else value).rpartition(":")[2]
-            if not match and not (flag == "R" and _LISTEN.fullmatch(value)) or port[:1] != "/" and port_number(port) is None:
+            if not match and not (flag == "R" and re.fullmatch(_LISTEN.pattern + "|/[^:]+", value)) or port[:1] != "/" and port_number(port) is None:
                 raise ValueError(f"-{flag} {value} should look like -{flag} 8080:localhost:80.")
             put("localforward" if flag == "L" else "remoteforward", [" ".join(map(quote_arg, match.groups())) if match else value])
         elif flag == "w" and program == "ssh":
             put("Tunnel", ["point-to-point"])
-            put("TunnelDevice", [quote_arg(value)])
+            put("TunnelDevice", [quote_arg(value)], last=True)
         elif flag in "iJ" or flag == "c" or (flag in _VALUE_FLAGS and program == "ssh"):
             if program == "ssh-copy-id" and value.endswith(".pub"):
                 value = value[:-4]  # it takes either half, ssh wants the private one
             name = _VALUE_FLAGS[flag]
             value = spelled(value) if name == "user" else value
-            put(name, [value if name in FIELD else quote_arg(value)])
+            put(name, [value if name in FIELD else quote_arg(value)], last=program == "ssh" and flag in "SecmbBI")
         elif program == "ssh" or flag == "F":
             leave_out(f"-{flag}", _LEFT_OUT.get(flag, "sshcfg doesn't know it as a setting"))
 
@@ -3877,6 +3911,8 @@ def _read(program: str, text: str) -> Login:
             for name, value in _YES_FLAGS[flag].items():
                 if flag == "t" and options.get(name) in (["yes"], ["force"]):
                     value = "force"  # -tt
+                if flag == "M" and options.get(name) == ["yes"]:
+                    value = "ask"  # and -MM
                 put(name, [value], last=True)
         elif program == "ssh":
             if flag not in "vqfnyskK":
@@ -3889,6 +3925,7 @@ def _read(program: str, text: str) -> Login:
         ValueError if there's no way to say it: here it's always just a name, but the config would fill in a ${VAR}.
         """
         if url:
+            user = user.replace("+", " ")
             user = re.sub("(?:%[0-9A-Fa-f]{2})+", lambda m: bytes.fromhex(m[0].replace("%", "")).decode(errors="replace"), user)
         if "${" in user:
             raise ValueError(f"The user {user} can't go in a config, ssh would fill in the ${{ part there.")
@@ -5212,30 +5249,40 @@ class Ways:
         self.no_circle(got)
         if way.user and got.get("user") != [way.user]:
             notes.append(f"ssh makes {got.get('user', ['something else'])[0]} of that user.")
-        if way.key and set(self.offered(got)) != {way.key}:
-            alone = self.leave_out(way, start, got)
+        certs = self.certificates(way, got)
+        if way.key and set(self.offered(got)) != {way.key, *certs.values()}:
+            alone = self.leave_out(way, start, got, list(certs))
             if alone:
                 return Plan(self.args(way, alone, NO_CONFIG), notes)
-            others = few([os.path.basename(p) for p in self.offered(got) if p != way.key])
+            others = few([os.path.basename(p) for p in self.offered(got) if p not in (way.key, *certs.values())])
             notes.append(f"ssh also offers {others}, from the config. sshcfg can't leave that out for this host.")
         return Plan(self.args(way, options), notes)
 
-    def leave_out(self, way: Way, start: dict[str, list[str]], got: dict[str, list[str]]) -> list[str] | None:
+    @staticmethod
+    def certificates(way: Way, got: dict[str, list[str]]) -> dict[str, str]:
+        """The certificates in the config that are for way's key, as ssh -G says them, and their full paths."""
+        key = load_public(way.key + ".pub") if way.key else None
+        paths = {p: os.path.expanduser(p.replace("%%", "%")) for p in got.get("certificatefile", []) if p.lower() != "none"}
+        return {p: path for p, path in paths.items() if key and signed_for(load_public(path), key)}
+
+    def leave_out(self, way: Way, start: dict[str, list[str]], got: dict[str, list[str]],
+                  certs: list[str]) -> list[str] | None:
         """Options that do the same as got without a config, so without its keys. None if they wouldn't.
 
-        start is what ssh -G says with only way's user and jump host.
+        start is what ssh -G says with only way's user and jump host. certs are the certificates to keep.
         """
         if self.quiet is None:
             return None
         try:
             options = way_options(way, start, way_flat(way, start, self.usual, self.quiet, self.config))
+            options += [a for c in certs for a in ("-o", f"CertificateFile={quote_arg(c)}")]
             alone = self.ask(way, options, NO_CONFIG)
         except (ValueError, Rejected):
             return None
         # what's meant to differ
         fine = {"identityfile", "certificatefile", "controlmaster", "controlpersist", "proxyjump",
                 "preferredauthentications", *(["proxycommand"] if "proxyjump" in got else [])}
-        if set(self.offered(alone)) != {way.key} or any(got.get(k) != alone.get(k) for k in {*got, *alone} - fine):
+        if set(self.offered(alone)) != {way.key, *(os.path.expanduser(c.replace("%%", "%")) for c in certs)} or any(got.get(k) != alone.get(k) for k in {*got, *alone} - fine):
             return None
         return options
 
@@ -5733,7 +5780,7 @@ def _find_addresses(s: Survey) -> Iterator[Finding]:
 def _key_trouble(value: str) -> tuple[bool, str, str, str] | None:
     """broken, what, why and a better value, "" if there's none to suggest. None if it's fine or we can't tell.
 
-    Looks at the file's permissions, never inside.
+    Looks at the file's permissions, and only at its ends for damage.
     """
     odd = re.search("%[^CdhijkLlnpru]|%$", value.replace("%%", ""))
     if odd:
@@ -5769,7 +5816,8 @@ def _key_trouble(value: str) -> tuple[bool, str, str, str] | None:
         why = f"The file's permissions don't let you. Run: chmod 600 {_shell(value)}" if st.st_uid == os.getuid() else \
             "The file belongs to someone else, so ssh skips it."
         return True, f"key {value} can't be read", why, ""
-    return None
+    damage = key_damage(path, key_head(path))
+    return (True, f"key {value} is damaged", damage, "") if damage else None
 
 
 def _find_keys(s: Survey) -> Iterator[Finding]:
@@ -6230,6 +6278,8 @@ class Failure:
     command: str = ""  # the proxy command, unless ssh made it up for a jump host
     offered: tuple[str, ...] = ()  # keys the server didn't want: files, or names from the agent
     locked: tuple[str, ...] = ()  # keys we couldn't use without their passphrase
+    known_only: tuple[str, ...] = ()  # keys the server takes, but we don't have the private half
+    wrong_pub: tuple[str, ...] = ()  # key files with a .pub next to them that belongs to another key
     unsigned: str = ""  # why the agent or a security key wouldn't sign, in ssh's words
     socket: str = ""  # what's wrong with the path for shared connections, see socket_trouble()
     half: bool = False  # it took the key, and wants a second step
@@ -6405,7 +6455,9 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
     if m:
         f.unsigned, accepted = m[1], []  # it's not about a passphrase then
     f.half = bool(re.search("^(?:debug1: )?Authenticated using .* with partial success", now, re.M))
-    f.locked = () if f.half else tuple(dict.fromkeys(accepted + tried))
+    f.wrong_pub = tuple(re.findall("^identity_sign: private key (.*) contents do not match public$", now, re.M))
+    f.known_only = tuple(k for k in dict.fromkeys(accepted) if k in f.missing + f.unusable + f.wrong_pub)
+    f.locked = () if f.half else tuple(k for k in dict.fromkeys(accepted + tried) if k not in f.known_only)
     open_to = re.search("^Permissions .* for '(.*)' are too open", now, re.M)
     f.public = next((k for k in (*f.unusable, *(open_to.groups() if open_to else ())) if k.endswith(".pub")), "")
     f.old_rsa, f.barred = _left_out(now)
@@ -6741,6 +6793,21 @@ def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[s
         tries = [Try("Try again", "Look for a window or a blinking key that asks you to approve."),
                  Try("Your agent", "It may be locked, or hold a key it can't use anymore. K in the list shows its keys, and "
                      "ssh-add adds one again."), pick]
+    elif f.known_only and not f.locked:
+        key = f.known_only[0]
+        title = f"ssh can't use the key {host} knows"
+        why.append(f"The server takes {tilde(key)}.pub, but " + (
+            "that's not the public half of the key next to it. ssh offers the one and can't sign with the other."
+            if key in f.wrong_pub else
+            "the private half isn't there, and no agent ssh asked has it." if key in f.missing else
+            "ssh can't read the private half."))
+        tries = [pick, Try("The .pub file", "The server needs the right one for the key. This makes it: ssh-keygen -y -f "
+                           f"{_shell(tilde(key))} > {_shell(tilde(key))}.pub")
+                 if key in f.wrong_pub else
+                 Try("Your agent", "If a password manager or another agent holds it, is that running and unlocked? Agent socket "
+                     "says which one ssh asks.", "identityagent") if key in f.missing else
+                 Try("The key file", "It may have been cut off or changed when it was copied. Get it again from where you have "
+                     "it."), who]
     elif "publickey" in off:
         title = f"Keys are turned off for {host}"
         why.append("The config tells ssh not to use any, and the server takes them.")
@@ -7105,6 +7172,13 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
                            "proxyjump" if hop else "identityfile")
         if half:
             return asks("needs a password or code", f"{by} took your key, and wants a second step after that.", "Connect and it asks.")
+        lone = [k for k in _keys_said(text, "Server accepts") if re.search(
+            f"^(?:no such identity: {re.escape(k)}: No such file|identity_sign: private key {re.escape(k)} contents do not match)", text, re.M)]
+        if lone and tilde(lone[-1]) == good[-1] and not failed:
+            return Verdict("fails", f"{whose}private key missing" if "no such identity" in text else f"{whose}wrong .pub file",
+                           f"{by} takes {good[-1]}.pub, but " + (
+                               "the private half isn't there and your agent doesn't have it." if "no such identity" in text else
+                               "that's not the public half of the key next to it."), "proxyjump" if hop else "identityfile")
         if good and not cant:
             return asks("needs a passphrase", f"{by} takes {good[-1]}, but it has a passphrase.", "ssh asks for that when you connect.")
         locked = [k for k in locked if os.path.exists(k) and not (broken and broken[1] == k)]
@@ -12478,10 +12552,18 @@ class App:
                     dropped.append(f"the key {path} (not in ~/.ssh{' or this folder' if here else ''}, "
                                    "pick it under Private keys)")
                     continue
-                path = os.path.normpath(full)
+                path = os.path.normpath(full).replace("%", "%%")  # it's there by that name, so no % is a token
             keys.append(path)
         if keys:
             options["identityfile"] = keys
+        for name in options if here else ():
+            if name.lower() == "certificatefile" or name.lower().endswith("knownhostsfile"):
+                # those only work from this folder too
+                paths = [[p] for p in options[name]] if name.lower() == "certificatefile" else [split_args(p) for p in options[name]]
+                full_ones = [[tilde(os.path.abspath(p)).replace("%", "%%") if p and p[0] not in "/~%$" and os.path.isfile(p) else p
+                              for p in ps] for ps in paths]
+                if full_ones != paths:
+                    options[name] = [ps[0] if name.lower() == "certificatefile" else " ".join(map(quote_arg, ps)) for ps in full_ones]
         order = list(login.options)
         for name in [n for n in options if n not in FIELD or n in self.hidden]:
             old = next((k for k, new in RENAMED.items() if new == name.lower()), "")
@@ -16569,7 +16651,12 @@ class App:
 
         only = value("identitiesonly") in ("yes", "true")
         socket = value("identityagent") or os.environ.get("SSH_AUTH_SOCK", "")
-        if socket and socket.lower() != "none":
+        name = "SSH_AUTH_SOCK" if socket == "SSH_AUTH_SOCK" else socket[1:].strip("{}") if socket.startswith("$") else ""
+        if name and not os.environ.get(name):
+            add(head, "Keys in your agent", f"none, {name} isn't set", "IdentityAgent", "ssh finds the agent by that variable, and "
+                "it isn't set in this terminal. " + FIELD["identityagent"].help)
+        elif socket and socket.lower() != "none":
+            socket = os.environ[name] if name else socket
             gone = socket.startswith(("/", "~")) and key_missing(socket)
             add(head, "Keys in your agent", "first, but only the ones below" if only else "first, all of them",
                 "IdentityAgent", "Keys ssh-agent or your password manager holds go before the files, the ones listed "

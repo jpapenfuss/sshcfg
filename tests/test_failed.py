@@ -283,6 +283,16 @@ class ReadTests(unittest.TestCase):
         self.assertNotIn("password", said)
         self.assertEqual(tries[0].key, "identityfile")
 
+    def test_a_key_we_only_have_half_of(self):
+        taken = AUTH + "debug1: Server accepts key: /k/a ED25519 " + OLD + "\n"
+        for line, want in (("no such identity: /k/a: No such file or directory", "private half isn't there"),
+                           ('Load key "/k/a": invalid format', "can't read the private half"),
+                           ("identity_sign: private key /k/a contents do not match public", "not the public half")):
+            said = words(read(hello() + taken + line + "\n" + denied()))[0]
+            self.assertIn(want, said)
+            self.assertNotIn("passphrase", said)
+        self.assertIn("needs its passphrase", words(read(hello() + taken + denied()))[0])
+
     def test_old_key_from_a_command(self):
         self.assertIsNone(read(hello() + changed("KnownHostsCommand-HOSTNAME")).known)
 

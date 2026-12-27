@@ -65,7 +65,7 @@ class ReadTests(unittest.TestCase):
                             ("-o 'Port 23' -o user=jo", {"port": ["23"], "user": ["jo"]}),
                             ('-o "ProxyCommand=nc -x \'a b\' %h %p"', {"proxycommand": ["nc -x 'a b' %h %p"]}),
                             ("-J a,b:23 -o ProxyCommand=x", {"proxyjump": ["a,b:23"]}),
-                            ("-o Ciphers=aes128-ctr -c x", {"Ciphers": ["aes128-ctr"]}),
+                            ("-o Ciphers=aes128-ctr -c x", {"Ciphers": ["x"]}),
                             ("-g -M -S ~/s", {"GatewayPorts": ["yes"], "controlmaster": ["yes"], "controlpath": ["~/s"]})):
             for text in (f"ssh {flags} h", f"ssh h {flags}"):
                 self.assertEqual(options(text), {"hostname": ["h"], **want}, text)
@@ -381,6 +381,22 @@ class PasteTests(EditCase):
         t.wait_for("Private keys ~/.ssh/aws.pem")
         t.wait_for("gone.pem")
         self.assertIn("Left out", t.redraw())
+
+    def test_paths_from_this_folder(self):
+        here = os.getcwd()
+        with tempfile.TemporaryDirectory() as home:
+            folder = os.path.join(os.path.realpath(home), "100%")
+            os.mkdir(folder)
+            for name in ("k.pem", "k.crt", "known"):
+                write(os.path.join(folder, name), "x")
+            os.chdir(folder)
+            self.addCleanup(os.chdir, here)
+            login = m.read_command("ssh -i k.pem -o CertificateFile=k.crt -o UserKnownHostsFile=known h")
+            got = m.App.usable(mock.Mock(hidden=set()), login, True).options
+            os.chdir(here)
+        for key, name in (("identityfile", "k.pem"), ("certificatefile", "k.crt"), ("userknownhostsfile", "known")):
+            values = next(v for k, v in got.items() if k.lower() == key)
+            self.assertEqual(values, [os.path.join(folder, name).replace("%", "%%")])
 
     def test_option_ssh_does_not_have(self):
         t = self.start()

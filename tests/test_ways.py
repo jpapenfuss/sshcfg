@@ -302,6 +302,23 @@ class OfferedTests(WaysCase):
             self.assertEqual(re.findall(r"Offering public key: \S*/(\S+)", run.stderr), want, run.stderr)
 
 
+class CertificateTests(WaysCase):
+    def test_the_keys_own_certificate_stays(self):
+        path = {}
+        for name in ("ca", "id_a", "id_b"):
+            path[name] = os.path.join(self.dir, name)
+            subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path[name]], check=True)
+        for name in ("id_a", "id_b"):
+            subprocess.run(["ssh-keygen", "-q", "-s", path["ca"], "-I", "x", path[name] + ".pub"], check=True)
+            os.rename(path[name] + "-cert.pub", f"{self.dir}/{name}.crt")
+        text = f"Host web1\n  IdentityFile {path['id_a']}\n  CertificateFile {self.dir}/id_a.crt\n" \
+            f"Host *\n  IdentityFile {path['id_b']}\n  CertificateFile {self.dir}/id_b.crt\n"
+        args = " ".join(self.ways(text).plan(m.Way(key=path["id_a"])).args)
+        self.assertIn("id_a.crt", args)
+        self.assertNotIn("id_b", args)
+        self.assertNotIn(".crt", " ".join(self.ways(text).plan(m.Way(key=path["ca"])).args))
+
+
 class ScreenTests(EditCase):
     def open(self, text: str = CONFIG, host: str = "web1", **env: str) -> Tui:
         """In the menu for connecting another way."""

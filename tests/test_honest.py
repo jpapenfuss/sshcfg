@@ -127,8 +127,16 @@ class CommandTests(unittest.TestCase):
 
     def test_redirects_dont_end_it(self):
         for text in ("ssh 2>/dev/null bob@foo", "ssh >log -p 22 bob@foo", "ssh bob@foo 2>&1 uptime",
-                     "ssh bob@foo > log-$(date +%F).txt", "ssh bob@foo > a,b"):
+                     "ssh bob@foo > log-$(date +%F).txt", "ssh bob@foo > a,b",
+                     'ssh bob@foo uptime > "my log.txt"', "ssh > 'my log.txt' bob@foo", "ssh bob@foo > my\\ log.txt"):
             self.assertEqual(m.read_command(text).name, "foo", text)
+
+    def test_the_last_flag_wins(self):
+        got = m.read_command("ssh -S a -S /b -c x,y -c aes256-ctr -M -M -R /tmp/r.sock foo").options
+        self.assertEqual((got["controlpath"], got["Ciphers"], got["controlmaster"], got["remoteforward"]),
+                         (["/b"], ["aes256-ctr"], ["ask"], ["/tmp/r.sock"]))
+        self.assertEqual(m.read_command("ssh -l a -l b foo").options["user"], ["a"])
+        self.assertEqual(m.read_command("ssh ssh://al+x@foo").options["user"], ["al x"])
 
     def test_an_empty_bind_address(self):
         self.assertEqual(m.tidy_forward(":80:db:80"), ":80 db:80")

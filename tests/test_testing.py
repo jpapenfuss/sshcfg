@@ -149,6 +149,13 @@ class VerdictTests(unittest.TestCase):
                           {"j": {"controlmaster": ["auto"], "controlpath": ["/nowhere/at/all/x"]}})
         self.assertEqual(m.judge_test(done, "", plan).key, "proxyjump")
 
+    def test_half_a_key(self):
+        taken = "debug1: Server accepts key: /k ED25519 SHA256:abc explicit\r\n"
+        for line, text in (("no such identity: /k: No such file or directory", "private key missing"),
+                           ("identity_sign: private key /k contents do not match public", "wrong .pub file")):
+            v = self.judge(self.MET + taken + line + "\r\nu@x: Permission denied (publickey).\r\n")
+            self.assertEqual((v.kind, v.text), ("fails", text))
+
     def test_keys_left_out(self):
         for line in ("send_pubkey_test: no mutual signature algorithm",
                      "Skipping ssh-rsa key /k - corresponding algorithm not in PubkeyAcceptedAlgorithms"):
