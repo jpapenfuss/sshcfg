@@ -50,6 +50,7 @@ class FileCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = os.path.realpath(tmp.name)
         self.path = os.path.join(self.dir, ".ssh", "config")
+        self.addCleanup(os.umask, os.umask(0o022))  # with 002 a group could write, and as root that counts
 
     def store(self) -> m.Store:
         s = m.Store(self.path)
