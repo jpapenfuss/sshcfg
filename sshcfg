@@ -2694,7 +2694,8 @@ class OrderCheck:
                         for b in self.within(s.doc):
                             if b.kind == "preamble" or b.kind == "host" and host_matches(b.patterns, name):
                                 walk(b)
-                elif adds_up(line.key) or self.slot(line) not in out:
+                elif beats(line, line) and (adds_up(line.key) or self.slot(line) not in out or
+                                            not beats(out[self.slot(line)][0], line)):
                     lines = out.setdefault(self.slot(line), [])
                     if line.key not in ("identityfile", "certificatefile") or not any(
                             share_value(ln) == share_value(line) for ln in lines):  # ssh skips a key it already has
@@ -5654,7 +5655,8 @@ def _find_ignored(s: Survey, outdated: set[str]) -> Iterator[Finding]:
 
             def join(doc: Document, same: list[Line] = same) -> None:
                 """Put all the values on the first line and drop the others."""
-                _swap(same[0], " ".join(ln.value for ln in same))(doc)
+                whole = _shared_line(same, " ".join(ln.value for ln in same))
+                doc.lines[doc.lineno(same[0]) - 1] = parse_line(same[0].indent + whole + same[0].eol)
                 for ln in same[1:]:
                     drop_line(doc, ln)
             alone = next((v for ln in same for v in split_args(ln.value) if v.lower() in ("any", "none")), None)
@@ -5701,10 +5703,16 @@ def _find_names(s: Survey) -> Iterator[Finding]:
         assert b.header  # every host has one
         place, name = [s.place(b.header, "host")._replace(text=b.header.raw.strip())], " ".join(b.patterns)
         if all(p.startswith("!") for p in b.patterns):
-            yield Finding(True, name, "applies to no host at all",
-                          "Names with ! only take hosts out of what the others on the line cover, and there are no others.",
-                          place, Fix("adds * for every host but these", "Added *",
-                                     _swap(b.header, f"* {b.header.value}")))
+            but = ["*"] + ["!" + n.lstrip("!") for p in b.patterns for n in p.split(",") if n.lstrip("!")]
+            tried = Document(list(s.doc.lines))
+            everyone = _swap(b.header, " ".join(map(quote_arg, but)))
+            everyone(tried)
+            now = Survey(tried, [])  # it can beat what hosts further down set themselves
+            hurt = {id(ln) for ln, _ in now.ignored()} - {id(ln) for ln, _ in s.ignored()}
+            why = "Names with ! only take hosts out of what the others on the line cover, and there are no others."
+            yield Finding(True, name, "applies to no host at all", why + (
+                " Add * to it for every host but these, and move it below the hosts, or it overrides what they set." if hurt else ""),
+                          place, None if hurt else Fix("adds * for every host but these", "Added *", everyone))
         elif any("," in p for p in b.patterns):
             names = [n for p in b.patterns for n in p.split(",") if n]
 
@@ -7698,7 +7706,7 @@ class Ledger:
     def gets(self, name: str) -> GETS:
         """What counts for name. Two configs where this is the same do the same for it."""
         out: dict[str, list[Got]] = {}
-        done = set()
+        done: dict[str, Line] = {}
         for _, line, when in self.lines(name):
             if line.kind == "header":  # what it asks about has to be the same at this point
                 for key in match_asks(line):
@@ -7710,17 +7718,17 @@ class Ledger:
                 continue
             key = share_key(line)
             entry = when, line.key, share_value(line)
-            if key in done or (key in ("identityfile", "certificatefile") and entry in out.get(key, [])):
+            if not beats(line, line) or key in done and beats(done[key], line) or (key in ("identityfile", "certificatefile") and entry in out.get(key, [])):
                 continue  # ssh skips a key it already has
             out.setdefault(key, []).append(entry)
             if not when and not adds_up(line.key):
-                done.add(key)
+                done.setdefault(key, line)
         return {k: tuple(v) for k, v in out.items()}
 
     def winner(self, name: str, key: str) -> tuple[Block, Line] | None:
         """The line that settles an option for name, not counting Match. key is share_key()'s."""
         return next(((b, ln) for b, ln, when in self.lines(name)
-                     if not when and ln.kind == "option" and share_key(ln) == key), None)
+                     if not when and ln.kind == "option" and share_key(ln) == key and beats(ln, ln)), None)
 
 
 Changed = Dict[str, List[str]]  # names to the options that wouldn't be the same
@@ -7850,11 +7858,11 @@ class Common(NamedTuple):
     why: str = ""  # why it can't be shared, if that's clear already
 
 
-def _shared_line(lines: list[Line]) -> str:
-    """One line for several that say the same. The comments behind them all come along."""
+def _shared_line(lines: list[Line], value: str = "") -> str:
+    """One line for several that say the same, or with this value. The comments behind them all come along."""
     said = dict.fromkeys(ln.trail.strip().lstrip("#").strip() for ln in lines)
     comment = "; ".join(c for c in said if c)
-    return f"{lines[0].keyword}{lines[0].sep or ' '}{lines[0].value}" + (f" # {comment}" if comment else "")
+    return f"{lines[0].keyword}{lines[0].sep or ' '}{value or lines[0].value}" + (f" # {comment}" if comment else "")
 
 
 def common_settings(blocks: list[Block]) -> list[Common]:
@@ -8013,6 +8021,7 @@ def uses_from(ledger: Ledger, block: Block, name: str) -> list[Line]:
             continue
         key = share_key(line)
         if id(line) in mine and (key not in seen or adds_up(line.key)):
+            mine.discard(id(line))  # ssh can go over the config twice
             out.append(line)
         if not when:
             seen.add(key)
@@ -8237,13 +8246,36 @@ class Store:
         self.target = os.path.realpath(self.path)
         self.dir, self.name = os.path.split(self.target)
 
+    def follow(self) -> bool:
+        """Go along if the link to the file points elsewhere by now, working copy and all. True if it did."""
+        was, old = self.target, self.copy
+        self.resolve()
+        if self.target == was:
+            return False
+        with signals_held():
+            try:
+                with open(old, "rb") as f:
+                    data = f.read()
+                usable = os.path.isdir(self.dir) and os.access(self.dir, os.W_OK | os.X_OK)
+                self._publish(data, self.dir if usable else None)
+            except OSError:
+                self.copy = old  # still good where it is
+                return True
+            for path in (old, self._base(old)):
+                with suppress(OSError):
+                    os.unlink(path)
+        return True
+
     def _read(self) -> bytes | None:
         """The live file, None if there is none. Any other trouble is an OSError."""
         try:
-            with open(self.path, "rb") as f:
-                return f.read()
+            fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)  # or a fifo that took its place would hang us
         except FileNotFoundError:
             return None
+        with os.fdopen(fd, "rb") if not stat.S_ISDIR(os.fstat(fd).st_mode) else open(self.path, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise OSError(errno.EINVAL, "not a regular file", self.path)
+            return f.read()
 
     def live(self) -> bytes:
         """What's on disk right now. A missing file counts as empty, gone() can tell."""
@@ -8478,6 +8510,7 @@ class Store:
         with signals_held():
             if not self.finished:
                 with suppress(OSError):
+                    self.follow()  # the next session looks there
                     with open(self.copy, "rb") as f:
                         kept = f.read() != self.original
                     if kept:
@@ -8582,7 +8615,10 @@ class Store:
                         continue
                     old = Leftover(path, self._slurp(fd), self._old_base(path), os.fstat(fd).st_mtime, fd)
                     if old.data in (old.base, self.original):
-                        self.forget(old)  # nothing in it to lose
+                        if Journal.names(self.target):
+                            self.release(old)  # taking that save back would make this the only one with its edits
+                        else:
+                            self.forget(old)  # nothing in it to lose
                     else:
                         found.append(old)
         return sorted(found, key=lambda o: -o.when), busy, unsure
@@ -8840,6 +8876,23 @@ class Journal:
         return os.path.join(folder, f"save-{hashlib.sha256(os.fsencode(config)).hexdigest()[:24]}.journal")
 
     @classmethod
+    def names(cls, path: str) -> bool:
+        """Whether a save got cut off that had this file in it, with whatever config. path is a real one."""
+        for name in glob.glob(os.path.join(glob.escape(os.path.dirname(cls.name(path))), "save-*.journal")):
+            try:
+                fd = Store._open_ours(name)
+                try:
+                    if any(f["path"] == path for f in json.loads(Store._slurp(fd))["files"]):
+                        return True
+                finally:
+                    os.close(fd)
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, KeyError, TypeError):
+                return True  # can't tell
+        return False
+
+    @classmethod
     def start(cls, store: Store, swaps: list[Swap]) -> Journal:
         """Write a new one, whole and locked. store is the main config's. From here on the save counts as decided."""
         files = [{"path": s.path, "old": None if s.old is None else base64.b64encode(s.old).decode(),
@@ -9047,7 +9100,12 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
                     journal.settle(False)
                 except OSError as e:
                     journal.release()
-                    if {"old", "new"} <= {state for _, state in journal.states()}:
+                    try:
+                        cut = {"old", "new"} <= {state for _, state in journal.states()}
+                    except OSError:
+                        raise SaveCutOff("some files may be saved and others not, and sshcfg can't read them anymore: "
+                                         f"{e.strerror}") from e
+                    if cut:
                         raise SaveCutOff(f"only some files got saved, and putting them back failed: {e.strerror}") from e
             for backup in filter(None, backups):
                 with suppress(OSError):
@@ -9259,6 +9317,17 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
     for name, n in named.items():  # both moved it
         if n > max(h[name] for h in had_named):
             raise Clash(name)
+    # the first value wins, so nobody gets to the other side of a shared block without somebody meaning it
+    now = pieces(doc)
+    spots = [{p.name: n for n, p in enumerate(ps) if p.block} for ps in (*sides, now)]
+    for w in now:
+        if not w.block or w.block.kind == "preamble" or w.block.patterns and all(map(is_concrete, w.block.patterns)):
+            continue
+        for p in now:
+            if p.block and p.name != w.name and all(p.name in s and w.name in s for s in spots) and \
+                    (spots[2][p.name] < spots[2][w.name]) not in [s[p.name] < s[w.name] for s in spots[:2]] and \
+                    (w.block.kind == "match" or any(host_matches(w.block.patterns, q) for q in p.block.patterns)):
+                raise Clash(p.name)
     # a heading goes with the host below it, and both can have put another one first
     groups, had_groups = Counter(group_titles(doc)), [Counter(group_titles(d)) for d in docs]
     for title, n in groups.items():
@@ -9560,10 +9629,17 @@ def put_back(doc: Document, old: Document, index: int, more: Iterable[str] = ())
                 names = [p for p in shared.patterns if p == name or p in same.patterns]
                 doc.lines[same.start] = same.header.with_value(" ".join(map(quote_arg, names)))
     _put_block(doc, old, index, [])  # after its lists are back to what they were, it can go by those
+    above: dict[str, int] = {}  # lines that went in at the top so far
     for name, shared in missing:
         at = own_block(doc, name, more).index
         for ln in uses_from(Ledger(old, []), shared, name):
-            _insert(doc, doc.blocks()[at].end, ln.raw.rstrip("\r\n"))
+            own = doc.blocks()[at]
+            if shared.index < index and own.start is not None:  # what came first still has to, but below the note
+                spot = own.start + 1 + sum(x in doc.lines[own.start + 1:own.end] for x in note_lines(doc, own))
+                _insert(doc, spot + above.get(name, 0), ln.raw.rstrip("\r\n"))
+                above[name] = above.get(name, 0) + 1
+            else:
+                _insert(doc, own.end, ln.raw.rstrip("\r\n"))
 
 
 def not_as_before(old: Ledger, now: Ledger, name: str) -> list[str]:
@@ -10781,8 +10857,23 @@ class App:
             if folder:
                 shutil.rmtree(folder, ignore_errors=True)
 
+    def follow_links(self) -> bool:
+        """Go along with the links to our files, somebody can point them elsewhere. True if one did."""
+        moved = self.config.follow()
+        for path, store in list(self.stores.items()):
+            if not store.follow():
+                continue
+            moved = True
+            if store.target not in self.stores:  # else it's one we have already, and saving compares
+                self.stores = {store.target if s is store else p: s for p, s in self.stores.items()}
+                self.files[store.target] = self.files.pop(path)
+        if moved:
+            self.note_files()
+        return moved
+
     def refresh_rows(self) -> None:
         """Read the includes and work out the rows again, after any change to doc.lines. Keeps focus and marks."""
+        self.follow_links()
         self.sources: list[Source] = load_includes(self.main, os.path.join(ssh_home(), ".ssh"), self.read_file)[0]
         old, self.rows = self.rows, host_rows(self.main, self.sources)
         self.locks = {}
@@ -11982,6 +12073,8 @@ class App:
         True if the file now has everything, also when there was nothing to save. False if they backed out,
         ssh rejects it or it can't be written, and the edits are still here then.
         """
+        if self.follow_links():
+            self.refresh_rows()
         todo = [(s, d) for s, d in self.open_files() if s.modified(d) or s.gone()]
         if not todo:
             behind = next(((s, d) for s, d in self.open_files() if self.look(s)), None)
@@ -12016,7 +12109,8 @@ class App:
         try:
             for store, doc in list(todo):
                 if os.path.exists(store.path) and store.live() == doc.to_bytes():
-                    store.rebase(doc.to_bytes())
+                    if not Journal.names(store.target):  # else that save can still be taken back
+                        store.rebase(doc.to_bytes())
                     todo.remove((store, doc))
             if not todo:
                 self.saved_all()
@@ -12176,6 +12270,8 @@ class App:
 
         typing: they're in the middle of a word, so don't ask anything now.
         """
+        if self.follow_links():
+            self.refresh_rows()
         if len(self.layers) > 1:
             # a form can't have its block swapped out from under it, so only say it
             for store, _ in self.open_files() if self.started and not self.note else []:
@@ -14368,6 +14464,11 @@ class App:
         ok = self.apply(change, alias, f"{names} on {self.where(index, alias)}")
         if ok and options.get("proxyjump"):
             self.check_jump(options["proxyjump"][0])
+        for key in _NOT_YET & options.keys() if ok and not self.note else ():
+            block = self.block(self.doc, index)
+            value, where = inherited(self.doc, block, key, alias, self.near(self.doc, block, alias))
+            if [v.lower() for v in options[key]] == ["none"] and value:
+                self.message(f"To ssh none is the same as not set here, so it still uses {value[0]} from {where}. 0 turns it off.")
         return ok
 
     def where(self, index: int | None, alias: str | None) -> str:
@@ -14903,7 +15004,7 @@ class App:
                     notes.append(f"{new[0]} still connects to {old[0]}.")
                 elif to:
                     notes.append(f"{_spot(to[0])} sets another address for {new[0]} though, {to[1].value}.")
-                elif bare:
+                elif bare and not self.ledger().winner(new[0], "hostname"):
                     notes.append(f"{new[0]} has no address, so ssh looks for {new[0]} now and not {old[0]}.")
                 other = self.by_name(was_by, old[0], new[0], bool(stay)) if len(old) == len(new) == 1 else ""
                 if wide:
@@ -14932,11 +15033,17 @@ class App:
         if at and "hostname" not in found and "%h" in at[1].value:
             a, b = (_decode(at[1], "single").replace("%h", n) for n in (old, new))
             said.append(f"{new} connects to {b}, {old} to {a}.")
-        words = ("originalhost",) if at else ("originalhost", "host")
+        early: set[int] = set()  # Match blocks behind the line that sets the address, their host goes by that
+        address = False
+        for _, line, when in after.lines(new):
+            if line.kind == "header" and address:
+                early.add(id(line))
+            address = address or line.key == "hostname" and not when
         for doc in [self.main] + [s.doc for s in self.sources]:
             for m in doc.blocks():
                 if m.kind != "match" or not m.header or not any(
-                        host_matches(p, old) != host_matches(p, new) for p in match_names(m.header, words)):
+                        host_matches(p, old) != host_matches(p, new) for p in match_names(
+                            m.header, ("originalhost",) if id(m.header) in early else ("originalhost", "host"))):
                     continue
                 first = [after.winner(new, share_key(ln)) for ln in m.options if ln.key != "include" and not adds_up(ln.key)]
                 if m.options and not (len(first) == len(m.options) and all(

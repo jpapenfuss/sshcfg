@@ -63,6 +63,33 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(read(real), NEW)
         self.assertTrue(re.match(re.escape(self.dir) + r"/dots/\.sshconf\.bak-", backup))
 
+    def test_link_that_goes_elsewhere(self):
+        for name in ("A", "B"):
+            write(f"{self.dir}/{name}/config", f"Host {name}\n")
+        link = f"{self.dir}/link"
+        os.symlink("A/config", link)
+        s = m.Store(link)
+        s.write(doc("Host mine\n"))
+        self.assertFalse(s.follow())
+        os.unlink(link)
+        os.symlink("B/config", link)
+        self.assertTrue(s.leave())
+        self.assertEqual(os.listdir(f"{self.dir}/A"), ["config"])
+        again = m.Store(link)
+        self.addCleanup(again.close)
+        found = again.leftovers()[0]
+        self.assertEqual([(o.data, o.base) for o in found], [(b"Host mine\n", b"Host A\n")])
+        for old in found:
+            again.forget(old)
+
+    def test_fifo_in_its_place(self):
+        path = write(f"{self.dir}/c", "Host a\n")
+        s = m.Store(path)
+        self.addCleanup(s.close)
+        os.unlink(path)
+        os.mkfifo(path)
+        self.assertRaises(OSError, s.live)
+
     def test_missing_directory(self):
         path = os.path.join(self.dir, "ssh", "config")
         s = self.store(path)

@@ -72,6 +72,16 @@ class IgnoredTests(Case):
         self.one("Host x\n  ConnectTimeout 5\n  ConnectTimeout 6\n")
         self.one("Host x\n  RekeyLimit 1G 1h\n  RekeyLimit 2G\n")
 
+    def test_everyone_but_these(self):
+        self.assertEqual(self.fixed("Host !web1,web2\n  User x\n"), "Host * !web1 !web2\n  User x\n")
+        f = self.one("Host !gw\n  User deploy\nHost web\n  User admin\n")
+        self.assertIsNone(f.fix)
+        self.assertIn("below the hosts", f.why)
+
+    def test_one_line_keeps_the_comments(self):
+        self.assertEqual(self.fixed("Host a\n  SetEnv A=1  # one\n  SetEnv B=2 # ask Bob\n"),
+                         "Host a\n  SetEnv A=1 B=2 # one; ask Bob\n")
+
     def test_percent_in_a_command(self):
         self.assertEqual(self.fixed("Host x\n  ProxyCommand sh -c 'date +%s; nc %h %p 100%%'\n"),
                          "Host x\n  ProxyCommand sh -c 'date +%%s; nc %h %p 100%%'\n")

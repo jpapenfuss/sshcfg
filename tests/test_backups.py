@@ -77,6 +77,12 @@ class PutBackTests(unittest.TestCase):
         old = "Host w*\n  User u\n\nHost web3\n  Port 1\n"
         self.assertEqual(put_back("Host w*\n  User u\n", old, "web3"), old)
 
+    def test_shared_keys_that_are_gone_come_first_again(self):
+        old = "Host pi web\n  IdentityFile shared\n\nHost web\n  Port 5\n\nHost pi\n  # note\n  IdentityFile own\n"
+        now = doc("Host web\n  Port 5\n")
+        m.put_back(now, doc(old), next(b.index for b in doc(old).blocks() if b.patterns == ["pi"]))
+        self.assertEqual(now.to_bytes().decode(), "Host web\n  Port 5\n\nHost pi\n  # note\n  IdentityFile shared\n  IdentityFile own\n")
+
     def test_alias_went_to_another_block(self):
         self.assertEqual(put_back("Host a new\n  Port 9\n", "Host a b\n  Port 1\n", "a"),
                          "Host a b\n  Port 1\n\nHost new\n  Port 9\n")

@@ -180,6 +180,23 @@ class SaveTests(JournalCase):
         self.assertEqual(journal.settle(False), [])
         self.assertEqual(self.now(), OLD)
 
+    def test_cant_even_look_anymore(self):
+        real = m._read_or_none
+        broken = []
+
+        def read_or_none(path: str) -> bytes | None:
+            if broken:
+                raise OSError(errno.EIO, "Input/output error")
+            return real(path)
+
+        def move(temp: str, path: str) -> None:
+            if path.endswith("/home"):
+                broken.append(path)
+                raise OSError(errno.EIO, "Input/output error")
+            os.replace(temp, path)
+        with mock.patch.object(m, "_read_or_none", read_or_none), mock.patch.object(m.Store, "_move", staticmethod(move)):
+            self.assertRaisesRegex(m.SaveCutOff, "may be saved", self.save)
+
     def test_not_over_an_unfinished_one(self):
         write(self.journal, "{}")
         with self.assertRaises(m.SaveCutOff):
@@ -206,6 +223,14 @@ class SaveTests(JournalCase):
 
 
 class KilledTests(JournalCase):
+    def cut_off(self, finish: int) -> None:
+        """A save that got through that many files."""
+        config = m.Store(f"{self.dir}/config")
+        self.addCleanup(config.close)
+        m.Journal.start(config, [m.Swap(f"{self.dir}/{n}", OLD[n].encode(), NEW[n].encode(), 0o600) for n in ORDER]).release()
+        for n in ORDER[:finish]:
+            write(f"{self.dir}/{n}", NEW[n])
+
     def test_killed_at_any_line(self):
         for finish in (True, False):
             seen = set()
@@ -254,6 +279,24 @@ class KilledTests(JournalCase):
                         journal.settle(again)
                     self.assertIn(self.now(), (OLD, NEW), n)
                     self.assertEqual(self.files("journal"), [])
+
+    def test_edits_stay_while_a_save_can_be_taken_back(self):
+        work = self.stores()[0]
+        work[0].write(work[1])
+        work[0]._unlock()  # died
+        self.cut_off(finish=1)
+        again = m.Store(f"{self.dir}/work")
+        self.assertEqual(again.leftovers()[0], [])
+        again.close()
+        journal = self.find()
+        assert journal
+        journal.settle(False)
+        again = m.Store(f"{self.dir}/work")
+        self.addCleanup(again.close)
+        found = again.leftovers()[0]
+        self.assertEqual([o.data.decode() for o in found], [NEW["work"]])
+        for old in found:
+            again.forget(old)
 
     def test_somebody_elses_change_stays(self):
         for finish, want in ((True, NEW), (False, OLD)):

@@ -55,6 +55,21 @@ class SaveTests(IncludedCase):
         self.assertEqual(t.wait_exit(), 0)
         self.assertEqual(self.ours(), [])
 
+    def test_link_that_goes_elsewhere(self):
+        a, b = (write(os.path.join(self.home, n, "work"), WORK) for n in "ab")
+        link = os.path.join(self.home, "work")
+        os.symlink(a, link)
+        t = self.start(f"Include {link}\n\nHost a\n  Port 5\n")
+        self.change(t, "db2", "Port", "22")
+        os.unlink(link)
+        os.symlink(b, link)
+        self.change(t, "db1", "Port", "23")
+        t.send("s", "~/b/work")
+        t.send("y", "Saved.")
+        self.assertEqual(read(a), WORK)
+        self.assertIn("Port 22", read(b))
+        self.assertIn("Port 23", read(b))
+
     def test_both_files_at_once(self):
         t = self.both()
         self.change(t, "db2", "Port", "22")

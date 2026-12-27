@@ -122,6 +122,11 @@ class MergeTests(unittest.TestCase):
         wild, new = "Host *.corp\n  User old\n", "Host *.corp\n  User new\n"
         self.clash("\n".join((A, wild, B, C)), "\n".join((wild, A, B, C)), "\n".join((A, B, C, new)), "*.corp")
 
+    def test_nobody_lands_behind_the_defaults(self):
+        def config(*names: str) -> str:
+            return "".join({"b": "Host b\n  Port 2\n", "*": "Host *\n  Port 9\n"}.get(n, f"Host {n}\n  User {n}\n") for n in names)
+        self.clash(config(*"cbde*"), config(*"cdeb*"), config(*"cb*de") + "\n\nHost t2\n  Port 22\n", "b")
+
     def test_same_heading_twice(self):
         base = "Host z\n\n#### WEB ####\nHost a\n"
         self.clash(base, base.replace("####\nHost", "####\nHost b\n\nHost"), base.replace("####\nHost", "####\nHost c\n\nHost"),
