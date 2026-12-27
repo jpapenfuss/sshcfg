@@ -457,6 +457,54 @@ class ScreenTests(EditCase):
         t.send("id_work\r", "[*] id_work")
         self.assertEqual(t.redraw().count("[*] "), 1)
 
+    def test_a_certificate_goes_out_with_its_key(self):
+        path, ca = keygen(self.ssh_dir + "/id_cert"), keygen(self.home + "/ca")
+
+        def sign(name: str) -> None:
+            subprocess.run(["ssh-keygen", "-q", "-s", ca, "-I", name, "-n", "me", path + ".pub"], check=True, stdin=subprocess.DEVNULL)
+        sign("day1")
+        sock = self.agent()
+        t = self.keys("Host a\n  IdentityFile ~/.ssh/id_cert\n", SSH_AUTH_SOCK=sock)
+        self.pick(t, "id_cert", "a")
+        t.wait_for("Added id_cert")
+        self.assertEqual(len(self.held(sock).splitlines()), 2)
+        sign("day2")  # the agent still has the old one
+        t.send("a", "Took id_cert out")
+        self.assertIn("no identities", self.held(sock))
+
+    def test_somebody_elses_pub_twice(self):
+        path, spare = keygen(self.ssh_dir + "/id_a"), keygen(self.home + "/b")
+        os.replace(spare + ".pub", path + ".pub")
+        sock = self.agent()
+        t = self.keys("Host a\n  IdentityFile ~/.ssh/id_a\n", SSH_AUTH_SOCK=sock)
+        self.pick(t, "id_a", "a")
+        t.wait_for("id_a.pub belongs to another key")
+        t.send("a", "Took id_a out")
+        self.assertIn("no identities", self.held(sock))
+
+    def test_what_copying_does_to_a_key(self):
+        path = keygen(self.ssh_dir + "/id_a")
+        with open(path, "rb") as f:
+            good = f.read()
+        for data, why in ((good, ""), (good + b"\nmore\n", ""), (good[:len(good) // 2], "cut off"), (good.replace(b"\n", b" "), "all on one line"),
+                          (good.rstrip(b"\n") + b" \n", "a space behind"), (good.rstrip(b"\n"), "line break at the end")):
+            with self.subTest(why):
+                write(path, data)
+                self.assertIn(why, m.key_damage(path, m.key_head(path)) or "")
+                self.assertEqual(bool(why), bool(m.key_damage(path, m.key_head(path))))
+                run = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True, stdin=subprocess.DEVNULL)
+                if why != "line break at the end":  # some versions put up with that
+                    self.assertEqual(run.returncode == 0, not why)
+
+    def test_a_pub_thats_not_whole(self):
+        with open(keygen(self.ssh_dir + "/id_a") + ".pub") as f:
+            name, data, _ = f.read().split(" ", 2)
+        self.assertTrue(m.read_public(f"{name}\t{data} me"))
+        for bad in (data[:60], data + "AAAA"):
+            self.assertIsNone(m.read_public(f"{name} {bad} me"))
+            with self.assertRaises(ValueError):
+                m.parse_public_key(f"{name} {bad} me\n".encode())
+
     def test_no_agent(self):
         t = self.keys(SSH_AUTH_SOCK=self.home + "/nothing")
         t.wait_for("Can't reach your ssh-agent")

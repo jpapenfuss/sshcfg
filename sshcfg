@@ -3470,19 +3470,35 @@ class PublicKey(NamedTuple):
         return "-cert-v0" in self.text.partition(" ")[0]
 
 
-def read_public(line: str) -> PublicKey | None:
-    """A line like the one in a .pub file. None if it isn't one."""
-    name, _, rest = line.strip().partition(" ")
-    data, _, comment = rest.strip().partition(" ")
-    try:
-        blob = base64.b64decode(data, validate=True)
-    except (binascii.Error, ValueError):
-        return None
+# how many parts a public key is made of, its type included
+_KEY_PARTS = {"ssh-ed25519": 2, "ssh-rsa": 3, "ssh-dss": 5, "sk-ssh-ed25519@openssh.com": 3, "sk-ecdsa-sha2-nistp256@openssh.com": 4,
+              **{f"ecdsa-sha2-nistp{n}": 3 for n in (256, 384, 521)}}
+
+
+def key_parts(blob: bytes) -> list[bytes]:
+    """What a public key consists of, the type first. Empty if it got cut off or there's more behind it.
+
+    A certificate has plain numbers in between, so there it's only good for the parts up to the key.
+    """
     parts, at = [], 0  # each has its length in front
     while at + 4 <= len(blob):
         size = int.from_bytes(blob[at:at + 4], "big")
         parts.append(blob[at + 4:at + 4 + size])
         at += 4 + size
+    if parts and b"-cert-v0" in parts[0]:
+        return parts
+    whole = at == len(blob) and parts and _KEY_PARTS.get(parts[0].decode("ascii", "replace"), len(parts)) == len(parts)
+    return parts if whole else []
+
+
+def read_public(line: str) -> PublicKey | None:
+    """A line like the one in a .pub file. None if it isn't one."""
+    name, data, comment = (line.split(None, 2) + ["", "", ""])[:3]  # ssh is fine with tabs too
+    try:
+        blob = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    parts = key_parts(blob)
     if len(parts) < 2 or parts[0] != name.encode("utf-8", "replace"):
         return None
     # the number that makes an RSA key is the third part, DSA has it second
@@ -3546,15 +3562,26 @@ def key_damage(path: str, head: bytes) -> str:
 
     Only looks at the end, and never keeps anything of it.
     """
+    if not KEY_HEADER.match(head):
+        return ""
+    if re.match(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*[\w+/]", head):
+        return "It's all on one line, and ssh needs the line breaks it had. Get it again from where you have it."
+    with suppress(OSError), open(path, "rb", buffering=0) as f:
+        f.seek(-min(200, os.fstat(f.fileno()).st_size), os.SEEK_END)
+        if re.fullmatch(rb"[\w+/=\s]*", re.sub(rb"(?s).*-----BEGIN [A-Z0-9 ]*-----", b"", f.read(200))):  # a certificate or anything else behind it is fine
+            return "It got cut off, the line that ends it is missing. Get it again from where you have it."
     if not head.startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"):
-        return ""  # others put up with it
+        return ""  # others put up with the rest
     if b"\r" in head:
         return "It has Windows line ends, which ssh can't read in a key. Get it again without them, or run: " \
             f"perl -pi -e 's/\\r//g' {_shell(tilde(path))}"
     with suppress(OSError), open(path, "rb", buffering=0) as f:
         end = b"-----END OPENSSH PRIVATE KEY-----"
-        f.seek(-len(end), os.SEEK_END)
-        if f.read(len(end)) == end:  # anything behind it is fine with ssh
+        f.seek(-min(200, os.fstat(f.fileno()).st_size), os.SEEK_END)
+        after = f.read(200).partition(end)
+        if after[1] and re.match(rb"[ \t]", after[2]):
+            return "There's a space behind its last line, and with that ssh can't read it. Take it out."
+        if after[1] and not after[2]:  # anything behind it is fine with ssh
             return f"The line break at the end is missing, and without that ssh can't read it. To add it, run: echo >> {_shell(tilde(path))}"
     return ""
 
@@ -10396,6 +10423,8 @@ def parse_public_key(data: bytes) -> KeyToSend:
     if not match or "-cert-" in match[1] or len(blob) < 32 + len(match[1]) or \
             blob[:4 + len(match[1])] != len(match[1]).to_bytes(4, "big") + match[1].encode():
         raise ValueError("isn't a public key, so sshcfg won't send it anywhere")
+    if not key_parts(blob):
+        raise ValueError("isn't whole, part of the key is missing or there's more behind it")
     kind = next((k for k in ("ed25519", "ecdsa", "rsa") if k in match[1]), match[1]).upper()
     digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
     return KeyToSend(keys[0], kind + "-SK" * match[1].startswith("sk-"), f"SHA256:{digest}", len(lines) == 1)
@@ -17252,6 +17281,7 @@ class App:
         at, on = 0, ""  # row and the key it's about, which can move to another section
         floor, ceiling = len(self.undos), (self.redos, len(self.redos))
         learned: dict[str, PublicKey] = {}  # keys without a .pub, once the agent told us
+        other: dict[str | None, PublicKey] = {}  # and the ones with somebody else's .pub
         socket, off = self.key_agent()
         held, silent = agent_keys(socket) if not off else ([], off)
         scanned, keys = None, []
@@ -17265,7 +17295,11 @@ class App:
                 for k in keys:  # one without a .pub goes by its path, that's what ssh-add calls old ones
                     k.public = k.public or learned.get(k.path or "") or next(
                         (h for h in held if k.path and h.comment == k.path and not h.certificate), None)
-                inside = {h.text for h in held}
+                # with only a certificate for a key in there it still logs in, so that's as good as the key
+                plain = [k.public for k in keys if k.public] + [h for h in held if not h.certificate]
+                loaded = {next((p.text for p in plain if signed_for(h, p)), h.text) for h in held}
+                inside = {h.text for h in held} | loaded
+                inside |= {k.public.text for k in keys if k.public and k.path in other and other[k.path].text in inside}
                 titles, lines = self.key_columns(keys, inside)
                 vague = any(k.state == "can't tell" for k in keys)
                 items = [Item([(line, 0), (self.key_users(k), 0)],
@@ -17274,7 +17308,6 @@ class App:
                               clean(k.value.replace("%%", "%")),
                               tail=[(f"  {k.state}", self.bad if k.serious else self.warn)] if k.state else "")
                          for k, line in zip(keys, lines)]
-                loaded = {h.text for h in held if not h.certificate}
                 others = len(loaded - {k.public.text for k in keys if k.public})
                 wide = max(20, self.scr.getmaxyx()[1] - 3)
                 room = min(8, max((len(self.key_help(k, inside, silent, vague)) for k in keys[:50]), default=0))
@@ -17333,7 +17366,7 @@ class App:
                         continue
                     before = inside
                     if now.public and now.public.text in inside:
-                        said = self.agent_drop(now, now.public, socket)
+                        said = self.agent_drop(now, other.get(now.path, now.public), socket)
                     else:
                         said = self.agent_add(now, socket)
                     if said is None:
@@ -17341,6 +17374,7 @@ class App:
                     held, silent = agent_keys(socket)
                     came = [h for h in held if h.text not in before and not h.certificate]
                     if now.path and now.public and len(came) == 1 and came[0].text != now.public.text:
+                        other[now.path] = came[0]
                         self.message(f"Added {now.name}, but {now.name}.pub belongs to another key. ssh goes by the .pub, so "
                                      f"without the agent logins with it fail. Delete the .pub, or make a new one with ssh-keygen -y.")
                         continue
@@ -17349,6 +17383,8 @@ class App:
                     elif now.path and not now.public and said[1]:
                         said = f"Your ssh-agent has {now.name}. Without its .pub there's no telling which one that is " \
                             "in there, so A can't take it out again.", True
+                    elif now.public and said[1] and "out of" not in said[0] and all(h.text != now.public.text for h in held):
+                        said = f"Your ssh-agent has {now.name}, but {now.name}.pub belongs to another key, so A can't take it out again.", True
                     self.message(said[0], good=said[1])
                 elif key in ("y", "Y"):
                     self.send_key(now)
@@ -17376,7 +17412,7 @@ class App:
     @staticmethod
     def key_loads(key: KeyFile) -> bool:
         """Whether ssh-add could do something with it."""
-        return key.path is not None and KEY_HEADER.match(key.head) is not None
+        return key.path is not None and KEY_HEADER.match(key.head) is not None and key.state != "damaged"
 
     @staticmethod
     def key_rows(key: KeyFile) -> list[KeyUse]:
@@ -17614,21 +17650,18 @@ class App:
         return f"Added {key.name} to your ssh-agent. A takes it out again.", True
 
     def agent_drop(self, key: KeyFile, public: PublicKey, socket: str) -> tuple[str, bool] | None:
-        """Take a key out of the agent. The file stays. Returns the same as agent_add()."""
-        temp = path = ""
+        """Take a key out of the agent, certificates for it too. The file stays. Returns the same as agent_add()."""
+        temp = ""
         try:
-            if key.path and load_public(key.path + ".pub") == public:
-                path = key.path
-            else:  # ssh-add wants a public half to go by, so lend it the agent's own
-                temp = scratch_dir()
-                path = os.path.join(temp, "key.pub")
-                with open(path, "x") as f:
-                    f.write(public.text + "\n")
-                path = path[:-len(".pub")]  # or it wouldn't look for the certificate
-                if key.path and os.path.isfile(key.path + "-cert.pub"):  # it went in with that
-                    shutil.copyfile(key.path + "-cert.pub", os.path.join(temp, "key-cert.pub"))
-            out = subprocess.run(["ssh-add", "-d", path], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                 errors="replace", timeout=5, env={**os.environ, "SSH_AUTH_SOCK": socket})
+            # ssh-add wants a file to go by, and the ones on disk can be newer than what the agent has. So lend it the agent's own
+            temp = scratch_dir()
+            paths = []
+            for n, h in enumerate(h for h in agent_keys(socket)[0] if h.text == public.text or signed_for(h, public)):
+                paths.append(os.path.join(temp, f"key{n}"))
+                with open(paths[-1] + ".pub", "x") as f:
+                    f.write(h.text + "\n")
+            out = subprocess.run(["ssh-add", "-d", *paths], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                 errors="replace", timeout=5, env={**os.environ, "SSH_AUTH_SOCK": socket}) if paths else None
         except subprocess.TimeoutExpired:
             self.message("Your ssh-agent doesn't answer.")
             return None
@@ -17638,9 +17671,10 @@ class App:
         finally:
             if temp:
                 shutil.rmtree(temp, ignore_errors=True)
-        if out.returncode:
-            why = next(iter(out.stderr.strip().splitlines()), "")
-            return f"The agent kept {key.name}. ssh-add says: {why}", False
+        left = [h for h in agent_keys(socket)[0] if h.text == public.text or signed_for(h, public)]
+        if left or out and out.returncode:
+            why = next((ln for ln in out.stderr.strip().splitlines() if not ln.startswith("Identity removed")), "") if out else ""
+            return f"The agent kept {key.name}. " + (f"ssh-add says: {why}" if why else "It doesn't say why."), False
         return f"Took {key.name} out of your ssh-agent. The file is still there.", True
 
     # problems
@@ -18722,6 +18756,8 @@ class App:
             why = "ssh-copy-id could mistake another key for this one."
         elif others:
             why = f"ssh-copy-id could mistake {os.path.basename(others[0])} for this one, {alias} uses that too."
+        elif os.path.lexists(pick.path + "-cert.pub") or values.get("certificatefile", ["none"])[0].lower() != "none":
+            why = "ssh-copy-id would take a login with your certificate for one with this key."  # and then not install it
         elif not pick.saved or not pick.public.alone or not os.access(pick.path, os.R_OK) or \
                 not re.fullmatch(r"[\w@+=:,./ -]+", pub):  # it puts the path in an eval, and ssh fills in a %
             why = "ssh-copy-id can't use this key file."

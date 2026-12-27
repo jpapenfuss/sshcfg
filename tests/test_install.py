@@ -297,6 +297,14 @@ class DirectTests(InstallCase):
         t.send("i", "id_work is on web1 now")
         self.assertEqual((self.copies(), self.installed()), ([], self.pub))
 
+    def test_a_certificate_could_fool_it(self):
+        self.copier()
+        write(os.path.join(self.ssh_dir, "id_work-cert.pub"), "x")
+        t = self.begin()
+        t.send("y", "would take a login with your certificate")
+        t.send("i", "id_work is on web1 now")
+        self.assertEqual((self.copies(), self.installed()), ([], self.pub))
+
     def test_another_key_could_fool_it(self):
         self.copier()
         make_key(os.path.join(self.ssh_dir, "id_old"))
