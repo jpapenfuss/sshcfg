@@ -106,7 +106,7 @@ class CheckConfigTests(StartupCase):
         self.ssh('echo "$@" >> "$0.calls"\n')
         self.assertEqual(self.check(), [])
         # they're all alike, so a few tell about the rest
-        self.assertEqual({c.split()[-1] for c in self.calls()}, {"sshcfg-check"} | {f"h{i}" for i in range(m.AT_ONCE)})
+        self.assertEqual({c.split()[-1] for c in self.calls()}, {"sshcfg-check"} | {f"h{i}" for i in range(m.ALIKE)})
 
     def test_every_host_once_theres_trouble(self):
         self.ssh('echo "$@" >> "$0.calls"\ncase "$*" in *h3) echo no h3 >&2; exit 1;; esac\n')
@@ -206,7 +206,7 @@ class ManyKeysTests(StartupCase):
     def test_fingerprints_overlap_and_stay_with_their_key(self):
         self.ssh("")
         os.symlink(STUB, os.path.join(self.bin, "ssh-keygen"))
-        write(os.path.join(self.bin, "ssh.sh"), 'sleep 0.2\necho "256 $(cat "$2") me (ED25519)"\n')
+        write(os.path.join(self.bin, "ssh-keygen.sh"), 'sleep 0.2\necho "256 $(cat "$2") me (ED25519)"\n')
         names = [f"k{i:02}" for i in range(16)]
         for name in names:
             write(os.path.join(self.dir, "keys", name), "-----BEGIN OPENSSH PRIVATE KEY-----\n")

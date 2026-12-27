@@ -12,7 +12,7 @@ import unittest
 from typing import Iterable
 from unittest import mock
 
-from helpers import Tui, doc, load, since, write
+from helpers import STUB, Tui, doc, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -412,7 +412,8 @@ class ScreenTests(EditCase):
         t.send("\r", "stay open until you press Ctrl-C")
 
     def test_sftp(self):
-        os.symlink("/bin/echo", os.path.join(self.bin, "sftp"))  # says its arguments, and that's all we need
+        write(os.path.join(self.bin, "sftp.sh"), 'echo "$@"\n')
+        os.symlink(STUB, os.path.join(self.bin, "sftp"))
         t = self.open()
         self.pick(t, "( ) Browse files")
         t.wait_for("sftp -F ~/.ssh/config -- web1")

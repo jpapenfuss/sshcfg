@@ -4369,6 +4369,7 @@ def days_ago(when: int) -> str:
 # --- talking to ssh ---
 
 SSH_TIMEOUT = 5  # CanonicalizeHostname can sit in DNS
+ALIKE = 8  # hosts of the same kind to ask ssh about, see token_hosts()
 AT_ONCE = min(8, max(4, os.cpu_count() or 1))  # ssh and ssh-keygen we run side by side. They may just be waiting
 
 
@@ -4590,7 +4591,7 @@ def check_config(path: str, doc: Document, agreed: bool | None = None, also: tup
     if docs is None:
         docs = [doc] + [s.doc for s in load_includes(doc, os.path.join(ssh_home(), ".ssh"))[0]]
     docs = list(docs)
-    names = list(dict.fromkeys(token_hosts(docs, AT_ONCE) + [a for a in also if a]))
+    names = list(dict.fromkeys(token_hosts(docs, ALIKE) + [a for a in also if a]))
     written = options_in([doc, *docs])
     more = no_dns(written) if written & set(CANONICAL) and "canonical" not in written else ()
     # several at once, unless that would run their Match exec commands on top of each other

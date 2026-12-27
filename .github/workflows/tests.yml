@@ -17,12 +17,14 @@ concurrency:
 # no artifacts and no caches: there's nothing to build or install, and what fails is in the log
 jobs:
   linux:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.9", "3.x"]  # the oldest we support and the newest there is
+        include:
+          - {python: "3.9", on: ubuntu-24.04}  # the oldest we support. Newer Ubuntus don't have it
+          - {python: "3.x", on: ubuntu-latest}
     steps:
       - uses: actions/checkout@v7
         with:
