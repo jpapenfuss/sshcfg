@@ -283,7 +283,7 @@ class ColorTests(RowCase):
     def color(self, t: Tui, text: str) -> str:
         """The color text is in, as the number the terminal gets."""
         t.redraw()
-        screen = t.out[max(t.out.rfind(b"\x1b[H\x1b[J"), t.out.rfind(b"\x1b[H\x1b[2J")):].decode()
+        screen = t.out[max(t.out.rfind(b"\x1b[H\x1b[J"), t.out.rfind(b"\x1b[H\x1b[2J")):].decode(errors="ignore")  # half a character may still be on its way
         self.assertIn(text, screen)
         return re.findall(r"\x1b\[(3\d|)m", screen[:screen.index(text)])[-1]  # "" is a reset
 

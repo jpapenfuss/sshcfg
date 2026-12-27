@@ -25,6 +25,9 @@ from typing import Any, Callable, Iterable
 
 sys.dont_write_bytecode = True  # no .pyc litter. Too late for this file and the one that imports it, -B gets those too
 
+# a test that forgets to say where our own files go must not end up in the real ones. Nothing can exist below a file
+os.environ["XDG_CONFIG_HOME"] = os.environ["XDG_STATE_HOME"] = "/dev/null/sshcfg-tests"
+
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sshcfg")
 OURS = SCRIPT  # some tests run another one
 
