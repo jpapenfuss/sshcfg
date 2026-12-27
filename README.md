@@ -52,7 +52,7 @@ Each host is one form. Pickers open next to the setting they change, and the bot
 - Keys: [Your keys](#your-keys), [Making a key](#making-a-key), [Logging in without a password](#logging-in-without-a-password)
 - Connecting: [Testing hosts](#testing-hosts), [Connecting another way](#connecting-another-way), [When it doesn't connect](#when-it-doesnt-connect), [What ssh will really do](#what-ssh-will-really-do)
 - Your file: [Undo and changes](#undo-and-changes), [Backups](#backups), [What it does to your file](#what-it-does-to-your-file)
-- The rest: [Command line](#command-line), [Limits](#limits), [Tests](#tests)
+- The rest: [Command line](#command-line), [Limits](#limits), [Tests](#tests), [License](#license)
 
 ## Install
 
@@ -669,6 +669,12 @@ They drive the real program in a pseudo-terminal, with a fake `ssh` for connecti
 
 Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy==2.5.0`, the settings are in `mypy.ini`.
 
+GitHub runs both on every push to `main` and every pull request, on Linux with the oldest and the newest Python. macOS only runs by hand, under Actions, because its minutes cost ten times as much. Nothing gets uploaded or cached.
+
 `tests/ssh_said.json` has what OpenSSH 7.6 to 10.6 really print about broken configs and failed logins, so a change in how sshcfg reads that shows up without having them all installed.
 
 The reasoning behind most decisions is in [the design doc](docs/superpowers/specs/2026-12-24-sshcfg-design.md).
+
+## License
+
+[MIT](LICENSE)
