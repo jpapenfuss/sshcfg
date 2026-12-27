@@ -4,9 +4,10 @@ import os
 import signal
 import tempfile
 import unittest
+from unittest import mock
 from typing import Any
 
-from helpers import Tui, fake_ssh, load, write
+from helpers import Tui, doc, fake_ssh, load, write
 
 m = load()
 
@@ -124,11 +125,27 @@ class ListTests(UiCase):
         t.send("\r")
         t.until(lambda: b"resumed" in t.out and "bastion" in t.screen(), "still stopped")
 
-    def test_remote_failure_does_not_wait(self):
-        t = self.start(FAKE_DO="echo hello", FAKE_RC="1")
+    def test_a_short_session_stays_on_screen(self):
+        # like github, that says who you are and hangs up
+        for status in ("0", "1"):
+            t = self.start(FAKE_DO="echo hello", FAKE_RC=status)
+            t.reads = True
+            t.send("\r")
+            t.until(lambda: b"The connection is closed. Press any key" in t.out, "gone already")
+            self.assertIn("hello", t.screen())
+            self.assertNotIn(b"find out why", t.out)  # that's the server's own status
+            t.send(" ", "bastion")
+
+    def test_a_longer_one_does_not_wait(self):
+        t = self.start(FAKE_DO="echo hello; sleep 5.5", FAKE_RC="1")
         t.send("\r")
-        t.until(lambda: b"hello" in t.out and "bastion" in t.screen(), "list not back")
+        t.until(lambda: b"hello" in t.out and "bastion" in t.screen(), "list not back", 12)
         self.assertNotIn(b"Press any key", t.out)
+
+    def test_how_long_is_short(self):
+        app = mock.Mock(sources=[], main=doc("Host hub\n  User git\nHost up\n  RemoteCommand uptime\nHost web up2\n  User git2\n"
+                                         "  RemoteCommand none\n"))
+        self.assertEqual([m.App.may_flash(app, n) for n in ("hub", "up", "web", "other")], [60, 60, 5, 5])
 
     def test_ctrl_c_stops_ssh_only(self):
         t = self.start(FAKE_DO="echo ready; exec sleep 20")

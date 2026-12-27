@@ -266,6 +266,8 @@ class Term:
 class Tui:
     """sshcfg in a pty, 80x24 to start with. Close it when done, or it keeps running."""
     CLEAR = b"\x1b[H\x1b[J"
+    reads = False  # True to stay on what a short session left on screen, else we press a key there like anybody
+    answered = 0
 
     def __init__(self, config: str, home: str, path_dir: str, args: Iterable[str] = (), **env: str) -> None:
         """Start it with -F config and args. path_dir goes first in PATH, for fake_ssh(). env wins over ours."""
@@ -320,6 +322,10 @@ class Tui:
             alive = self.pump()
             if check():
                 return self.settle()
+            asked = self.out.count(b"The connection is closed. Press any key")
+            if asked > self.answered and not self.reads:
+                self.answered = asked
+                os.write(self.fd, b" ")
             if not alive:
                 break
         raise AssertionError(f"{what}\n--- screen ---\n{chr(10).join(self.lines())}")

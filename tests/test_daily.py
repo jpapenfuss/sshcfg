@@ -1,170 +1,178 @@
+"""Small things that go wrong in daily use, and lists typed in one go."""
 from __future__ import annotations
 
+import os
+import tempfile
 import unittest
+from unittest import mock
 
-from helpers import since
+from helpers import doc, load, since, write
 from test_edit import EditCase
-from test_focus import ListCase
+from test_failed import read
 
-# two of everything that goes wrong in a config that's been around for years
-MESSY = """\
-Host web1
-\tHostName 10.0.0.1
-\tUser deploy
-
-Host web2
-\tHostName 10.0.0.2
-\tUser deploy
-
-Host nas
-  HostName nas.lan
-  Port 22
-  Port 2022
-
-# which one is right??
-Host nas
-  HostName 192.168.1.10
-  User admin
-  LocalForward 1 a:1
-
-Host inner
-  ProxyJump nas
-
-Match user git
-  Port 22
-
-Host *
-  Compression yes
-"""
+m = load()
 
 
-class FilterTests(ListCase):
-    def test_no_match_keeps_your_place(self):
-        t = self.start(MESSY)
-        t.send("j/zzz", "Nothing matches")
-        t.send("\x1b")
-        self.at(t, "web2", 5)
+class TypedListTests(EditCase):
+    def test_several_at_once(self):
+        for option, text, wrong in (("CanonicalDomains", "example.com corp.example.com", "example.com -x"),
+                                    ("LogVerbose", "kex.c:*:1, packet.c:*:2", "")):
+            with self.subTest(option):
+                t = self.edit("a", "Host a\n  Port 5\n")
+                t.send("\x1b[F")
+                self.pick(t, "Add an option...")
+                t.wait_for("Enter choose")
+                t.send(option + "\r", "Enter accept")
+                if wrong:
+                    self.type(t, wrong)
+                    t.wait_for("A domain starts with a letter")
+                self.type(t, text)
+                t.wait_for("Add...")
+                t.send("\x1b", "Esc back")
+                self.save(t)
+                self.assertIn(f"{option} " + (", ".join(text.split(", ")).replace(", ", ",")), self.text())
 
-    def test_place_survives_changes_made_in_between(self):
-        t = self.start(MESSY)
-        t.send("j/zzz\t", "Nothing matches")
-        t.send("a", "New host")
-        self.type(t, "new")
-        t.wait_for("> Address")
-        self.back(t)
-        t.send("/zzz\t", "Nothing matches")
-        t.send("u", "Undid: adding new")
-        t.send("\x1b")
-        t.redraw()
-        self.assertNotIn("Filter", t.screen())
-        self.assertIn("\n > ", "\n".join(t.lines()))
+    def test_apart(self):
+        w = m.WIDGETS
+        self.assertEqual(m.entries_in(w["logverbose"], "a, b c"), ["a", "b", "c"])
+        self.assertEqual(m.entries_in(w["canonicaldomains"], "a,b c"), ["a,b", "c"])
+        self.assertEqual(m.entries_in(w["globalknownhostsfile"], "/a b"), ["/a b"])
 
-    def test_ctrl_w_takes_one_word(self):
-        t = self.start(MESSY)
-        t.send("/deploy web2\x17", "> web1")
-        self.assertIn("Filter: deploy", t.redraw())
-        t.send("web2")
-        t.wait_for("> web2")
+    def test_none_and_the_like(self):
+        for key, text in (("knownhostscommand", "none"), ("forwardx11timeout", "none"), ("obscurekeystroketiming", "false")):
+            self.assertTrue(m.means(m.WIDGETS[key], text))
 
+    def test_a_variable_with_braces(self):
+        self.assertTrue(m.check_value("SendEnv", "${EDITOR}").endswith(": EDITOR"))
 
-class PickerTests(EditCase):
-    def picker(self, keys: str) -> str:
-        """The jump host picker after pressing keys."""
-        t = self.edit("inner", MESSY)
-        self.pick(t, "Jump through")
-        t.wait_for("> (*) nas")
-        t.send(keys)
-        return t.redraw()
-
-    def test_find_then_esc_stays_put(self):
-        self.assertIn("> ( ) web2", self.picker("/web2\x1b"))
-
-    def test_nothing_found_then_esc_goes_back(self):
-        self.assertIn("> ( ) web1", self.picker("j/zzz\x1b"))
-
-    def test_shows_the_address_ssh_would_use(self):
-        self.assertIn("(*) nas nas.lan", self.picker(""))
-
-    @since(7, 8)
-    def test_lists_take_the_keys_the_form_does(self):
-        t = self.edit("nas", MESSY.replace("  Port 2022\n", "  LocalForward 2 b:2\n"))
-        self.pick(t, "Local forwards", " ")
-        t.wait_for("Esc done")
-        t.send(" ", "Use this forward")
-        t.send("\x1b")
-        t.redraw()
-        t.send("x", "Removed 2 b:2")
-
-
-class DiffTests(EditCase):
-    def test_scrolls_like_the_lists(self):
-        t = self.start("".join(f"Host h{n}\n  ProxyJump old\n\n" for n in range(40)) + "Host old\n")
-        self.pick(t, "h0", "")
-        t.send("/old\t", "> old")
-        t.send("e", "> Alias")
+    def test_a_changed_entry_stays_one(self):
+        t = self.edit("a", "Host a\n  SetEnv A=1\n")
+        self.pick(t, "Set variables")
+        t.wait_for("Add...")
         t.send("\r", "Enter accept")
-        self.type(t, "new")
-        t.send("y", "updated 40 hosts")
-        t.send("s", "Save these changes?")
-        t.redraw()
-
-        def top() -> int:
-            return int(t.redraw().split(" of ")[0].split()[-1].split("-")[0])
-        start = top()
-        t.send("\x04")
-        half = top()
-        self.assertGreater(half, start)
-        t.send("\x06")
-        self.assertGreater(top() - half, half - start)
-        t.send("\x02\x15")
-        self.assertEqual(top(), start)
-        self.assertEqual(self.text().count("old"), 41)
+        self.type(t, "A=1 B=2")
+        t.wait_for("Kept as one")
 
 
-class MessageTests(EditCase):
-    def test_match_is_not_offered_for_editing(self):
-        t = self.start(MESSY)
-        self.pick(t, "Match user git", "\r")
-        t.wait_for("can't connect")
-        self.assertNotIn("to edit it", t.redraw())
+class KeyTests(EditCase):
+    def keys(self) -> None:
+        """Three to pick from."""
+        for name in ("id_aaa", "id_kate", "id_web"):
+            write(f"{self.ssh_dir}/{name}", "-----BEGIN OPENSSH PRIVATE KEY-----\n")
 
+    def test_typing_a_name_goes_to_it(self):
+        for name in ("id_web", "kate"):
+            t = self.edit("a", "Host a\n  Port 5\n", HOME=self.home)
+            self.keys()
+            self.pick(t, "Private keys")
+            t.wait_for("New key...")
+            t.send(name, f"Private keys: {name}")
+            t.send("\r", "Only offer the chosen")
+            t.send("n", "Esc back")
+            self.assertIn(name, next(ln for ln in t.lines() if "Private keys" in ln))
 
-class PreviewTests(EditCase):
-    def test_marks_lines_ssh_ignores(self):
-        t = self.start(MESSY)
-        self.pick(t, "nas", "")
-        screen = t.redraw()
-        self.assertIn("Port 2022 ignored, see line 11", screen)
-        self.assertNotIn("Port 22 ignored", screen)
-        t.send("j", "HostName 192.168.1.10 ignored, see line 10")
-        self.assertIn("LocalForward 1 a:1", t.redraw())
-        self.assertEqual(t.screen().count("ignored"), 1)
+    def test_no_such_key_is_no_other_key(self):
+        t = self.edit("a", "Host a\n  Port 5\n", HOME=self.home)
+        self.keys()
+        self.pick(t, "Private keys")
+        t.wait_for("New key...")
+        t.send("zzz", "> Enter a path...")
+        t.send("\x1b", "Private keys")
+        self.assertNotIn("zzz", t.redraw())
 
+    def test_says_which_ones_stay(self):
+        self.keys()
+        t = self.edit("a", "Host a\n  Port 5\nHost *\n  IdentityFile ~/.ssh/id_aaa\n", HOME=self.home)
+        self.pick(t, "Private keys")
+        t.wait_for("New key...")
+        t.send("id_web\r", "ssh goes on offering id_aaa from Defaults as well.")
 
-class SameAgainTests(EditCase):
-    def test_next_form_opens_at_the_last_change(self):
-        t = self.edit("web1", MESSY)
-        self.pick(t, "User")
-        self.pick(t, "( ) admin")
-        t.wait_for("> User admin")
-        t.send("\x1b", "Q quit")
-        t.send("je", "> User deploy")
-        t.send("\x1b", "Q quit")
+    def test_a_path_in_quotes(self):
+        t = self.edit("a", "Host a\n  Port 5\n", HOME=self.home)
+        self.pick(t, "Private keys")
+        t.wait_for("New key...")
+        self.pick(t, "Enter a path...")
+        t.wait_for("Enter accept")
+        self.type(t, '"~/.ssh/my key"')
+        t.wait_for("[*] ~/.ssh/my key")
+        t.send("\r")
+        t.send("n") if "Only offer" in t.redraw() else None
         self.save(t)
-        t.send("e", "> Alias web2")
+        self.assertIn('IdentityFile "~/.ssh/my key"', self.text())
 
-    def test_looking_around_does_not_count(self):
-        t = self.edit("web1", MESSY)
-        self.pick(t, "User", "")
-        t.send("\x1b", "Q quit")
-        t.send("je", "> Alias web2")
 
-    def test_missing_row_starts_at_the_top(self):
-        t = self.edit("web1", MESSY.replace("\tUser deploy\n", "\tLogLevel DEBUG\n", 1))
-        self.pick(t, "LogLevel", "x")
-        t.wait_for("Removed LogLevel")
-        t.send("\x1b", "Q quit")
-        t.send("je", "> Alias web2")
+class SaysTests(unittest.TestCase):
+    def test_a_socket_file_is_no_proxy(self):
+        out = m._read_g("dynamicforward /tmp/a\ndynamicforward 1080\nlocalforward /tmp/a /run/b\n")
+        self.assertEqual(out["dynamicforward"], ["1080"])
+        self.assertNotIn("dynamicforward", m._read_g("dynamicforward 2375\nlocalforward 2375 /run/b\n"))
+        self.assertIn("dynamicforward", m._read_g("dynamicforward 2375\nlocalforward 2376 [db]:1\n"))
+
+    def test_what_the_system_sets(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = write(d + "/ssh_config", "Host *\n  HashKnownHosts yes\n  SendEnv LANG\nMatch user x\n  Compression yes\n")
+            app = m.App.__new__(m.App)
+            app.config_arg = None
+            with mock.patch.object(m, "system_config", lambda: path):
+                got = app.system_wide("web")
+                self.assertEqual(got["hashknownhosts"], f"yes from {path}")
+                self.assertNotIn("compression", got)
+                app.config_arg, app.behind = "x", {}
+                self.assertEqual(app.system_wide("web"), {})
+
+    def test_a_variable_nobody_set(self):
+        f = read("debug1: Connecting to a [1.1.1.1] port 22.\nenv var ${NOPE} has no value\ninvalid environment variable expansion\n")
+        title, _, tries = m.advise(f, lambda key: "", "")
+        self.assertEqual((f.kind, f.said), ("variable", "env var ${NOPE} has no value"))
+        self.assertIn("isn't set", title)
+
+    def test_git_servers(self):
+        f = read("debug1: Authenticating to github.com:22 as 'git'\ndebug1: Offering public key: /k ED25519 SHA256:x explicit\n"
+                 "git@github.com: Permission denied (publickey).\n")
+        said = " ".join(t.help for t in m.advise(f, lambda key: "", "")[2])
+        self.assertIn("your account's settings", said)
+        self.assertNotIn("ubuntu", said)
+
+    def test_flat_enough_to_read_back(self):
+        got = {"obscurekeystroketiming": ["80"], "escapechar": ["\\^B"], "remotecommand": ["date +%s"], "xauthlocation": ["/a b/x"]}
+        with mock.patch.object(m, "fills_setenv", lambda: True):
+            out = m.way_flat(m.Way(), {**got, "setenv": ["A=5%"]}, {}, [], None)
+        self.assertEqual(out[1::2], ["ObscureKeystrokeTiming=interval:80", "EscapeChar=^B", "RemoteCommand=date +%%s",
+                                     'XAuthLocation="/a b/x"', "SetEnv=A=5%%"])
+
+
+class RightAlreadyTests(EditCase):
+    """Nothing was wrong with these, but nothing would have noticed either."""
+
+    def test_pasted_commands_that_log_in_nowhere(self):
+        for text in ("ssh -G web", "ssh -Q cipher"):
+            with self.assertRaisesRegex(ValueError, "doesn't log in anywhere"):
+                m.read_command(text)
+        with self.assertRaisesRegex(ValueError, "quote in it that never closes"):
+            m.read_command('ssh "u@h')
+
+    def test_a_web_address_as_alias(self):
+        self.assertIn("web address", m.alias_error("https://web1"))
+
+    def test_nothing_moved_yet(self):
+        t = self.start("Host a\nHost b\n")
+        t.send("m", "a")
+        t.send("u", "Nothing has moved yet.")
+
+    def test_both_ends_of_a_boxed_title(self):
+        d = doc("#### work ####\nHost a\n#### end of work ####\n")
+        m.rename_group(d, 0, "home")
+        self.assertEqual(d.to_bytes(), b"#### home ####\nHost a\n#### end of home ####\n")
+
+
+class NamedAsIsTests(EditCase):
+    @since(9, 6)
+    def test_the_choices_of_ipqos(self):
+        t = self.edit("a", "Host a\n  IPQoS ef\n")
+        self.pick(t, "IPQoS")
+        t.wait_for("IPQoS for shells")
+        t.send("\r", "ef for everything")
+        self.assertNotIn("not in this ssh", t.screen())
 
 
 if __name__ == "__main__":

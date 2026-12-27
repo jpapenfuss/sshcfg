@@ -154,7 +154,7 @@ class BigConfigTests(AppCase):
         for index, alias in ((last.index, last.patterns[0]), (None, None)):
             seen = []
             with self.subTest(alias), self.counted(m.Document, "blocks") as blocks, \
-                    self.counted(m, "applies") as applies:
+                    self.counted(m, "applies") as applies, mock.patch.object(m, "system_config", lambda: None):
                 app.edit_block(app.doc, index, alias)
                 self.assertGreater(len(seen[0]), len(m.FIELDS))
                 self.assertLess(blocks.call_count, 6)

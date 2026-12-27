@@ -103,7 +103,11 @@ class CommandHopTests(EditCase):
         for command, host in (("ssh -W %h:%p bastion", "bastion"), ("ssh -q -W %h:%p me@bastion", "bastion"),
                               ("exec /usr/bin/ssh -p 22 bastion -W %h:%p", "bastion"), ("ssh bastion nc %h %p", "bastion"),
                               ("ssh -i ~/.ssh/k -qW %h:%p bastion 2>/dev/null", "bastion"), ("nc %h %p", None),
-                              ("ssh", None), ("ssh -F /dev/null -W %h:%p bastion", None), ("ssh -W %h:%p", None), ("cloudflared access ssh --hostname %h", None)):
+                              ("ssh", None), ("ssh -F /dev/null -W %h:%p bastion", None), ("ssh -W %h:%p", None), ("cloudflared access ssh --hostname %h", None),
+                              ('ssh -o "StrictHostKeyChecking no" -W %h:%p bastion', "bastion"),
+                              ('ssh -i "~/my key" -W %h:%p me@bastion', "bastion"), ("ssh -oForwardAgent=no -W %h:%p bastion", "bastion"),
+                              ("ssh -lFred -W %h:%p \"bastion\"", "bastion"), ("ssh -F/dev/null -W %h:%p bastion", None),
+                              ("ssh -qF /dev/null -W %h:%p bastion", None), ("ssh -W %h:%p -- ssh://me@bastion:22", "bastion")):
             at = m.command_hop(command)
             self.assertEqual(at and command[at[0]:at[1]], host, command)
 

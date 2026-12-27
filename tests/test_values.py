@@ -10,6 +10,7 @@ from helpers import doc, load, since, write
 from test_edit import EditCase
 
 m = load()
+NEW = not getattr(since(9, 0)(lambda: 0), "__unittest_skip__", False)
 
 
 def refusal() -> str:
@@ -76,6 +77,8 @@ class SpellingTests(unittest.TestCase):
                           ("rekeylimit", "default none"), ("rekeylimit", "1T"), ("rekeylimit", "99999999999G"),
                           ("tunneldevice", "2147483647"), ("tunneldevice", "2147483645"), ("canonicaldomains", "-x"),
                           ("canonicaldomains", "x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!")):
+            if text == "a:nope!" and not NEW:
+                continue  # 8.9 takes that, and forwards nothing
             with self.subTest(key=key, text=text):
                 run = subprocess.run(["ssh", "-G", "-F", "/dev/null", "-o", f"{key}={text}", "127.0.0.1"],
                                      stdin=subprocess.DEVNULL, capture_output=True, text=True)

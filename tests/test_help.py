@@ -130,7 +130,8 @@ class KeyCase(unittest.TestCase):
         screen = Screen(hook, *size)
         try:
             with mock.patch.object(curses, "ungetch",
-                                   lambda k: screen.pushed.append(k if k > 255 else chr(k))):
+                                   lambda k: screen.pushed.append(k if k > 255 else chr(k))), \
+                    mock.patch.object(m.App, "any_key", lambda *_: ""):
                 self.app = m.App(screen, store, None)
                 self.app.run(find)
             shots.append(None)

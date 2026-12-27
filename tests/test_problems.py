@@ -64,6 +64,11 @@ class IgnoredTests(Case):
         self.assertEqual([ln for ln in d.to_bytes().decode().split("\n") if ln], ["Host w", "  User b", "Host v", "Host *", "  User a",
                                                                "Host *", "  Port 1", "Host *", "  Port 2"])
 
+    def test_curly_quotes_around_an_alias(self):
+        text = "Host \u201cweb1\u201d\n  Port 5\n"
+        self.assertEqual(self.fixed(text), "Host web1\n  Port 5\n")
+        self.assertIsNone(self.one(text + "Host web1\n  User x\n").fix)
+
     def test_options_where_the_first_doesnt_win(self):
         for a, b in (("StreamLocalBindMask 0111", "StreamLocalBindMask 0177"), ("ForwardAgent yes", "ForwardAgent /two.sock"),
                      ("ConnectTimeout none", "ConnectTimeout 5"), ("RekeyLimit 1G", "RekeyLimit 2G 1h")):
@@ -106,6 +111,16 @@ class IgnoredTests(Case):
     def test_odd_users_can_work(self):
         self.none('Host a\n  User "John Smith"\nHost b\n  User x$\n')
         self.one("Host a\n  User -x\n")
+
+    def test_same_address_behind_other_commands(self):
+        # %C doesn't know about the command, so it isn't enough
+        for path in ("/tmp/cm-%r@%h:%p", "~/.ssh/cm-%C"):
+            text = "".join(f"Host {n}\n  HostName 10.0.0.5\n  ProxyCommand ssh -W %h:%p g{n}\n" for n in "ab") + \
+                f"Host *\n  ControlMaster auto\n  ControlPath {path}\n"
+            self.assertIn("ControlPath ~/.ssh/cm-%n-%C", self.fixed(text))
+            self.none(text.replace("gb", "ga").replace("Host b\n", "Host b\n  Compression yes\n"))
+        self.assertIn("share one socket", self.one("Host a\n  HostName x\nHost b\n  HostName x\n  HostKeyAlias a\n  Port 5\nHost *\n"
+                                                   "  ControlMaster auto\n  ControlPath /tmp/cm-%k\n").what)
 
     def test_same_address_on_other_ports_shares_a_socket(self):
         text = "Host a\n  HostName h\n  Port 1\nHost b\n  HostName h\n  Port 2\nHost *\n  ControlMaster auto\n  ControlPath {}\n"
@@ -259,7 +274,17 @@ class KeyTests(Case):
         self.key("ok")
         self.key("agent.pub", 0o644)  # the agent has the other half
         self.none("Host a\n  IdentityFile ~/.ssh/ok\n  IdentityFile ~/.ssh/agent\n  IdentityFile ~/.ssh/agent.pub\n"
-                  "  IdentityFile none\n  IdentityFile %d/x\n  IdentityFile ${NOPE}/x\n")
+                  "  IdentityFile none\n  IdentityFile %d/x\n  IdentityFile ${HOME}/x\n")
+
+    def test_what_ssh_only_dies_of_when_it_connects(self):
+        for option in ("IdentityFile", "CertificateFile"):
+            for value, why in (("${NOPE_X}/k", "NOPE_X isn't set"), ("/x/${}", "no name in it"), ("/x/${HOME", "the } is missing"),
+                               ("/x/%z", "doesn't know")):
+                with self.subTest(option, value=value):
+                    f = self.one(f"Host a\n  {option} {value}\n")
+                    self.assertTrue(f.broken)
+                    self.assertIn(why, f.why)
+        self.assertIn("%z", self.one("Host a\n  ProxyJump x%z\n").what)
 
     def test_others_can_read_it(self):
         path = self.key("open", 0o640)
@@ -348,6 +373,16 @@ class SharingTests(Case):
         self.none("Host a\n  ControlMaster auto\n", "ControlPath ~/.ssh/%C\n")
         self.none("Host a\n  ControlMaster no\n")
         self.none("Host *\n  ControlMaster auto\n", "Host b\n  ControlPath ~/.ssh/%C\n")
+
+    def test_a_path_with_no_room(self):
+        with mock.patch.dict(os.environ, HOME="/h"), mock.patch.object(m.os.path, "isdir", return_value=True):
+            far = "x" * (m.SOCKET_ROOM - len("/h/me@.example.com:22") + 1) + ".example.com"
+            text = f"Host web\n  HostName {far}\n  User me\n  ControlMaster auto\n  ControlPath ~/%r@%h:%p\n"
+            f = self.one(text)
+            self.assertIn("too long for web", f.what)
+            self.none(text.replace(far, far[1:]))
+            self.assertIn(m.SOCKET, self.fixed(text))
+            self.none(f"Host a\n  ControlMaster auto\n  ControlPath ~/%C\n")
 
     def test_folder_is_missing(self):
         text = "Host *\n  ControlMaster auto\n  ControlPath ~/.ssh/cm/%C\n"
@@ -564,6 +599,27 @@ class ScreenTests(EditCase):
         t.send("\x1b", "Q quit")
         self.save(t)
         self.assertEqual(self.text(), "Host a b\n  Port 5\n")
+
+    def test_a_name_ssh_refuses(self):
+        t = self.start("Host web1\n  HostName 10.0.0.1\nHost R&D\n  HostName 10.0.0.2\n")
+        t.send("p", "has & in its alias")
+        t.send("\x1b", "Q quit")
+        t.send("je", "> Alias")
+        self.pick(t, "Address")
+        t.wait_for("Enter accept")
+        self.type(t, "10.0.0.23")
+        t.wait_for("Address 10.0.0.23")
+        self.assertNotIn("doesn't accept", t.screen())
+        t.send("\x1b", "Q quit")
+        self.save(t)
+        self.assertIn("10.0.0.23", self.text())
+
+    @since(9, 6)
+    def test_no_use_connecting_to_it(self):
+        t = self.start("Host R&D\n  HostName 10.0.0.2\n")
+        for key in "\rwv":
+            t.send(key, "ssh refuses to connect to a name with & in it. Rename R&D")
+            t.send("\x1b", "Q quit")
 
     @since(8, 6)
     def test_rejected_without_a_line(self):
