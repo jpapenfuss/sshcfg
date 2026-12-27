@@ -76,7 +76,9 @@ class IgnoredTests(Case):
         self.assertEqual(self.fixed("Host !web1,web2\n  User x\n"), "Host * !web1 !web2\n  User x\n")
         f = self.one("Host !gw\n  User deploy\nHost web\n  User admin\n")
         self.assertIsNone(f.fix)
-        self.assertIn("below the hosts", f.why)
+        self.assertIn("below everything", f.why)
+        self.assertIsNone(self.one("Host !gw\n  User deploy\nMatch host web\n  User admin\n").fix)
+        self.assertIsNone(self.one("Host !gw\n  User deploy\n", "Host web\n  User admin\n").fix)
 
     def test_one_line_keeps_the_comments(self):
         self.assertEqual(self.fixed("Host a\n  SetEnv A=1  # one\n  SetEnv B=2 # ask Bob\n"),

@@ -116,6 +116,33 @@ class StoreTests(unittest.TestCase):
         os.mkfifo(path)
         self.assertRaises(OSError, s.live)
 
+    def test_a_folder_in_its_place(self):
+        path = write(f"{self.dir}/c", "Host a\n")
+        s = self.store(path)
+        os.unlink(path)
+        os.mkdir(path)
+        fd = os.open(self.dir, os.O_RDONLY)
+        os.close(fd)
+        for _ in range(3):
+            self.assertRaises(IsADirectoryError, s.live)
+        again = os.open(self.dir, os.O_RDONLY)
+        os.close(again)
+        self.assertEqual(fd, again)  # nothing stayed open
+
+    def test_link_that_moves_under_a_dialog(self):
+        for name in ("A", "B"):
+            write(f"{self.dir}/{name}/config", "Host a\n")
+        link = f"{self.dir}/link"
+        os.symlink("A/config", link)
+        s = self.store(link)
+        os.unlink(link)
+        os.symlink("B/config", link)
+        self.assertRaises(m.ChangedOnDisk, s.save, doc("Host b\n"), b"Host a\n")
+        self.assertRaises(m.ChangedOnDisk, m.save_together, s, [(s, doc("Host b\n"))], [b"Host a\n"])
+        self.assertTrue(s.follow())
+        s.save(doc("Host b\n"), b"Host a\n")
+        self.assertEqual((read(f"{self.dir}/A/config"), read(f"{self.dir}/B/config")), (b"Host a\n", b"Host b\n"))
+
     def test_missing_directory(self):
         path = os.path.join(self.dir, "ssh", "config")
         s = self.store(path)

@@ -5714,10 +5714,11 @@ def _find_names(s: Survey) -> Iterator[Finding]:
             everyone = _swap(b.header, " ".join(map(quote_arg, but)))
             everyone(tried)
             now = Survey(tried, [])  # it can beat what hosts further down set themselves
-            hurt = {id(ln) for ln, _ in now.ignored()} - {id(ln) for ln, _ in s.ignored()}
+            hurt = {id(ln) for ln, _ in now.ignored()} - {id(ln) for ln, _ in s.ignored()} or \
+                s.anywhere & {ln.key for ln in b.options}  # those aren't worked out
             why = "Names with ! only take hosts out of what the others on the line cover, and there are no others."
             yield Finding(True, name, "applies to no host at all", why + (
-                " Add * to it for every host but these, and move it below the hosts, or it overrides what they set." if hurt else ""),
+                " Add * to it for every host but these, and move it below everything that sets the same, or it overrides that." if hurt else ""),
                           place, None if hurt else Fix("adds * for every host but these", "Added *", everyone))
         elif any("," in p for p in b.patterns):
             names = [n for p in b.patterns for n in p.split(",") if n]
@@ -8286,6 +8287,19 @@ class Store:
 
         OSError if we shouldn't touch that one, and then the target stays what it was. So asking again is no way in.
         """
+        moved, _ = self._retarget()
+        return moved
+
+    def stay(self) -> None:
+        """retarget(), but ChangedOnDisk if it's another file than the one they saw. follow() goes there then."""
+        moved, was = self._retarget()
+        if moved:
+            self.target = was
+            self.dir, self.name = os.path.split(was)
+            raise ChangedOnDisk
+
+    def _retarget(self) -> tuple[bool, str]:
+        """For the two above. Also the target from before."""
         was = self.target
         self.resolve()
         try:
@@ -8294,7 +8308,7 @@ class Store:
             self.target = was
             self.dir, self.name = os.path.split(was)
             raise
-        return self.target != was
+        return self.target != was, was
 
     def follow(self) -> bool:
         """Go along if the link to the file points elsewhere by now, working copy and all. True if it did.
@@ -8327,9 +8341,12 @@ class Store:
             fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)  # or a fifo that took its place would hang us
         except FileNotFoundError:
             return None
-        with os.fdopen(fd, "rb") if not stat.S_ISDIR(os.fstat(fd).st_mode) else open(self.path, "rb") as f:
-            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
-                raise OSError(errno.EINVAL, "not a regular file", self.path)
+        mode = os.fstat(fd).st_mode
+        if not stat.S_ISREG(mode):
+            os.close(fd)
+            code, why = (errno.EISDIR, os.strerror(errno.EISDIR)) if stat.S_ISDIR(mode) else (errno.EINVAL, "not a regular file")
+            raise OSError(code, why, self.path)
+        with os.fdopen(fd, "rb") as f:
             return f.read()
 
     def live(self) -> bytes:
@@ -8428,7 +8445,11 @@ class Store:
         """
         data = doc.to_bytes()
         with signals_held():
-            self.retarget()  # the link may point elsewhere by now
+            # the link may point elsewhere by now
+            if seen is None:
+                self.retarget()
+            else:
+                self.stay()
             make_dirs(self.dir)
             old = self._read()
             if seen is not None and (old or b"") != seen:
@@ -9116,7 +9137,11 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
     Killed at any point each file is whole, and Journal.find() knows if there's something to sort out.
     """
     with signals_held():
-        config.retarget()
+        for each in {id(s): s for s in [config, *(s for s, _ in changes)]}.values():
+            if seen is None:
+                each.retarget()
+            else:
+                each.stay()
         make_dirs(config.dir)
         # only two saves in the same instant could both get past this
         if os.path.lexists(Journal.name(config.target)):
@@ -9128,7 +9153,6 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
         journal = None
         try:
             for n, (store, doc) in enumerate(changes):
-                store.retarget()
                 old = store._read()
                 if seen is not None and (old or b"") != seen[n]:
                     raise ChangedOnDisk
@@ -9374,15 +9398,18 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
             raise Clash(name)
     # the first value wins, so nobody gets to the other side of a shared block without somebody meaning it
     now = pieces(doc)
-    spots = [{p.name: n for n, p in enumerate(ps) if p.block} for ps in (*sides, now)]
-    for w in now:
-        if not w.block or w.block.kind == "preamble" or w.block.patterns and all(map(is_concrete, w.block.patterns)):
+    spots = [{p.name: n for n, p in enumerate(ps) if p.block} for ps in sides]
+    # by name once, this gets to every pair
+    known = [(n, p.name, p.block, [s.get(p.name) for s in spots]) for n, p in enumerate(now) if p.block and p.block.kind != "preamble"]
+    for w, _, shared, theirs_at in known:
+        if shared.patterns and all(map(is_concrete, shared.patterns)):
             continue
-        for p in now:
-            if p.block and p.name != w.name and all(p.name in s and w.name in s for s in spots) and \
-                    (spots[2][p.name] < spots[2][w.name]) not in [s[p.name] < s[w.name] for s in spots[:2]] and \
-                    (w.block.kind == "match" or any(host_matches(w.block.patterns, q) for q in p.block.patterns)):
-                raise Clash(p.name)
+        for n, name, block, at_ in known:
+            if n == w:
+                continue
+            was = [a < b for a, b in zip(at_, theirs_at) if a is not None and b is not None]
+            if was and (n < w) not in was and (shared.kind == "match" or any(host_matches(shared.patterns, q) for q in block.patterns)):
+                raise Clash(name)
     # a heading goes with the host below it, and both can have put another one first
     groups, had_groups = Counter(group_titles(doc)), [Counter(group_titles(d)) for d in docs]
     for title, n in groups.items():
@@ -10579,6 +10606,8 @@ class App:
     kept = False  # after run(): whether an included file has edits left for the next session
     stamps: dict[str, tuple[int, int, int]] = {}  # of the included files when we last read them, see reread()
     steps: tuple[str, float] = ("", 0.0)  # the last j and k that moved, and when. See choose()
+    linked: float = 0.0  # when we last looked where the links go
+    led_away: bool = False  # one of them went elsewhere, so the rows are new
     halfway: str = ""  # what a form would lose if they quit now, see unfinished()
     held: Press | None = None  # a key that came while the list got read again, menu() takes it next
     pulse: Callable[[], bool] | None = None  # key() runs it while it waits. True makes that return "", to draw again
@@ -10919,7 +10948,7 @@ class App:
 
     def follow_links(self) -> bool:
         """Go along with the links to our files, somebody can point them elsewhere. True if one did."""
-        moved = self.config.follow()
+        moved, self.linked = self.config.follow(), time.monotonic()
         for path, store in list(self.stores.items()):
             if not store.follow():
                 continue
@@ -12166,6 +12195,11 @@ class App:
                 return False
             self.message("Nothing to save." + " The file changed on disk though, S in the list shows how." * bool(behind))
             return True
+        twice = [t for t, n in Counter(s.target for s, _ in todo).items() if n > 1]
+        if twice:
+            self.message(f"Can't save: two links lead to {tilde(twice[0])} now, and there are edits for both. Undo the ones "
+                         "through one of them first.", bad=True)
+            return False
         lines: list[Text] = []
         try:
             for store, doc in todo:
@@ -12348,6 +12382,9 @@ class App:
 
     def reread(self) -> bool:
         """Read included files again if one changed that we have no edits in. True if so."""
+        if self.led_away:  # news() did it already
+            self.led_away = False
+            return True
         there = {id(s.doc) for s in self.sources}
         if all(self.stamp_of(path) == self.stamps.get(path) for path, d in self.files.items()
                if path not in self.stores and id(d) in there):
@@ -12360,8 +12397,10 @@ class App:
 
         typing: they're in the middle of a word, so don't ask anything now.
         """
-        if self.follow_links():
+        # once for each key is enough, a slow drive takes a while for this
+        if time.monotonic() - self.linked > 0.25 and self.follow_links():
             self.refresh_rows()
+            self.led_away = len(self.layers) == 1
         if len(self.layers) > 1:
             # a form can't have its block swapped out from under it, so only say it
             for store, _ in self.open_files() if self.started and not self.note else []:
@@ -12597,6 +12636,9 @@ class App:
         title = f"{self.call(self.store)} changed on disk"
         if self.store.gone():
             self.message(f"Something deleted {self.call(self.store, False)}. S creates it again.")
+        elif live == self.doc.to_bytes() and Journal.names(self.store.target):
+            # that save can still be taken back, and then these are the only edits left
+            self.message(f"{title}. A save got cut off there, restart sshcfg to finish it or take it back.", bad=True)
         elif live == self.doc.to_bytes():
             self.store.rebase(live)
             if not self.modified():

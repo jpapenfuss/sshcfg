@@ -127,6 +127,18 @@ class MergeTests(unittest.TestCase):
             return "".join({"b": "Host b\n  Port 2\n", "*": "Host *\n  Port 9\n"}.get(n, f"Host {n}\n  User {n}\n") for n in names)
         self.clash(config(*"cbde*"), config(*"cdeb*"), config(*"cb*de") + "\n\nHost t2\n  Port 22\n", "b")
 
+    def test_new_host_and_defaults_that_moved(self):
+        def config(*names: str) -> str:
+            return "".join(f"Host {n}\n  Port {len(n) + ord(n[0])}\n" for n in names)
+        self.clash(config("a", "b", "*"), config("a", "b", "new", "*"), config("a", "*", "b"), "new")
+
+    def test_many_hosts_and_wildcards_stay_quick(self):
+        base = "".join(f"Host h{n}\n  Port 1\n" for n in range(1500)) + "".join(f"Host *.d{n}\n  Port 2\n" for n in range(80))
+        start = time.monotonic()
+        self.both(base, base.replace("Host h5\n  Port 1", "Host h5\n  Port 3"), base + "Host z\n",
+                  base.replace("Host h5\n  Port 1", "Host h5\n  Port 3") + "Host z\n")
+        self.assertLess(time.monotonic() - start, 5)
+
     def test_same_heading_twice(self):
         base = "Host z\n\n#### WEB ####\nHost a\n"
         self.clash(base, base.replace("####\nHost", "####\nHost b\n\nHost"), base.replace("####\nHost", "####\nHost c\n\nHost"),
