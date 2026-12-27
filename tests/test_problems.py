@@ -278,6 +278,20 @@ class JumpTests(Case):
         self.assertIn("a > b > c > a", f.what)
         self.assertEqual(len(f.places), 3)
 
+    def test_circle_through_a_command(self):
+        f = self.one("Host a\n  ProxyJump b\nHost b\n  ProxyCommand ssh -W %h:%p u@a\n")
+        self.assertIn("a > b > a", f.what)
+        self.assertIn("Proxy command", f.why)
+        self.one("Host a\n  ProxyJump b\nHost b\n  ProxyCommand ssh -W %h:%p a\n")
+        # ways of its own
+        for flag in ("-F /dev/null", "-J c", "-o ProxyJump=none"):
+            self.none(f"Host a\n  ProxyJump b\nHost b\n  ProxyCommand ssh {flag} -W %h:%p a\nHost c\n  Port 5\n")
+
+    def test_command_for_the_jump_host_too(self):
+        f = self.one("Host gw.corp\n  Port 5\nHost *.corp\n  ProxyCommand ssh -W %h:%p gw.corp\n")
+        self.assertEqual((f.what, f.broken), ("jumps through itself", True))
+        self.none("Host gw.corp\n  ProxyCommand none\nHost *.corp\n  ProxyCommand ssh -W %h:%p gw.corp\n")
+
     def test_address_outside_the_list(self):
         self.assertTrue(self.one("Host *\n  ProxyJump b.com\n").broken)
 

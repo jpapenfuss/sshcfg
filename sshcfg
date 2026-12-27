@@ -4725,15 +4725,34 @@ def _origins(lines: list[tuple[Origin, bool]], values: dict[str, list[str]], nam
 def goes_around(hop: Hop) -> str:
     """What to say about the hop that closes a circle."""
     return f"{hop.owner} is reached through {hop.name}, which itself leads back here. This can't connect. One of them has " \
-        "to go directly, with Jump through set to none."
+        "to go directly, with Jump through set to none and no Proxy command."
 
 
-def jump_chain(value: str, name: str,
+def _next_stop(got: dict[str, list[str]]) -> tuple[str, bool]:
+    """What ssh goes through next, as in a ProxyJump, and whether that's another ssh started by a ProxyCommand.
+
+    got is what ssh -G says. Empty if it goes directly, or by something we can't follow.
+    """
+    jump, command = (got.get(k, [""])[0] for k in ("proxyjump", "proxycommand"))
+    if jump and jump.lower() != "none":
+        return jump, False
+    at = command_hop(command)
+    if not at or "%" in command[at[0]:at[1]] or re.search(r"\s-\w*J|proxy(jump|command)", command, re.IGNORECASE):
+        return "", False  # with its own way there it doesn't go by the config
+    return command[at[0]:at[1]], True
+
+
+def jump_chain(values: dict[str, list[str]], name: str,
                ask: Callable[[str, tuple[str, ...]], dict[str, list[str]]]) -> list[Hop]:
-    """Everything between here and name, nearest first. ask(host, args) gives a hop's own settings."""
+    """Everything between here and name, nearest first. ask(host, args) gives a hop's own settings.
+
+    values is what ssh -G says about name. An ssh in a ProxyCommand ends the chain, we only go on to see if it closes
+    a circle.
+    """
     chain: list[Hop] = []
     owner, followed = name, {name.rpartition("@")[2]}
-    while value and value.lower() != "none":
+    value, hidden = _next_stop(values)
+    while value:
         new = []
         for n, part in enumerate(value.split(",")):
             m = _HOP.fullmatch(part)
@@ -4746,12 +4765,14 @@ def jump_chain(value: str, name: str,
             user, address, port = (got.get(k, [d])[0] for k, d in (("user", user), ("hostname", ""), ("port", port)))
             new.append((Hop(host or part, user, address, port, owner, got.get("proxycommand", [""])[0], "loop" in got), got))
         first, got = new[0]
-        chain = [hop for hop, _ in new] + chain
-        if first.name in followed and got.get("proxyjump", [""])[0].lower() not in ("", "none"):  # else it ends there
-            chain[0] = first._replace(circle=True)
+        value, command = _next_stop(got)
+        circle = first.name in followed and bool(value)  # else it ends there
+        if not hidden or circle:
+            chain = [first._replace(circle=first.circle or circle), *(hop for hop, _ in new[1:])] + chain
+        if circle:
             break
         followed.add(first.name)
-        value, owner = got.get("proxyjump", [""])[0], first.name
+        owner, hidden = first.name, hidden or command
     return chain
 
 
@@ -4813,7 +4834,7 @@ def effective(path: str, doc: Document, name: str, agreed: bool | None = None, u
         except NotChecked:
             stuck = True  # one timeout is enough
         return {}
-    hops = jump_chain(values.get("proxyjump", [""])[0], name, ask)
+    hops = jump_chain(values, name, ask)
     return Effective(name, values, settings, hops, lookup, unread, bool(notes))
 
 
@@ -5117,7 +5138,7 @@ class Ways:
             run = _ssh_g([*self.no_dns, *(["-F", self.config] if self.config else []), *args, "--", host], self.commands)
             return _read_g(run.stdout) if run.returncode == 0 else {}
         with suppress(OSError, ValueError):
-            ring = next((h for h in jump_chain(got.get("proxyjump", [""])[0], self.alias, hop) if h.circle), None)
+            ring = next((h for h in jump_chain(got, self.alias, hop) if h.circle), None)
             if ring:
                 raise Rejected(Problem(None, goes_around(ring)))
 
@@ -5752,6 +5773,10 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
         return m is not None and m[3].strip("[]") == (address or name).replace("%h", name).lower() and \
             user in ("", own or local_user()) and (m[4].strip(":/") or "22") == (port or "22")
 
+    def next_hops(line: Line) -> list[str]:
+        """The hosts a ProxyJump or an ssh in a ProxyCommand goes through."""
+        return hops(_next_stop({line.key: [line.value]})[0] or "none")
+
     def leads_to(name: str) -> tuple[Line, str] | None:
         """The line that sends name on, and where. None if it connects directly or we can't be sure.
 
@@ -5761,8 +5786,8 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
         if not got:
             got = next(({"proxyjump": ln} for b in s.reach.blocks(name) for ln in b.options if ln.key in RIVAL), {})
         line = got.get("proxyjump")
-        to = hops(line.value) if line and line.key == "proxyjump" else []
-        if line and to and itself(name, line.value.rpartition(",")[2]):
+        to = next_hops(line) if line else []
+        if line and to and line.key == "proxyjump" and itself(name, line.value.rpartition(",")[2]):
             to = [name]
         if not line or not to or "%" in to[0] \
                 or s.elsewhere("proxyjump", [name]) or s.elsewhere("proxycommand", [name]):
@@ -5770,7 +5795,7 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
         return line, to[0]
 
     done: set[str] = set()
-    for start in s.names + [h for ln in lines for h in hops(ln.value)[:1]]:
+    for start in s.names + [h for ln in s.active(*RIVAL) for h in next_hops(ln)[:1]]:
         path, name = {}, start
         while name not in path and name not in done:
             step = leads_to(name)
@@ -5786,7 +5811,9 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
         if len(ring) > 1:
             yield Finding(True, _some(ring), f"jump in a circle: {' > '.join(ring + ring[:1])}",
                           "Each one needs another to be reached, so none of them can. One has to connect directly: "
-                          "set its Jump through to none.", [s.place(ln) for ln in via])
+                          "set its Jump through to none"
+                          + (" and unset its Proxy command." if any(ln.key == "proxycommand" for ln in via) else "."),
+                          [s.place(ln) for ln in via])
             continue
         block = s.home[id(via[0])]
         own = next((b for b in s.reach.blocks(name) if b.patterns == [name]), None)
@@ -5794,10 +5821,11 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
         if own and own.index < block.index:
             fix = Fix(f"makes {name} connect directly", f"{name} connects directly now",
                       _set(own.index, "proxyjump", "none"))
-        why = "ssh gives up on that, and on every host behind it. " if itself(name, via[0].value.rpartition(",")[2]) else \
+        command = via[0].key == "proxycommand"
+        why = "ssh gives up on that, and on every host behind it. " if not command and itself(name, via[0].value.rpartition(",")[2]) else \
             "ssh starts another ssh to get there, and that one another, without end. "
         if name in block.patterns:
-            why += "Unset Jump through here, or pick another host."
+            why += f"Unset {'Proxy command' if command else 'Jump through'} here, or pick another host."
         elif own and not fix:
             why += f"{_spot(block)} on line {s.lines[id(via[0])]} sets it for {name} too. Exclude it there with !{name}."
         else:
@@ -7154,7 +7182,7 @@ class Tester:
             if isinstance(refused, Verdict):
                 self._done(t, refused)
                 return False
-            hops = jump_chain(values.get("proxyjump", [""])[0], t.alias, hop)
+            hops = jump_chain(values, t.alias, hop)
         except _NotAsked as e:
             host, args = e.args
             return self._start(t, ["-F", self.config, "-T", "-G", *args, "--", host], SSH_TIMEOUT, (host, args))
@@ -16926,7 +16954,7 @@ class App:
     def in_a_circle(self, row: Row) -> bool:
         """Whether a host is reached through itself in the saved config, said on screen. ssh would start one ssh after
         the other then, until the machine gives up."""
-        if not row.alias or not any(ln.key == "proxyjump" for d in [self.main] + [s.doc for s in self.sources] for ln in d.lines):
+        if not row.alias or not any(ln.key in ("proxyjump", "proxycommand") for d in [self.main] + [s.doc for s in self.sources] for ln in d.lines):
             return False  # it's quick, but not free
         try:
             ring = next((h for h in self.effective(row.alias, saved=True).hops if h.circle), None)

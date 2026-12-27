@@ -181,6 +181,14 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual(self.chain("Host a\n  ProxyJump b\nHost b\n  ProxyJump a\n"),
                          [("a", "b", True), ("b", "a", False)])
 
+    def test_circles_through_commands(self):
+        a, b = ("Host {}\n  ProxyCommand ssh -W %h:%p u@{}\n".format(*x) for x in ("ab", "ba"))
+        self.assertEqual(self.chain(a + b), [("a", "b", True)])
+        self.assertEqual(self.chain("Host a\n  ProxyJump b\n" + b), [("a", "b", True), ("b", "a", False)])
+        self.assertEqual(self.chain("Host b\n  ProxyJump a\n" + a), [("a", "b", True)])
+        self.assertEqual(self.chain("Host a\n  ProxyJump b\nHost b\n  ProxyCommand ssh -W %h:%p c\n"), [("b", "a", False)])
+        self.assertEqual(self.chain("Host gw\n  ProxyCommand none\nHost *\n  ProxyCommand ssh -W %h:%p gw\n"), [])
+
     def test_hung_hop_costs_one_timeout(self):
         asked = []
 
