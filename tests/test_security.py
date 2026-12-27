@@ -153,7 +153,11 @@ class RootTests(FileCase):
                     m.Store(f"{self.dir}/{path}")
             with self.assertRaisesRegex(OSError, "folder is a symlink"):
                 m.root_check(f"{self.dir}/folder/../real/config")
+        with self.root():
             m.root_check(f"{self.dir}/real/../real/config")
+            m.Store(f"{self.dir}/real/config").close()
+            os.chmod(self.dir + "/real", 0o777)
+            self.assertRaisesRegex(OSError, "another user can change .*/real, ", m.Store, f"{self.dir}/real/config")
         self.assertEqual(sorted(os.listdir(self.dir + "/real")), ["config"])
         m.Store(self.dir + "/file").close()  # everybody else can
 
@@ -175,15 +179,16 @@ class RootTests(FileCase):
 
     def root(self) -> Any:
         """Be root, and everything is root's. Outside of the test's folder nobody else can write either."""
-        real = os.lstat
-
-        def lstat(path: str) -> os.stat_result:
-            st = list(real(path))
-            st[4] = 0
-            if not path.startswith(self.dir):
-                st[0] &= ~0o022
-            return os.stat_result(st)
-        return mock.patch.multiple(m.os, geteuid=lambda: 0, lstat=lstat)
+        def roots(real: Any) -> Any:
+            """stat() or lstat() that says so."""
+            def fake(path: Any, **kw: Any) -> os.stat_result:
+                st = list(real(path, **kw))
+                st[4] = 0
+                if not str(path).startswith(self.dir):
+                    st[0] &= ~0o022
+                return os.stat_result(st)
+            return fake
+        return mock.patch.multiple(m.os, geteuid=lambda: 0, getuid=lambda: 0, lstat=roots(os.lstat), stat=roots(os.stat))
 
     def app(self) -> m.App:
         """Just enough of one to call things on. What it says ends up in note."""
@@ -217,6 +222,18 @@ class RootTests(FileCase):
                 work()
                 self.assertIn("another user can change", app.note)
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
+
+    def test_no_key_in_a_folder_others_can_write_as_root(self):
+        folder, app = os.path.dirname(write(self.dir + "/keys/x", "")), self.app()
+        os.chmod(folder, 0o777)
+        asked = []
+        app.confirm = lambda title, lines, keys: asked.append(keys) or "c"
+        with self.root():
+            self.assertFalse(app.key_folder(folder))
+            self.assertEqual(list(asked[0]), ["y", "c"])
+            self.assertFalse(app.run_keygen(m.KEY_TYPES[0], folder + "/id_new", ""))
+            self.assertIn("another user can change", app.note)
+        self.assertEqual(os.listdir(folder), ["x"])
 
     def test_finishing_a_save_looks_again_as_root(self):
         """The question can stay on the screen for hours."""

@@ -222,14 +222,14 @@ class FileTests(FileCase):
         self.assertEqual(os.listdir(self.dir + "/open"), [])
 
     def test_whose_group_can_write(self):
-        """Nobody but root is in root's own."""
-        for group, mode, fine in ((0, 0o775, True), (0, 0o777, False), (50, 0o775, False), (50, 0o755, True)):
+        """Not even root's own, BSD has the admins in there."""
+        for group, mode, fine in ((0, 0o775, False), (0, 0o755, True), (50, 0o775, False), (50, 0o755, True)):
             st = os.stat_result((stat.S_IFDIR | mode, 1, 1, 2, 0, group, 0, 0, 0, 0))
             with mock.patch.multiple(m.os, geteuid=lambda: 0, lstat=lambda p: st), self.subTest(group=group, mode=oct(mode)):
                 if fine:
-                    m.root_check("/x/y", private=True)
+                    m.root_check("/x/y")
                 else:
-                    self.assertRaisesRegex(OSError, "another user can change /x", m.root_check, "/x/y", private=True)
+                    self.assertRaisesRegex(OSError, "another user can change /x", m.root_check, "/x/y")
 
     def test_root_without_links_is_fine(self):
         self.as_root("nobody")
@@ -241,8 +241,9 @@ class FileTests(FileCase):
         """/var is one on macOS, and root's home is in there."""
         for link in ("/var", "/etc", "/tmp", "/bin", "/lib"):
             if os.path.islink(link):
-                with mock.patch.object(m.os, "geteuid", return_value=0):
-                    m.root_check(link + "/nothing/here")
+                if m.os.geteuid():
+                    self.as_root("nobody")
+                m.root_check(link + "/nothing/here")
 
     def test_other_things_in_its_place(self):
         os.makedirs(self.settings)

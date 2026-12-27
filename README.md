@@ -641,7 +641,7 @@ If one of these files is damaged, sshcfg says so and goes on without it. It neve
 Better not, but some configs are root's own. sshcfg is stricter then:
 
 - **It follows no symlinks.** If the config is one, or a folder on the way to it, sshcfg names the link and won't open it. An included file behind one is read-only. Its own [settings and history](#where-sshcfg-keeps-its-files) aren't read or written through one, so nothing gets remembered. The same goes for `known_hosts`, your keys, and the folder for new ones. Only links directly in `/` are fine, like `/var` on macOS.
-- **It leaves other people's files alone.** It doesn't edit a config that belongs to another user, and keeps no settings or history where another user can change a folder on the way. It leaves keys and `known_hosts` there alone too.
+- **It leaves other people's files and folders alone.** It touches none of those files if they belong to another user, or if another user can change a folder on the way. `/tmp` is one of those.
 
 `--list` still works on a link, it only reads.
 

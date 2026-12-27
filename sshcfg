@@ -8669,16 +8669,17 @@ def make_dirs(path: str) -> None:
         os.umask(old)
 
 
-def root_check(path: str, private: bool = False) -> None:
-    """OSError if we're root and there's a symlink on the way to path, or at the end of it. Everybody else can use them.
+def root_check(path: str) -> None:
+    """OSError if we're root and there's a symlink on the way to path, or at the end, or if another user can change a
+    folder on the way.
 
-    A link can turn up or lead elsewhere at any time, and root can write wherever that is. So there's no judging which
-    ones are fine. Only those right in / are, that's how the system itself is laid out, like /var on macOS. What doesn't
-    exist yet is fine. private: also if another user can change a folder on the way, they could swap things after this.
+    Root can write wherever a link leads, and whoever can change the folder can put one there after we looked. So there's
+    no judging which ones are fine. Only links right in / are, that's how the system itself is laid out, like /var on
+    macOS. What doesn't exist yet is fine too.
     """
     if os.geteuid() != 0:
         return
-    at = "/"
+    at, theirs = "/", ""
     parts = [p for p in os.path.join(os.getcwd(), path).split("/") if p not in ("", ".")]
     for n, part in enumerate(parts, 1):  # abspath() would drop a link in front of a ..
         top = at == "/"
@@ -8690,9 +8691,11 @@ def root_check(path: str, private: bool = False) -> None:
                 at = os.path.realpath(at)
             st = os.lstat(at)
         except FileNotFoundError:
-            return
-        if private and n < len(parts) and (st.st_uid != 0 or st.st_mode & (0o022 if st.st_gid else 0o002)):
-            raise OSError(errno.EPERM, f"another user can change {tilde(at)}")
+            break
+        if n < len(parts) and (st.st_uid != 0 or st.st_mode & 0o022):
+            theirs = theirs or at
+    if theirs:
+        raise OSError(errno.EPERM, f"another user can change {tilde(theirs)}, so sshcfg leaves it alone as root")
 
 
 class ChangedOnDisk(Exception):
@@ -10546,7 +10549,7 @@ class Kept:
         done = False
         try:
             folder = os.path.dirname(self.path)
-            root_check(self.path, private=True)  # sudo can keep HOME, and a file of root's in there would lock them out
+            root_check(self.path)  # sudo can keep HOME, and a file of root's in there would lock them out
             make_dirs(folder)
             with self._locked(folder):
                 now = self._load()
@@ -16351,7 +16354,7 @@ class App:
         """
         shown = tilde(folder)
         try:
-            root_check(folder, private=True)
+            root_check(folder)
             st = os.stat(folder)
         except FileNotFoundError:
             if folder == os.path.expanduser("~/.ssh") and not os.path.islink(folder):
@@ -16366,6 +16369,9 @@ class App:
             return False
         shut = not os.access(folder, os.W_OK | os.X_OK)
         if st.st_uid != os.getuid():
+            if os.geteuid() == 0:
+                self.message(f"{shown} belongs to another user, so sshcfg puts no key there as root.")
+                return False
             if shut:
                 self.message(f"{shown} belongs to someone else and you can't write to it. Pick another folder, or "
                              "have its permissions fixed.")
@@ -16379,7 +16385,7 @@ class App:
         else:
             answer = self.confirm(f"Close {shown} to others?", ["Other users can write to this folder, so they could "
                                                                 "swap your key for theirs."],
-                                  {"y": "only let you write", "l": "leave it", "c": "cancel"})
+                                  {"y": "only let you write", **({"l": "leave it"} if os.geteuid() else {}), "c": "cancel"})
         if answer != "y":
             return answer == "l"
         try:
@@ -16396,6 +16402,7 @@ class App:
         """Hand the terminal to ssh-keygen, like connect() does. False if there's no key, with the reason on screen."""
         folder = os.path.dirname(path)
         try:
+            root_check(path)
             os.mkdir(folder, 0o700)
         except FileExistsError:
             pass
@@ -18147,7 +18154,7 @@ class App:
             self.message(f"Nothing to fix, only you can read {key.name}." if not key.state else key.why)
             return
         try:
-            root_check(key.path, private=True)
+            root_check(key.path)
             old = stat.S_IMODE(os.stat(key.path).st_mode)
             if self.confirm("Fix permissions?", [f"Makes {tilde(key.path)} readable for you and nobody else.",
                                                  f"Same as: chmod 600 {_shell(tilde(key.path))}"],
@@ -18607,7 +18614,7 @@ class App:
         path, _, name = f.known
         real = os.path.realpath(path)  # ssh-keygen would swap a symlink for a plain file
         try:
-            root_check(path, private=True)
+            root_check(path)
             if os.stat(real).st_uid != os.getuid():
                 self.message(f"{tilde(path)} isn't yours, so its owner has to remove the entry.")
                 return
@@ -19347,7 +19354,7 @@ class App:
         if answer == "w":
             made = False
             try:
-                root_check(pub, private=True)
+                root_check(pub)
                 # x, so it never replaces one that turned up meanwhile
                 with open(pub, "x", encoding="utf-8", errors="surrogateescape",
                           opener=lambda name, flags: os.open(name, flags, 0o644)) as f:
