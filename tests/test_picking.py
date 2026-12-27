@@ -31,10 +31,10 @@ class PickerTests(EditCase):
         t = self.edit("web", HOSTS)
         self.pick(t, "Jump through")
         t.wait_for("Enter select")
-        before = [ln for ln in t.screen().split("\n") if "> " in ln]
+        before = t.redraw()
         t.send("j")
-        t.pump(0.2)
-        self.assertNotEqual([ln for ln in t.screen().split("\n") if "> " in ln], before)
+        t.until(lambda: t.screen() != before, "didn't move")
+        self.assertNotIn("Jump through: j", t.screen())
 
 
 class FilterTests(EditCase):

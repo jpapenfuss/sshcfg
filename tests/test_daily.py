@@ -16,7 +16,7 @@ m = load()
 class TypedListTests(EditCase):
     def test_several_at_once(self):
         for option, text, wrong in (("CanonicalDomains", "example.com corp.example.com", "example.com -x"),
-                                    ("LogVerbose", "kex.c:*:1, packet.c:*:2", "")):
+                                    ("IgnoreUnknown", "Foo*, Bar*", "")):
             with self.subTest(option):
                 t = self.edit("a", "Host a\n  Port 5\n")
                 t.send("\x1b[F")
@@ -45,6 +45,7 @@ class TypedListTests(EditCase):
     def test_a_variable_with_braces(self):
         self.assertTrue(m.check_value("SendEnv", "${EDITOR}").endswith(": EDITOR"))
 
+    @since(7, 8)
     def test_a_changed_entry_stays_one(self):
         t = self.edit("a", "Host a\n  SetEnv A=1\n")
         self.pick(t, "Set variables")
