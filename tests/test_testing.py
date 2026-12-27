@@ -117,6 +117,50 @@ class VerdictTests(unittest.TestCase):
         v = self.judge(self.MET + "u@x: Permission denied (publickey,gssapi-with-mic).\r\n", preferredauthentications="publickey")
         self.assertNotIn("turns that off", v.why)
 
+    def test_ssh_that_may_not_ask(self):
+        for log in ("u@x: Permission denied (password).\r\n", "Host key verification failed.\r\n",
+                    "debug1: Server accepts key: /k ED25519 SHA256:abc explicit\r\nu@x: Permission denied (publickey).\r\n"):
+            self.assertEqual(self.judge(self.MET + log).kind, "asks")
+            v = self.judge(self.MET + log, batchmode="yes")
+            self.assertEqual((v.kind, v.key), ("fails", "batchmode"), log)
+        v = self.judge(self.MET + "u@x: Permission denied (password).\r\n", numberofpasswordprompts="0")
+        self.assertEqual((v.kind, v.key), ("fails", "numberofpasswordprompts"))
+        # it doesn't have to
+        v = self.judge(self.MET + "Host key verification failed.\r\n", batchmode="yes", stricthostkeychecking="accept-new")
+        self.assertEqual(v.kind, "asks")
+
+    def test_jump_hosts_go_by_their_own_settings(self):
+        def judge(err: str, **values: str) -> m.Verdict:
+            plan = m.TestPlan({"hostname": ["x"]}, [m.Hop("j", "u", "j", "22", "a", "", False)], "x", 10,
+                              {"j": {k: [v] for k, v in values.items()}})
+            return m.judge_test("", err, plan)
+        unknown = "Host key verification failed.\n"
+        self.assertEqual(judge(unknown).kind, "asks")
+        self.assertEqual(judge(unknown, stricthostkeychecking="true").kind, "fails")
+        self.assertIn("without asking", judge(unknown, stricthostkeychecking="accept-new").why)
+        self.assertEqual(judge("u@j: Permission denied (password).\n", batchmode="yes").kind, "fails")
+
+    def test_shared_connection_to_a_jump_host(self):
+        no = "Stdio forwarding request failed: Session open refused by peer\nConnection closed by UNKNOWN port 65535\n"
+        self.assertEqual(self.judge("", no, ["j"]).text, "not reachable from j")
+        self.assertNotIn("from j", self.judge("", no, ["j", "k"]).text)
+        done = self.MET + 'Authenticated to x ([1.1.1.1]:22) using "publickey".\r\n'
+        plan = m.TestPlan({}, [m.Hop("j", "u", "j", "22", "a", "", False)], "x", 10,
+                          {"j": {"controlmaster": ["auto"], "controlpath": ["/nowhere/at/all/x"]}})
+        self.assertEqual(m.judge_test(done, "", plan).key, "proxyjump")
+
+    def test_keys_left_out(self):
+        for line in ("send_pubkey_test: no mutual signature algorithm",
+                     "Skipping ssh-rsa key /k - corresponding algorithm not in PubkeyAcceptedAlgorithms"):
+            v = self.judge(self.MET + f"debug1: {line}\r\nu@x: Permission denied (publickey).\r\n")
+            self.assertEqual((v.text, v.key), ("key left out", "pubkeyacceptedalgorithms"))
+
+    def test_picky_config(self):
+        usual = m.ssh_algorithms("ciphers")[1][0]
+        v = self.judge(f"Unable to negotiate with 1.1.1.1 port 22: no matching cipher found. Their offer: {usual}\r\n")
+        self.assertEqual(v.key, "ciphers")
+        self.assertNotIn("older", v.why)
+
     def test_broken_key_next_to_a_locked_one(self):
         with tempfile.NamedTemporaryFile() as key:
             v = self.judge(self.MET + f"debug1: Trying private key: /junk\r\nLoad key \"/junk\": error in libcrypto\r\n"

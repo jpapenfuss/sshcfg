@@ -6119,9 +6119,9 @@ PROBE_WAIT = 25  # seconds for each stop on the way
 PROBE_MAX = 1 << 18  # characters, a server can send as much as it likes
 _JUMP = re.compile(r"^debug1: Setting implicit ProxyCommand from ProxyJump: .* -W '?\[%h\]:%p'? (?:-- )?(\S+)$", re.M)
 _OFFER = re.compile(r"debug1: Offering (?:\S+ )?public key: (.*?) ?([A-Z][\w-]*) ((?:SHA256|MD5):\S+) ?(.*)$", re.M)
-_ALGORITHMS = {"key exchange": ("KexAlgorithms", "kex", "way to agree on a secret"),
-               "host key": ("HostKeyAlgorithms", "key", "type of host key"),
-               "cipher": ("Ciphers", "cipher", "encryption"), "mac": ("MACs", "mac", "check against tampering")}
+_ALGORITHMS = {"key exchange": ("KexAlgorithms", "way to agree on a secret"),
+               "host key": ("HostKeyAlgorithms", "type of host key"),
+               "cipher": ("Ciphers", "encryption"), "mac": ("MACs", "check against tampering")}
 
 
 @dataclass
@@ -6145,6 +6145,8 @@ class Failure:
     unusable: tuple[str, ...] = ()  # key files ssh can't read
     public: str = ""  # the .pub it tried to log in with, as if that was the private key
     old_rsa: bool = False  # a key was left out because ssh and the server share no signature for it
+    barred: str = ""  # the kind of a key the config allows no signature for
+    late: bool = False  # we stopped waiting
     methods: tuple[str, ...] = ()  # what the server lets people log in with
     fingerprint: str = ""  # of the key the server showed
     known: tuple[str, int, str] | None = None  # file, line and name of the host key ssh remembers
@@ -6204,6 +6206,8 @@ def jump_stops(own: str, around: str) -> list[str]:
         re.split("^(?:.*Remote protocol version|Authenticated to )", text, maxsplit=1, flags=re.M)[0])[::-1]]
 
 
+# a BindAddress or BindInterface this machine doesn't have
+_NOT_OURS = r"^(?:bind (\S+): Can(?:'t|not) assign |getifaddrs: (\S+): no suitable ).*$"
 # where a server's own words start: its goodbye, debug messages or algorithms
 _PEER = re.compile(r"^(?:debug1: Remote: |Received disconnect from |Disconnected from |.*Their offer: |"
                    r"debug1: kex_(?:input_ext_info|ext_info_client_parse): |(?:debug1: )?Authentications that can continue: )",
@@ -6249,7 +6253,7 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
     target is and which key it has only ever comes from own, and a jump host only speaks for itself.
     key_name is the target's HostKeyAlias, the log alone could be lying about that.
 
-    Kinds: works, config, permissions, changed, revoked, unknown, algorithms, many, denied, proxy, not_ssh, closed,
+    Kinds: works, config, bind, permissions, changed, revoked, unknown, algorithms, many, denied, proxy, not_ssh, closed,
     silent, other, and those of _why_unreachable().
     """
     stops = jump_stops(own, around) + [target]
@@ -6263,7 +6267,7 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         greeted = "Remote protocol version" in now
     elif at and not greeted:  # the last jump host says why it gets no further
         now += "\n".join(re.findall("^(?:debug1: channel_connect_stdio_fwd: |channel \\d+: open failed: ).*$", parts[-1], re.M))
-    f = Failure("other", stops[at], target, stops[at - 1] if at else "")
+    f = Failure("other", stops[at], target, stops[at - 1] if at else "", late=late)
     lines = [ln for ln in now.split("\n") if ln.strip() and not ln.startswith(("debug", "OpenSSH_"))]
 
     def said(pattern: str) -> re.Match[str] | None:
@@ -6312,7 +6316,7 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
     f.locked = () if f.half else tuple(dict.fromkeys(accepted + tried))
     open_to = re.search("^Permissions .* for '(.*)' are too open", now, re.M)
     f.public = next((k for k in (*f.unusable, *(open_to.groups() if open_to else ())) if k.endswith(".pub")), "")
-    f.old_rsa = bool(re.search("no mutual signature algorithm|ssh-rsa key .* corresponding algorithm not supp", now))
+    f.old_rsa, f.barred = _left_out(now)
     m = None  # the last one counts, it can want a second step
     for m in re.finditer(r"^(?:.+: )?Permission denied \((.*)\)\.?$|^debug1: Authentications that can continue: (.*)$",
                          now, re.M):
@@ -6331,11 +6335,12 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         where = re.search(r"^Offending \S+ key in (.+):(\d+)$", sure, re.M)
         named = re.search("^Host key for (.*) has changed", sure, re.M)
         # the welcome text of a jump host ends up in here too, so don't let it name some other host
-        trusted = (now is own or at == 0) and (not alias or now is own and alias[1] == key_name)
+        trusted = where is not None and not where[1].startswith("KnownHostsCommand-") and (now is own or at == 0) and (not alias or now is own and alias[1] == key_name)
         if where and name and trusted and (not named or named[1].lower() == name.lower()):
             f.known = where[1], int(where[2]), name
     elif said("^Host key verification failed.*$"):
         f.kind = "unknown"
+        said("^Certificate invalid: .*$")
     elif said(r"^.*no matching (.*?)(?: method| type)? found\. Their offer: (.*)$"):
         m = re.search(r"no matching (.*?)(?: method| type)? found\. Their offer: (.*)$", f.said)
         assert m  # said() just saw it
@@ -6351,6 +6356,8 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         f.kind = "permissions" if "are too open" in now and not f.public else "denied"
         m = re.search("^Permissions .* are too open.*$", now, re.M)
         f.said = m[0] if m else f.said
+    elif at == 0 and said(_NOT_OURS):
+        f.kind = "bind"
     elif said(r"^(?:ssh: connect to host (.*) port (\d+)|ssh: Could not resolve hostname (.*?)): (.*)$"):
         m = re.search(r"connect to host (.*) port (\d+): |resolve hostname (.*?): ", f.said)
         assert m  # same line
@@ -6386,18 +6393,12 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
 
 
 def old_algorithm(option: str, offer: tuple[str, ...]) -> str:
-    """The first of a server's algorithms this ssh can still do. Empty if there's none.
+    """The first of a server's algorithms this ssh can still do, best one it does by itself. Empty if there's none.
 
     option is the setting it's for, one of those in _ALGORITHMS. offer is the server's list.
     """
-    query = next(q for name, q, _ in _ALGORITHMS.values() if name == option)
-    try:
-        run = subprocess.run(["ssh", "-Q", query], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             errors="replace", timeout=SSH_TIMEOUT)
-    except (OSError, subprocess.TimeoutExpired):
-        return next(iter(offer), "")
-    ours = run.stdout.split()
-    return next((a for a in offer if a in ours or not ours), "")
+    ours, usual = ssh_algorithms(option.lower())
+    return next((a for a in offer if a in usual), next((a for a in offer if a in ours or not ours), ""))
 
 
 def allow_too(now: str, algorithm: str) -> str:
@@ -6527,23 +6528,32 @@ def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tupl
         why = ["Your known hosts files say this key must never be trusted again, usually because it was stolen."]
         tries = [Try("Ask the admin", "Don't work around this one. They have to give the server a new key.")]
     elif f.kind == "unknown":
-        strict = value("stricthostkeychecking").lower() == "yes"
+        strict, mute = value("stricthostkeychecking").lower() == "yes", never_asks(value)
         title = f"{host} isn't a known host yet"
         why = ["The first time, ssh shows the server's key so you can check that it's the right machine. " +
                ("Unknown host keys is set to yes, so ssh refuses instead of asking." if strict else
+                "The config keeps ssh from asking, with BatchMode, so it refuses." if mute else
                 "It only goes on if you type yes.")]
         check = Try("Check the key", "Compare this with what the server's admin or hosting page says: " +
                     (f.fingerprint or "ssh shows it when you connect.") +
-                    ("" if strict else " If it's the same, connect again and type yes."))
+                    ("" if strict or mute else " If it's the same, connect again and type yes."))
         tries = [check, Try("Unknown host keys", "Set it to ask, and ssh lets you decide." if strict else
                             "accept-new takes new keys without asking and still stops for changed ones.",
                             "stricthostkeychecking")]
+        if mute and not strict:
+            tries.insert(1, Try("BatchMode", "Take this out, and ssh asks.", "batchmode"))
     elif f.kind == "algorithms":
-        what = next(w for name, _, w in _ALGORITHMS.values() if name == f.option)
+        what = next(w for name, w in _ALGORITHMS.values() if name == f.option)
+        label = FIELD[f.option.lower()].label if f.option.lower() in FIELD else f.option
+        if algorithm in ssh_algorithms(f.option.lower())[1]:  # it's the config that's picky, or old
+            title = f"{host} has nothing the config allows"
+            return title, [f"ssh and the server share no {what}, because the config limits what ssh may use. "
+                           f"The server has: {', '.join(f.offer)}.", f"ssh said: {f.said}"], [
+                Try(label, f"Enter adds {algorithm}, which ssh uses by itself if the config doesn't say otherwise.",
+                    f.option.lower(), algorithm)]
         title = f"{host} only speaks older ssh"
         why = [f"Your ssh and the server share no {what}. The server has: {', '.join(f.offer)}."]
         if algorithm:
-            label = FIELD[f.option.lower()].label if f.option.lower() in FIELD else f.option
             tries = [Try(label, f"Enter adds {algorithm}, on top of what ssh allows anyway. It's weaker than what "
                          "ssh uses today, so only for this host.", f.option.lower(), algorithm)]
         else:
@@ -6556,14 +6566,26 @@ def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tupl
         title = f"The proxy command for {host} doesn't work"
         why = [f"ssh runs it to get to the server: {f.command}",
                f"There's no program called {program} here." if gone and program in f.said else
-               "It ended before a server answered."]
+               "It's still running, but no server answered." if f.late else "It ended before a server answered."]
         tries = [Try("Proxy command", "Install what it needs, or fix the command. To test it, run it in a terminal: an "
                      "ssh server greets you with SSH-2.0.", "proxycommand"),
                  Try("Address", "The command gets this address, with the port.", "hostname")]
+    elif f.kind == "bind":
+        m, card = re.search(_NOT_OURS, f.said), not f.said.startswith("bind")
+        what = f"network interface {m[2]}" if m and card else f"address {m[1]}" if m else "address"
+        title = f"This machine has no {what} now"
+        why = [f"The config tells ssh to connect from there, so it can't even start to connect to {host}."]
+        tries = [Try("BindInterface" if card else "Bind address", "Unset it, or fill in one this machine has now. On a VPN it may "
+                     "only be there while that's up.", "bindinterface" if card else "bindaddress"), Try("Your network", "Is the VPN or the cable it belongs to connected?")]
     elif f.kind == "not_ssh":
         title = f"That's no ssh server on port {port}"
         why = [f"Something else answers at {spot}, a web server for example."]
         tries = [ports, addr]
+        if f.command:
+            title, why = f"The proxy command for {host} doesn't lead to an ssh server", [
+                f"ssh runs it to get to the server: {f.command}", "What comes out of it isn't what an ssh server says."]
+            tries.insert(0, Try("Proxy command", "It may print text of its own, or connect to something else. To test it, run it "
+                                "in a terminal: an ssh server greets you with SSH-2.0.", "proxycommand"))
     elif f.kind == "closed":
         title = f"{host} hung up before the login"
         why = ["It answered and closed the connection right away. Servers do that to addresses they've blocked, for "
@@ -6583,7 +6605,7 @@ def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tupl
         why.insert(0, f"ssh got into {f.via}, but couldn't get from there to {host}. The address has to work on "
                    f"{f.via}.")
     if host != f.target:
-        why.insert(0, f"This is a jump host on the way to {f.target}, so ssh never got that far.")
+        why.insert(0, f"This is a jump host on the way to {f.target}" + (", so ssh never got that far." if f.kind != "works" else "."))
     if f.said:
         why.append(f"ssh said: {f.said}")
     return title, why, tries
@@ -6612,6 +6634,10 @@ def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[s
         return f"{host} wants more than your key", [
             "The server took your key, and then wants a password or code as well. The config tells ssh not to use one."], [
             Try(label, "Take this out, and ssh asks for it.", label.lower())]
+    if f.half and f.methods and not typed:
+        return f"{host} wants more than your key", [
+            "The server took your key, and then wants " + ("a second one." if "publickey" in f.methods else
+                                                           f"{' or '.join(f.methods)} as well.")], [pick, who]
     if f.half:
         return f"{host} wants more than your key", [
             "The server took your key, and then wants a password or code as well. ssh asks for that when you connect. If "
@@ -6634,6 +6660,10 @@ def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[s
                    "you typed the passphrase, it was wrong.")
         tries = [Try("Try again", "ssh asks for the passphrase when you connect. If you've forgotten it, you need a "
                      "new key."), pick, who]
+        if never_asks(value):
+            why[-1] = f"The server may well take {_some([tilde(k) for k in f.locked])}, but the config keeps ssh from asking for the " \
+                "passphrase, with BatchMode."
+            tries[0] = Try("BatchMode", "Take this out, and ssh asks. Or add the key to your agent first, with ssh-add.", "batchmode")
     elif f.offered:
         why.append(f"It didn't take {'any of ' * (len(f.offered) > 1)}the key{'s' * (len(f.offered) > 1)} ssh offered: "
                    f"{_some([tilde(k) for k in f.offered], 4)}.")
@@ -6657,6 +6687,11 @@ def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[s
         why.append("ssh left out an RSA key, because it and this server agree on no signature for it.")
         tries.insert(0, Try("Key signatures", "Enter adds ssh-rsa, which old servers need for RSA keys. It's weaker, "
                             "so only for this host.", "pubkeyacceptedalgorithms", "ssh-rsa"))
+    if f.barred:
+        # that's the kind of key, and RSA has newer signatures
+        add = "rsa-sha2-512" if f.barred == "ssh-rsa" else f.barred
+        why.append(f"ssh left out a key of the kind {f.barred}, because Key signatures doesn't allow it.")
+        tries.insert(0, Try("Key signatures", f"Enter adds {add}, so ssh can use that key.", "pubkeyacceptedalgorithms", add))
     shut = [m for m in off if m != "publickey"]
     if shut and not typed:
         why.append("The server takes a password too, but the config tells ssh not to use one." if "publickey" in f.methods else
@@ -6786,6 +6821,14 @@ def _blind_keys(log: str) -> tuple[list[str], list[str]]:
     return sent, [k for k in re.findall("^debug1: Trying private key: (.*)$", log, re.M) if k not in sent]
 
 
+def _left_out(log: str) -> tuple[bool, str]:
+    """Keys ssh didn't try: whether an RSA one has no signature the server takes too, and the kind of one the config rules
+    out with PubkeyAcceptedAlgorithms.
+    """
+    m = re.search("^debug1: Skipping (\\S+) key .* not in PubkeyAccepted", log, re.M)
+    return bool(re.search("no mutual signature algorithm|ssh-rsa key .* corresponding algorithm not supp", log)), m[1] if m else ""
+
+
 def _keys_said(log: str, what: str) -> list[str]:
     """The keys in ssh's debug lines that start with what, by file or by their comment in the agent."""
     names, last = [], ""
@@ -6820,7 +6863,16 @@ def turned_off(ways: Sequence[str], value: Callable[[str], str]) -> dict[str, st
             out[way] = options[way]
         elif wanted and way not in re.split(r"[,\s]+", wanted):
             out[way] = "PreferredAuthentications"
+        elif way in _ASKED and never_asks(value):
+            out[way] = "BatchMode"
+        elif way in _ASKED and value("numberofpasswordprompts") == "0":
+            out[way] = "NumberOfPasswordPrompts"
     return out
+
+
+def never_asks(value: Callable[[str], str]) -> bool:
+    """Whether the config keeps ssh from asking anything. value is as in turned_off()."""
+    return value("batchmode").lower() in ("yes", "true")
 
 
 def socket_trouble(values: dict[str, list[str]]) -> str:
@@ -6831,6 +6883,8 @@ def socket_trouble(values: dict[str, list[str]]) -> str:
     folder = os.path.dirname(path)
     if folder and not os.path.isdir(folder):
         return f"The folder {tilde(folder)} doesn't exist."
+    if not os.access(folder or ".", os.W_OK | os.X_OK):
+        return f"You can't write to the folder {tilde(folder or '.')}."
     # it makes one with 17 more characters first, and the system has a limit
     most = (108 if sys.platform == "linux" else 104) - 18
     size = len(os.fsencode(path))
@@ -6857,6 +6911,19 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
     def find(pattern: str) -> re.Match[str] | None:
         return re.search(pattern, text, re.M)
 
+    # the settings of the one that's talking
+    theirs = values if not hop else plan.settings.get(hops[passed].name, {}) if passed < len(hops) else {}
+
+    def setting(key: str) -> str:
+        return theirs.get(key, [""])[0]
+
+    def asks(short: str, why: str, then: str) -> Verdict:
+        """It works once they type something. then is what ssh does about that. Fails if it may not ask."""
+        if never_asks(setting):
+            return Verdict("fails", f"{whose}{short}", f"{why} The config keeps ssh from asking anything, with BatchMode.",
+                           "proxyjump" if hop else "batchmode")
+        return Verdict("asks", f"{whose}{short}", f"{why} {then}")
+
     m = find(r"^channel \d+: open failed: ([^:\n]+): ?(.*)$")
     if hop and m:
         via = hops[min(passed, len(hops)) - 1].name if hops else "the jump host"
@@ -6871,10 +6938,21 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         short, why, key = _with_reason(m[2] or m[1], port)
         return Verdict("fails", f"not reachable from {via}, {short}",
                        f"{via} works, but can't get to this host. {why}", key)
+    if hop and hops and find("^(?:mux_client_request_stdio_fwd: )?Stdio forwarding request failed: "):
+        # there's no telling which one it is if there are more, only the shared one keeps quiet
+        via = hops[0].name if len(hops) == 1 else "a jump host"
+        return Verdict("fails", f"not reachable from {via}", f"The shared connection to {via} works, but there's no getting from "
+                       f"there to {'this host' if len(hops) == 1 else 'the next one'}. ssh doesn't say why. Check the address "
+                       f"and port, {values.get('hostname', ['?'])[0]} port {port}. They have to work from {via}, and it has to "
+                       "allow that.", "hostname" if len(hops) == 1 else "proxyjump")
     m = find(r"Could not resolve hostname (.*?): ")
     if m:
         return Verdict("fails", f"{whose}name not found", f"There's no address for {m[1]}. Check the spelling, and "
                        "that you're on the right network or VPN.", "proxyjump" if hop else "hostname")
+    m = None if hop else find(_NOT_OURS)
+    if m:
+        return Verdict("fails", "can't connect from there", f"The config tells ssh to connect from {m[1] or m[2]}, and this machine "
+                       "doesn't have that now.", "bindaddress" if m[1] else "bindinterface")
     m = find(r"^ssh: connect to host (.+) port (\d+): (.+)$")
     if m:
         short, why, key = _with_reason(m[3], m[2])
@@ -6893,18 +6971,21 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
                        "proxyjump" if hop else "hostname")
     m = find(r"^No (\S+) host key is known for (.+?) and you")
     if m or find("^Host key verification failed"):
-        strict = "" if hop else values.get("stricthostkeychecking", [""])[0]
+        strict = setting("stricthostkeychecking")
         takes = strict in ("accept-new", "no", "false", "off")
         if strict in ("yes", "true"):
-            return Verdict("fails", "host key unknown", "The server answers, but ssh doesn't know its key yet. Unknown host "
-                           "keys is set to yes, so ssh refuses instead of asking. Set it to ask to see the key.",
-                           "stricthostkeychecking")
-        shown = find(r"^debug1: Server host key: \S+ (\S+)")
-        return Verdict("asks", f"{whose or 'host '}key unknown", (
-            f"The {whose or 'server'}".strip() + " answers, but ssh doesn't know its key yet. " + (
-                "Connecting adds it without asking, that's how it's set up here." if takes else
-                "Connect to see the key and say if it's the right one.")
-            + (f" It's {shown[1]}" if shown and not hop else "")))
+            return Verdict("fails", f"{whose or 'host '}key unknown", f"The {whose or 'server '}answers, but ssh doesn't know its key "
+                           "yet. Unknown host keys is set to yes" + " there" * hop + ", so ssh refuses instead of asking. Set it to "
+                           "ask to see the key.", "proxyjump" if hop else "stricthostkeychecking")
+        shown = find(r"^debug1: Server host (?:key|certificate): \S+ ([^\s,]+)")
+        what, its = "key unknown" if hop else "host key unknown", f" It's {shown[1]}" if shown and not hop else ""
+        why = f"The {whose or 'server '}answers, but ssh doesn't know its key yet."
+        bad = find("^Certificate invalid: (.+)$")
+        if bad:
+            why += f" Its certificate doesn't count: {clean_end(bad[1])}."
+        if takes:
+            return Verdict("asks", f"{whose}{what}", f"{why} Connecting adds it without asking, that's how it's set up here.{its}")
+        return asks(what, why, f"Connect to see the key and say if it's the right one.{its}")
     m = find(r"^(?:.*@)?(.*?):? ?Permission denied \(([^)]*)\)")
     if m:
         # the hops before it logged in fine, so this one starts after that
@@ -6914,7 +6995,7 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         blind, locked = _blind_keys(text)
         keys += [tilde(k) for k in blind]
         theirs = plan.settings.get(named(m[1]), {}) if hop else values
-        off = turned_off(ways, lambda key: theirs.get(key, [""])[0])
+        off = turned_off(ways, setting)
         broken = find(r'^Load key "(.+)": (.+)$')
         cant = f" ssh couldn't use {tilde(broken[1])}: {clean_end(broken[2])}." if broken else ""
         failed = find(r"^sign_and_send_pubkey: signing failed for .*: (.+)$")
@@ -6925,16 +7006,19 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         if half and off and off.keys() >= {w for w in ways if w in _ASKED}:
             return Verdict("fails", f"{whose}wants a password too", f"{by} took your key, and wants a password or code after that. "
                            f"The config tells ssh not to use one, with {next(iter(off.values()))}.", "proxyjump" if hop else next(iter(off.values())).lower())
+        if half and not {*_ASKED} & {*ways}:
+            return Verdict("fails", f"{whose}wants another key" if "publickey" in ways else f"{whose}wants more than your key",
+                           f"{by} took your key, and then wants " + ("a second one." if "publickey" in ways else
+                                                                     f"{' or '.join(ways)} as well."),
+                           "proxyjump" if hop else "identityfile")
         if half:
-            return Verdict("asks", f"{whose}needs a password or code", f"{by} took your key, and wants a second step "
-                           "after that. Connect and it asks.")
+            return asks("needs a password or code", f"{by} took your key, and wants a second step after that.", "Connect and it asks.")
         if good and not cant:
-            return Verdict("asks", f"{whose}needs a passphrase", f"{by} takes {good[-1]}. ssh asks for that key's "
-                           "passphrase when you connect.")
+            return asks("needs a passphrase", f"{by} takes {good[-1]}, but it has a passphrase.", "ssh asks for that when you connect.")
         locked = [k for k in locked if os.path.exists(k) and not (broken and broken[1] == k)]
         if locked and not failed and "publickey" in ways and "publickey" not in off:
-            return Verdict("asks", f"{whose}needs a passphrase", f"ssh can't try {few([tilde(k) for k in locked])} without its "
-                           "passphrase. It asks for that when you connect.")
+            return asks("needs a passphrase", f"ssh can't try {few([tilde(k) for k in locked])} without its passphrase.",
+                        "It asks for that when you connect.")
         if {"password", "keyboard-interactive"} & set(ways) - set(off):
             tried = f" It didn't take {few(keys)}." if keys and not good else ""
             return Verdict("asks", f"{whose}needs a password",
@@ -6951,6 +7035,12 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         if off and "publickey" not in ways:
             return Verdict("fails", "passwords are turned off", "The server only takes a password, and the config tells ssh "
                            f"not to use one, with {next(iter(off.values()))}.", next(iter(off.values())).lower())
+        old, barred = _left_out(text)
+        if (old or barred) and not keys:
+            return Verdict("fails", "key left out", "The server only takes keys, and " + (
+                "yours is an RSA key it only takes with the old ssh-rsa signature. ssh doesn't use that unless Key signatures "
+                "allows it." if old else f"Key signatures doesn't allow yours, {barred}, so ssh didn't try it."),
+                "pubkeyacceptedalgorithms")
         cant += " It would take a password too, but the config turns that off." * bool(off)
         offered = f"none of these is one it knows: {few(keys, 5)}" if keys else "ssh had none to offer"
         return Verdict("fails", "key refused", ("The server only takes keys, and " if not off else "It didn't let you in: ") + (
@@ -6961,8 +7051,13 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
                        "Pick the right one, and turn on Only offer these keys.", "proxyjump" if hop else "identityfile")
     m = find(r"^Unable to negotiate with .*?: (no matching .*?) found\. Their offer: (.*)$")
     if m:
-        return Verdict("fails", f"{whose}{m[1]}", "ssh and the server have nothing in common there, usually because "
-                       f"one is a lot older. The server offers {m[2]}.", "proxyjump" if hop else "hostname")
+        option = next((o for name, (o, _) in _ALGORITHMS.items() if name in m[1].lower()), "").lower()
+        limited = bool(option and {*m[2].split(",")} & {*ssh_algorithms(option)[1]})
+        return Verdict("fails", f"{whose}{m[1]}", "ssh and the server have nothing in common there, " + (
+            f"because the config limits what ssh may use. ssh by itself would do. " if limited else "usually because one is a lot older. ") +
+            f"The server offers {m[2]}.", "proxyjump" if hop else option if limited else "hostname")
+    if find("timed out during banner exchange") and not hop and not hops and values.get("proxycommand", ["none"])[0] != "none":
+        return Verdict("fails", "timed out", "The proxy command is running, but no ssh server answers through it.", "proxycommand")
     if find("timed out during banner exchange"):
         return Verdict("fails", f"{whose}timed out", "Something accepts the connection but doesn't answer like an ssh "
                        "server. Check the port.", "proxyjump" if hop else "port")
@@ -6982,6 +7077,11 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
     if probe_arrived(log):
         keys = _key_names(log, "Server accepts")
         trouble = socket_trouble(values)
+        for name, theirs in plan.settings.items():
+            shared = socket_trouble(theirs)
+            if shared and not trouble:
+                return Verdict("fails", "jump host can't share", f"The login works, but only without shared connections. ssh can't "
+                               f"put the socket for {name} where the config says, and quits. {shared}", "proxyjump", said)
         if trouble:
             return Verdict("fails", "can't share the connection", f"The login works, but then ssh quits: it can't put the "
                            f"socket for shared connections where the config says. {trouble}", "controlpath", said)
@@ -16982,7 +17082,12 @@ class App:
         failure = self.probe(row.alias)
         if failure and failure.kind == "works":
             with suppress(NotChecked, Rejected, ValueError, OSError):
-                failure.socket = socket_trouble(self.effective(row.alias, saved=True).values)
+                found = self.effective(row.alias, saved=True)
+                for name in [h.name for h in found.hops] + [row.alias]:
+                    trouble = socket_trouble(self.effective(name, saved=True).values)
+                    if trouble:
+                        failure.host, failure.socket = name, trouble
+                        break
         if failure:
             self.show_failure(failure)
 
@@ -17218,6 +17323,16 @@ class App:
             error = (e.strerror or "") if isinstance(e, OSError) else "ssh-keygen takes too long"
         if error:
             self.message(f"The old key is still there: {error}")
+            return
+        more = []
+        with suppress(NotChecked, Rejected, ValueError, OSError, subprocess.TimeoutExpired):
+            values = self.effective(f.host, saved=True).values
+            files = [os.path.realpath(os.path.expanduser(p)) for k in ("userknownhostsfile", "globalknownhostsfile")
+                     for v in values.get(k, []) for p in v.split()]
+            more = [p for p in dict.fromkeys(files) if p != real and os.path.isfile(p) and host_key_lines(name, p)]
+        if more:
+            self.message(f"Forgotten there, but {_some([tilde(p) for p in more])} has a key for {name} too. If ssh still "
+                         "complains, W on the host leads to that one.")
         else:
             self.message(f"Forgotten. {asks} " + (
                 f"Only type yes if it's {f.fingerprint or 'the right one'}." if asks.endswith("asks.") else

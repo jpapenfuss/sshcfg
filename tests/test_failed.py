@@ -177,6 +177,10 @@ class ReadTests(unittest.TestCase):
             def trouble(path: str, master: str = "auto") -> str:
                 return m.socket_trouble({"controlmaster": [master], "controlpath": [path]})
             self.assertIn("doesn't exist", trouble(folder + "/no/x"))
+            os.chmod(folder, 0o500)
+            if not os.access(folder, os.W_OK):  # root may
+                self.assertIn("can't write", trouble(folder + "/x"))
+            os.chmod(folder, 0o700)
             self.assertIn("characters long", trouble(folder + "/" + "x" * 90))
             self.assertEqual((trouble(folder + "/no/x", "false"), trouble("none"), trouble("/tmp/x")), ("", "", ""))
             self.assertEqual(m.socket_trouble({}), "")
@@ -232,6 +236,55 @@ class ReadTests(unittest.TestCase):
             self.assertIn("can't do any", words(f)[0])
         self.assertEqual(m.old_algorithm("HostKeyAlgorithms", ("nope", "ssh-rsa")), "ssh-rsa")
         self.assertEqual(m.old_algorithm("HostKeyAlgorithms", ("nope",)), "")
+
+    def test_a_picky_config_isnt_an_old_server(self):
+        usual = m.ssh_algorithms("ciphers")[1][-1]
+        self.assertEqual(m.old_algorithm("Ciphers", ("aes128-cbc", usual)), usual)
+        f = read(hello() + "Unable to negotiate with 10.0.0.5 port 22: no matching cipher found. "
+                 f"Their offer: aes128-cbc,{usual}\n")
+        said, tries = words(f, usual)
+        self.assertIn("nothing the config allows", said)
+        self.assertNotIn("older", said + str(tries))
+        self.assertEqual(tries[0].add, usual)
+        self.assertEqual(m.old_algorithm("HostKeyAlgorithms", ("ssh-rsa", "rsa-sha2-512")), "rsa-sha2-512")
+
+    def test_keys_the_config_rules_out(self):
+        for kind, add in (("ssh-rsa", "rsa-sha2-512"), ("ssh-ed25519", "ssh-ed25519")):
+            f = read(hello() + AUTH + f"debug1: Skipping {kind} key /k/a - corresponding algorithm not in "
+                     "PubkeyAcceptedAlgorithms\n" + denied())
+            self.assertEqual(words(f)[1][0][2:4], ("pubkeyacceptedalgorithms", add))
+
+    def test_never_asks(self):
+        f = read(hello() + AUTH + offer("/k/a") + denied(methods="publickey,password"))
+        said, tries = words(f, batchmode="yes")
+        self.assertNotIn("If you typed", said)
+        self.assertEqual(tries[-1].key, "batchmode")
+        f = read(hello() + "Host key verification failed.\n")
+        said, tries = words(f, batchmode="yes")
+        self.assertNotIn("type yes", said + str(tries))
+        self.assertEqual(tries[1].key, "batchmode")
+        f = read(hello() + AUTH + "debug1: Server accepts key: /k/a ED25519 " + OLD + "\n" + denied())
+        self.assertEqual(words(f, batchmode="yes")[1][0].key, "batchmode")
+
+    def test_an_address_this_machine_doesnt_have(self):
+        end = "ssh: connect to host 10.0.0.5 port 22: failure\n"
+        for line, key in (("bind 10.9.9.9: Can't assign requested address\n", "bindaddress"),
+                          ("bind 10.9.9.9: Cannot assign requested address\n", "bindaddress"),
+                          ("getifaddrs: tun9: no suitable addresses\n", "bindinterface")):
+            self.assertEqual(words(read(START + line + end))[1][0].key, key)
+
+    def test_a_certificate_that_doesnt_count(self):
+        f = read(hello() + "Certificate invalid: expired\nHost key verification failed.\n")
+        self.assertEqual((f.kind, f.said), ("unknown", "Certificate invalid: expired"))
+
+    def test_a_second_key(self):
+        f = read(hello() + AUTH + 'Authenticated using "publickey" with partial success.\n' + denied())
+        said, tries = words(f)
+        self.assertNotIn("password", said)
+        self.assertEqual(tries[0].key, "identityfile")
+
+    def test_old_key_from_a_command(self):
+        self.assertIsNone(read(hello() + changed("KnownHostsCommand-HOSTNAME")).known)
 
     def test_algorithm_lists(self):
         for now, then in (("", "+x"), ("+a", "+a,x"), ("a,b", "a,b,x"), ("+a,x", "+a,x"), ("-a", ""), ("^a", "")):
@@ -544,6 +597,14 @@ class HostKeyTests(FailedCase):
         t.send("f", "Forgotten")
         self.assertTrue(os.path.islink(link))
         self.assertEqual(self.read("my known"), self.keep)
+
+    def test_a_second_file_with_an_old_key(self):
+        second = os.path.join(self.home, "second")
+        write(second, self.before)
+        t = self.explain(hello(port=2222) + changed(self.known, 2, "[10.0.0.5]:2222"), "different key",
+                         WEB + f"  UserKnownHostsFile \"{self.known}\" {second}\n")
+        t.send("j\r", "Forget the old key of web1?")
+        t.send("f", "Forgotten there, but")
 
     def test_gone_already(self):
         write(self.known, self.keep)
