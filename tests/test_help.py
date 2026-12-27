@@ -94,7 +94,7 @@ class KeyCase(unittest.TestCase):
                                        flushinp=mock.DEFAULT, has_colors=lambda: False),
                    mock.patch.multiple(m, ssh_home=lambda: self.dir, unsupported=lambda _: set(),
                                        validate=lambda *_: [], accepted_choices=lambda f: list(f.choices)),
-                   mock.patch.object(m.App, "bracketed_paste"),
+                   mock.patch.object(m.App, "reports"),
                    mock.patch.object(m.App, "char", lambda app: app.scr.get_wch()),  # the fake screen has whole keys
                    mock.patch.object(m.App, "effective", side_effect=m.NotChecked("no ssh in here")),
                    mock.patch.object(m.subprocess, "call", return_value=0), mock.patch.object(m, "run_here", return_value=0),

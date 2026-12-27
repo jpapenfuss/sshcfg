@@ -393,6 +393,26 @@ class Tui:
         if expect:
             self.wait_for(expect)
 
+    def spot(self, text: str) -> tuple[int, int]:
+        """The row and column where text starts, the lowest one if there are more."""
+        self.redraw()
+        for y, line in reversed(list(enumerate(self.lines()))):
+            if text in line:
+                return y, len(line[:line.index(text)])  # fine as long as nothing before it is wide
+        raise AssertionError(f"no {text!r}\n" + "\n".join(self.lines()))
+
+    def mouse(self, y: int, x: int, codes: str = "0M 0m") -> None:
+        """Send what a terminal does for the mouse there: button and M for down or m for up. 64 and 65 are the wheel."""
+        self.send("".join(f"\x1b[<{c[:-1]};{x + 1};{y + 1}{c[-1]}" for c in codes.split()))
+
+    def click(self, text: str, expect: str | None = None, times: int = 1) -> None:
+        """Click on text, then wait for expect like send()."""
+        y, x = self.spot(text)
+        for _ in range(times):
+            self.mouse(y, x)
+        if expect:
+            self.wait_for(expect)
+
     def clears(self) -> int:
         """How often it has cleared the screen."""
         return len(re.findall(rb"\x1b\[H\x1b\[2?J", self.out))

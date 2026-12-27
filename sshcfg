@@ -10784,6 +10784,13 @@ ENTER = ("\n", "\r", curses.KEY_ENTER)
 BACKSPACE = ("\b", "\x7f", curses.KEY_BACKSPACE)
 ESC, CTRL_C, CTRL_L = "\x1b", "\x03", "\x0c"
 CTRL_N, CTRL_P = "\x0e", "\x10"
+WHEEL_UP, WHEEL_DOWN, CLICK = -11, -12, -13  # ours, curses has no negative keys. See App.point()
+WHEEL_ROWS = 3
+DOUBLE_CLICK = 0.4  # seconds
+# clicks and the wheel, and in decimal numbers. Without the second one columns end at 223
+MOUSE_ON, MOUSE_OFF = b"\x1b[?1000h\x1b[?1006h", b"\x1b[?1006l\x1b[?1000l"
+# hints with a name for the key instead of its letter. The last two are for boxes that any key closes
+NAMED_KEYS = {"Enter": "\n", "Esc": ESC, "Space": " ", "Tab": "\t", "Any": ESC, "Other": ESC}
 NOT_CHECKED = "Not checked by ssh"
 SHARED = "Shared settings"
 LABEL = 24  # width of the form's first column
@@ -11119,6 +11126,16 @@ class App:
     held: Press | None = None  # a key that came while the list got read again, menu() takes it next
     pulse: Callable[[], bool] | None = None  # key() runs it while it waits. True makes that return "", to draw again
     due = False  # pulse wanted that, but a key came first
+    mouse = False  # whether we asked the terminal for clicks
+    moused = 0.0  # when it last sent one
+    event: tuple[str | int, int, int] | None = None  # down, up or a wheel, and where. key() leaves it for ask()
+    # what's where on the top layer: row, first column, one past the last, and a key to press or the number of a list row
+    spots: list[tuple[int, int, int, str | int]] = []
+    stale = False  # there may be a click waiting that was about the screen before this one
+    clicked: tuple[float, int, int, Layer | None] = (0.0, 0, 0, None)  # the last one, with the layer if it was on a list row
+    armed: tuple[str, int, int, int] | None = None  # what letting go of the button does, and where that has to be
+    picked: tuple[int, int] = (0, 0)  # the row a CLICK was on, and how far into it
+    doubled = False  # that Enter was a double click
 
     def __init__(self, stdscr: curses.window, store: Store, config_arg: str | None, agreed: bool | None = None,
                  filter: str = "", vetted: frozenset[str] | None = None) -> None:
@@ -11640,6 +11657,8 @@ class App:
             return curses.KEY_RESIZE
         if key == ESC:
             return self.escape()
+        if key == curses.KEY_MOUSE:  # a curses that knows how these start, but not what to do with the rest
+            return self.code("<") if (curses.tigetstr("kmous") or b"").endswith(b"<") else self.old_click()
         if key == "[" and time.monotonic() < self.split:
             return self.code()
         if key == "O" and time.monotonic() < self.split:  # arrows come like this too. But it's also a key of ours
@@ -11699,9 +11718,21 @@ class App:
             curses.ungetch(end)
         return {**ARROWS, **CODES}.get(chr(end or 0), "")
 
-    def code(self) -> Press:
-        """The rest of an ESC [ code. Patient, since it may be the start of a paste."""
-        code = ""
+    def old_click(self) -> Press:
+        """The three bytes of a click from a terminal that only has the old way to say it."""
+        button, x, y = (self.byte(0.5) for _ in range(3))
+        if button is not None and x is not None and y is not None:
+            self.noticed(button - 32, x - 33, y - 33, button & 3 == 3)
+        return ""
+
+    def noticed(self, button: int, x: int, y: int, up: bool) -> None:
+        """Note down what the mouse did, if it's something we use. That's the left button and the wheel, with no key held."""
+        self.moused = time.monotonic()
+        what: str | int | None = {64: WHEEL_UP, 65: WHEEL_DOWN}.get(button) or ("up" if up else "down" if button == 0 else None)
+        self.event = (what, y, x) if what and self.mouse else None
+
+    def code(self, code: str = "") -> Press:
+        """The rest of an ESC [ code. Patient, since it may be the start of a paste. code is what we have of it."""
         while not code or not "@" <= code[-1] <= "~":
             byte = self.byte(PASTE_WAIT)
             if byte is None:
@@ -11710,6 +11741,12 @@ class App:
                 curses.ungetch(byte)
                 return ""
             code += chr(byte)
+        click = re.fullmatch(r"<(\d{1,5});(\d{1,5});(\d{1,5})([Mm])", code)
+        if click:
+            self.noticed(int(click[1]), int(click[2]) - 1, int(click[3]) - 1, click[4] == "m")
+            return ""
+        if code == "M":
+            return self.old_click()
         return self.paste() if code == "200~" else {**ARROWS, **CODES}.get(code, "")
 
     def byte(self, wait: float) -> int | None:
@@ -11755,10 +11792,22 @@ class App:
         line = next((ln for ln in text.splitlines() if ln.strip()), "")
         return "".join(c for c in line.replace("\t", " ").strip() if c.isprintable())
 
-    @staticmethod
-    def bracketed_paste(on: bool) -> None:
-        """Ask the terminal to mark pastes, so paste() can tell them from typing. Off again before ssh gets it."""
+    def reports(self, on: bool) -> None:
+        """Ask the terminal to mark pastes, so paste() can tell them from typing, and to send clicks. Off again before ssh
+        gets it."""
         os.write(1, b"\x1b[?2004h" if on else b"\x1b[?2004l")
+        wanted = on and self.wants_mouse()
+        if wanted or self.mouse:
+            os.write(1, MOUSE_ON if wanted else MOUSE_OFF)
+        if self.mouse and not on and time.monotonic() - self.moused < 1:
+            # one more can be on its way, and ssh would take it for typing
+            time.sleep(0.1)
+            curses.flushinp()
+        self.mouse = wanted
+
+    def wants_mouse(self) -> bool:
+        """Whether they want clicks to come to us."""
+        return True
 
     @contextmanager
     def unfinished(self) -> Iterator[None]:
@@ -11790,18 +11839,22 @@ class App:
             self.scr.clear()
             self.full = False
         self.scr.erase()
-        self.caret = None
+        self.caret, self.event, self.doubled = None, None, False
+        before, self.spots = self.spots, []
         # too small to show what a key would do, so don't let it do anything
         h, w = self.scr.getmaxyx()
         ok = h >= 10 and w >= 60
         if ok:
             for layer in list(self.layers):
+                self.spots = []  # only the top one's count
                 layer.paint()
         else:
             self.put(0, "Terminal too small, needs 60x10")
         self.cursor(1 if self.caret else 0)
         if self.caret:
             self.scr.move(*self.caret)
+        with suppress(OSError, ValueError):
+            self.stale = self.spots != before and bool(select.select([0], [], [], 0)[0])
         self.scr.refresh()
         self.pasting = False
         if self.outgrown():
@@ -11812,8 +11865,45 @@ class App:
             curses.ungetch(curses.KEY_RESIZE)
         if self.pasting and not typing:  # nowhere to put it, and it must not run as commands
             key = ""
+        if self.event and key == "":
+            return self.point(*self.event) if ok else None
         self.full = key in (curses.KEY_RESIZE, CTRL_L)
         return key if ok and not self.full else None
+
+    def point(self, what: str | int, y: int, x: int) -> Press | None:
+        """The key that something the mouse did stands for, None for nothing.
+
+        A row in a list or a place in a text is a CLICK, with where in picked. Anything that acts waits until they let go of
+        the button: that's when the terminal is done talking, and ssh may be next.
+        """
+        if isinstance(what, int):
+            return what
+        if what == "up":
+            armed, self.armed = self.armed, None
+            if armed and armed[1] == y and armed[2] <= x < armed[3]:
+                self.doubled = self.clicked[3] is not None
+                self.clicked = 0.0, 0, 0, None
+                return armed[0]
+            return None
+        now, (last, was_y, was_x, layer) = time.monotonic(), self.clicked
+        self.armed = None
+        if now - last < DOUBLE_CLICK and y == was_y and abs(x - was_x) < 2:
+            # the list may have scrolled under it, that's still the row they clicked. And on anything else the second one
+            # would land on what the first one opened
+            if layer is self.layers[-1]:
+                self.armed = "\n", y, x - 1, x + 2
+            return None
+        self.clicked = now, y, x, None
+        spot = next((s for s in self.spots if s[0] == y and s[1] <= x < s[2]), None)
+        if not spot or self.stale:
+            return None
+        target = spot[3]
+        if isinstance(target, str):
+            self.armed = target, y, spot[1], spot[2]
+            return None
+        self.clicked = now, y, x, self.layers[-1] if target >= 0 else None
+        self.picked = target, x - spot[1]
+        return CLICK
 
     def outgrown(self) -> bool:
         """Whether the window got another size while we painted. curses only tells us with the next key then."""
@@ -11887,6 +11977,18 @@ class App:
             width -= 1
         return list(split(width))
 
+    def put_hints(self, y: int, line: Text, x: int, width: int | None = None) -> None:
+        """Write a row from hints(), and note where a click presses which key."""
+        self.put(y, line, 0, x, width)
+        for (key, _), (what, _) in zip(line[::2], line[1::2]) if isinstance(line, list) else []:
+            end = x + cells(key) + cells(what.rstrip())
+            # small letters, except the two that move
+            press = NAMED_KEYS.get(key) or (key if key in ("J", "K") else key.lower() if len(key) == 1 else
+                                            chr(ord(key[5]) - 64) if re.fullmatch("Ctrl-[A-Z]", key) else "")
+            if press:
+                self.spots.append((y, x, end, press))
+            x += cells(key) + cells(what)
+
     def frame(self, title: str, footer: str, sub: str = "", caption: str = "", help: str | Sequence[Text] = "",
               help_rows: int = 0) -> tuple[int, int]:
         """Draw the chrome around a full screen. Returns the body's first row and height.
@@ -11910,14 +12012,14 @@ class App:
         self.put(0, cut(title, w - x - len(flags) - corner - 6), 0, x + 2)
         self.put(0, flags, self.bad if errors else self.warn, w - len(flags) - corner - 2)
         if corner and self.layers[-1].paint == self.painting:
-            self.put(0, self.hints(HELP.strip(), w)[0], 0, w - len(HELP))
+            self.put_hints(0, self.hints(HELP.strip(), w)[0], w - len(HELP))
         self.put(1, cut(sub, w - 3), self.dim, 1)
 
         foot = self.hints(footer, w - 3)
         if self.layers[-1].paint != self.painting:  # a popup has its own keys
             foot = [""] * len(foot)
         for i, line in enumerate(foot):
-            self.put(h - len(foot) + i, line, 0, 1)
+            self.put_hints(h - len(foot) + i, line, 1)
 
         top = next((ln for ln in reversed(self.layers) if ln.help), None)
         if top:
@@ -11998,7 +12100,7 @@ class App:
             self.put(y + i, self.v, self.accent, x + width + 3)
         self.put(y + height - 1, c + self.h * (width + 2) + d, self.accent, x)
         for i, line in enumerate(foot):
-            self.put(y + 1 + rows + i, line, 0, x + 2, width)
+            self.put_hints(y + 1 + rows + i, line, x + 2, width)
         return y + 1, x + 2, rows, width
 
     def menu(self, items: list[Item], paint: Paint, selected: int = 0, typing: bool = False,
@@ -12042,6 +12144,7 @@ class App:
                     self.put(y + row, cut(text, width - 1), self.accent, x, width)
                 else:
                     self.bar(y + row, text, x, width, i == selected)
+                    self.spots.append((y + row, x, x + width, i or 0))
             if top + page < len(lines):
                 self.put(y + page - 1, "v", self.dim, x + width - 1)
             if top:
@@ -12065,10 +12168,11 @@ class App:
             if key not in ("q", "Q") and len(self.layers) == 1 and self.news(typing):
                 return selected, curses.KEY_RESIZE
             if len(self.layers) == 1 and self.reread():
-                self.held = key  # host_list() drops it if the row it was for is gone
+                self.held = key if key != CLICK else None  # host_list() drops it if the row it was for is gone
                 return selected, curses.KEY_RESIZE
             moves = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page,
-                     curses.KEY_HOME: -len(items), curses.KEY_END: len(items), CTRL_N: 1, CTRL_P: -1}
+                     curses.KEY_HOME: -len(items), curses.KEY_END: len(items), CTRL_N: 1, CTRL_P: -1,
+                     WHEEL_UP: -WHEEL_ROWS, WHEEL_DOWN: WHEEL_ROWS, CLICK: self.picked[0] - selected}
             if not typing:
                 half = max(1, page // 2)
                 moves.update({"k": -1, "j": 1, "\x04": half, "\x15": -half, "\x06": page, "\x02": -page,
@@ -12100,9 +12204,11 @@ class App:
         text, at = initial, len(initial)
         most = 1  # rows live has needed so far, so the box doesn't jump
 
+        seen = 0  # the first character on screen
+
         def draw() -> None:
             """The box, with text scrolled sideways so the caret is always in it."""
-            nonlocal most
+            nonlocal most, seen
             room = self.scr.getmaxyx()[1] - LABEL - 6  # so it lines up with the values
             says = live(text.strip()) if live else ""
             parts = [(says, 0)] if isinstance(says, str) else says
@@ -12118,6 +12224,8 @@ class App:
             shown = fit(text[start:], width)
             self.put(y, shown + " " * (width - cells(shown)), curses.A_UNDERLINE, x, width)
             self.caret = y, x + cells(clean(text[start:at]))
+            self.spots.append((y, x, x + width, -1))
+            seen = start
             if live:
                 for i, line in enumerate(told[:rows - 1]):
                     self.put(y + 1 + i, line, 0, x, width)
@@ -12151,6 +12259,8 @@ class App:
                     at = 0
                 elif key in (curses.KEY_END, "\x05"):
                     at = len(text)
+                elif key == CLICK:
+                    at = next((n for n in range(seen, len(text)) if cells(clean(text[seen:n + 1])) > self.picked[1]), len(text))
                 elif isinstance(key, str) and key.isprintable():
                     text, at = text[:at] + key + text[at:], at + len(key)
 
@@ -12268,6 +12378,7 @@ class App:
                 half = max(1, page // 2)
                 top = (top or 0) + {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page,
                                     curses.KEY_HOME: -sys.maxsize, curses.KEY_END: sys.maxsize,
+                                    WHEEL_UP: -WHEEL_ROWS, WHEEL_DOWN: WHEEL_ROWS,
                                     "k": -1, "j": 1, "\x04": half, "\x15": -half, "\x06": page, "\x02": -page}.get(key, 0)
 
     # keys
@@ -12333,7 +12444,9 @@ class App:
                 half = max(1, page // 2)
                 step = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page,
                         curses.KEY_HOME: -sys.maxsize, curses.KEY_END: sys.maxsize, "k": -1, "j": 1, " ": page,
-                        "\x04": half, "\x15": -half, "\x06": page, "\x02": -page}.get(key)
+                        WHEEL_UP: -WHEEL_ROWS, WHEEL_DOWN: WHEEL_ROWS, "\x04": half, "\x15": -half, "\x06": page, "\x02": -page}.get(key)
+                if not most and key in (WHEEL_UP, WHEEL_DOWN):
+                    continue
                 if not most or step is None:
                     return
                 top += step
@@ -13913,7 +14026,7 @@ class App:
                 continue
             self.note = ""
             n, half = places.index(at), max(1, page // 2)
-            step = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, "k": -1, "j": 1, CTRL_P: -1, CTRL_N: 1,
+            step = {curses.KEY_UP: -1, curses.KEY_DOWN: 1, "k": -1, "j": 1, CTRL_P: -1, CTRL_N: 1, WHEEL_UP: -1, WHEEL_DOWN: 1,
                     curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page, "\x02": -page, "\x06": page,
                     "\x15": -half, "\x04": half, curses.KEY_HOME: -len(places), curses.KEY_END: len(places),
                     "\t": next((i for i in stops if i > n), n) - n,
@@ -18540,12 +18653,12 @@ class App:
         """find is a filter to start with. A host with exactly that alias gets selected, never connected to."""
         self.filter = find or self.filter
         self.focus = next((r for r in self.rows if find and r.alias == find), None)
-        self.bracketed_paste(True)
+        self.reports(True)
         try:
             with self.layer():
                 self.host_list()
         finally:
-            self.bracketed_paste(False)
+            self.reports(False)
             self.kept = any([store.leave() for store in self.stores.values()])
             if self.session and not self.kept:
                 self.session.note({})
@@ -18778,7 +18891,7 @@ class App:
         self.scr.erase()
         self.scr.refresh()
         curses.endwin()
-        self.bracketed_paste(False)
+        self.reports(False)
         hit: list[int] = []
         # a handler, not SIG_IGN: ssh would inherit that and shrug off ctrl-c
         old = signal.signal(signal.SIGINT, lambda signum, _: hit.append(signum))
@@ -18790,19 +18903,19 @@ class App:
             signal.signal(signal.SIGTSTP, stop)
             signal.signal(signal.SIGINT, old)
             self.scr.refresh()
-            self.bracketed_paste(True)
+            self.reports(True)
             self.drain()
             self.full = True
 
     def suspend(self, *_: object) -> None:
         """Somebody sent us a SIGTSTP. curses has a handler of its own, but nobody could put that back after outside()."""
         curses.endwin()
-        self.bracketed_paste(False)
+        self.reports(False)
         signal.signal(signal.SIGTSTP, signal.SIG_DFL)
         os.kill(os.getpid(), signal.SIGTSTP)  # returns once they're back
         signal.signal(signal.SIGTSTP, self.suspend)
         self.scr.refresh()
-        self.bracketed_paste(True)
+        self.reports(True)
         self.full = True
 
     @staticmethod
