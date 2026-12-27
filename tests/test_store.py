@@ -96,6 +96,12 @@ class StoreTests(unittest.TestCase):
             self.assertFalse(s.follow())
             self.assertRaisesRegex(OSError, "another user", s.save, doc("Host x\n"))
             self.assertRaisesRegex(OSError, "another user", m.save_together, s, [(s, doc("Host x\n"))])
+            for place in ("B/new", "B/deep/er/new"):  # not there yet
+                os.unlink(link)
+                os.symlink(place, link)
+                for _ in range(2):
+                    self.assertRaisesRegex(OSError, "another user", s.save, doc("Host x\n"))
+                    self.assertRaisesRegex(OSError, "another user", m.save_together, s, [(s, doc("Host x\n"))])
         self.assertEqual((read(f"{self.dir}/B/config"), os.listdir(f"{self.dir}/B")), (b"Host B\n", ["config"]))
         os.unlink(link)
         os.mkdir(f"{self.dir}/folder")

@@ -118,7 +118,8 @@ class RootTests(FileCase):
         """Save a config with that mode as user euid. Returns the modes of the config and the backup."""
         write(self.path, "Host a\n", mode)
         s = self.store()
-        with mock.patch.object(m.os, "geteuid", return_value=euid):
+        # as if it was theirs
+        with mock.patch.object(m.os, "geteuid", return_value=euid), mock.patch.object(m.Store, "check_ours"):
             backup = s.save(doc("Host b\n"))
         return [stat.S_IMODE(os.stat(p).st_mode) for p in (self.path, backup)]
 

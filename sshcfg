@@ -8249,23 +8249,38 @@ class Store:
             if os.geteuid() == 0 != os.stat(self.target).st_uid:
                 # saving would make it root's, and their ssh skips a config it can't read
                 raise OSError(errno.EPERM, "belongs to another user, run sshcfg as them")
-        if was not in ("", self.target) and os.geteuid() == 0 and os.path.isdir(self.dir) and os.stat(self.dir).st_uid:
-            raise OSError(errno.EPERM, f"the link leads to another user's folder now, {tilde(self.dir)}")
+        if was not in ("", self.target) and os.geteuid() == 0:
+            folder = self.dir
+            while not os.path.isdir(folder):  # we'd make the missing ones
+                folder = os.path.dirname(folder)
+            if os.stat(folder).st_uid:
+                raise OSError(errno.EPERM, f"the link leads to another user's folder now, {tilde(folder)}")
+
+    def retarget(self) -> bool:
+        """Look where the link goes now. True if that's another file than before.
+
+        OSError if we shouldn't touch that one, and then the target stays what it was. So asking again is no way in.
+        """
+        was = self.target
+        self.resolve()
+        try:
+            self.check_ours(was)
+        except BaseException:
+            self.target = was
+            self.dir, self.name = os.path.split(was)
+            raise
+        return self.target != was
 
     def follow(self) -> bool:
         """Go along if the link to the file points elsewhere by now, working copy and all. True if it did.
 
         Stays where it is if that's a file we shouldn't touch, and saving says so.
         """
-        was, old = self.target, self.copy
-        self.resolve()
-        if self.target == was:
-            return False
+        old = self.copy
         try:
-            self.check_ours(was)
+            if not self.retarget():
+                return False
         except OSError:
-            self.target = was
-            self.dir, self.name = os.path.split(was)
             return False
         with signals_held():
             try:
@@ -8388,9 +8403,7 @@ class Store:
         """
         data = doc.to_bytes()
         with signals_held():
-            was = self.target
-            self.resolve()  # the link may point elsewhere by now
-            self.check_ours(was)
+            self.retarget()  # the link may point elsewhere by now
             make_dirs(self.dir)
             old = self._read()
             if seen is not None and (old or b"") != seen:
@@ -9078,7 +9091,7 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
     Killed at any point each file is whole, and Journal.find() knows if there's something to sort out.
     """
     with signals_held():
-        config.resolve()
+        config.retarget()
         make_dirs(config.dir)
         # only two saves in the same instant could both get past this
         if os.path.lexists(Journal.name(config.target)):
@@ -9090,9 +9103,7 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
         journal = None
         try:
             for n, (store, doc) in enumerate(changes):
-                was = store.target
-                store.resolve()
-                store.check_ours(was)
+                store.retarget()
                 old = store._read()
                 if seen is not None and (old or b"") != seen[n]:
                     raise ChangedOnDisk
@@ -10233,6 +10244,9 @@ NOTE_ROWS = 3  # of those, at most
 NOTE_HELP = "Anything you want to remember about this host. ssh ignores it."
 UNDO = ("u", "U", "\x1a")
 REDO = "\x12"  # ctrl-r
+# the same for these, in the ways terminals send them
+CODES = {"H": curses.KEY_HOME, "F": curses.KEY_END, "1~": curses.KEY_HOME, "4~": curses.KEY_END, "7~": curses.KEY_HOME,
+         "8~": curses.KEY_END, "5~": curses.KEY_PPAGE, "6~": curses.KEY_NPAGE, "3~": curses.KEY_DC}
 ARROWS = {"A": curses.KEY_UP, "B": curses.KEY_DOWN, "C": curses.KEY_RIGHT, "D": curses.KEY_LEFT}
 PASTE_WAIT = 30  # seconds of silence before we stop waiting for the rest of a paste
 
@@ -10539,6 +10553,8 @@ class App:
     session: Session | None = None  # which files have unsaved edits, written down once there are any
     kept = False  # after run(): whether an included file has edits left for the next session
     stamps: dict[str, tuple[int, int, int]] = {}  # of the included files when we last read them, see reread()
+    steps: tuple[str, float] = ("", 0.0)  # the last j and k that moved, and when. See choose()
+    halfway: str = ""  # what a form would lose if they quit now, see unfinished()
     held: Press | None = None  # a key that came while the list got read again, menu() takes it next
     pulse: Callable[[], bool] | None = None  # key() runs it while it waits. True makes that return "", to draw again
     due = False  # pulse wanted that, but a key came first
@@ -10969,6 +10985,11 @@ class App:
         except curses.error:
             pass
 
+    def charset(self) -> str:
+        """What the keyboard sends. With LC_ALL=C that's still UTF-8 nearly everywhere, and dropping what isn't ASCII
+        would change names without a word."""
+        return "utf-8" if codecs.lookup(self.scr.encoding).name == "ascii" else self.scr.encoding
+
     def char(self) -> Press:
         """get_wch(), but a byte that isn't text can't swallow the keys behind it. "" for one of those."""
         key = self.scr.getch()
@@ -10978,7 +10999,7 @@ class App:
             return key
         if key < 128:
             return chr(key)
-        decoder = codecs.getincrementaldecoder(self.scr.encoding)()
+        decoder = codecs.getincrementaldecoder(self.charset())()
         try:
             text = decoder.decode(bytes([key]))
             self.scr.timeout(100)  # the rest of it comes right behind, or not at all
@@ -11046,7 +11067,7 @@ class App:
         if key == "O" and time.monotonic() < self.split:  # arrows come like this too. But it's also a key of ours
             byte = self.byte(0.2)
             if byte is not None and "A" <= chr(byte) <= "Z":  # F1 or Home if it's no arrow
-                return ARROWS.get(chr(byte), "")
+                return {**ARROWS, **CODES}.get(chr(byte), "")
             if byte is not None:
                 curses.ungetch(byte)
         if isinstance(key, str):
@@ -11098,7 +11119,7 @@ class App:
         end = self.byte(0.5)
         if end is not None and not "A" <= chr(end) <= "Z":
             curses.ungetch(end)
-        return ARROWS.get(chr(end or 0), "")
+        return {**ARROWS, **CODES}.get(chr(end or 0), "")
 
     def code(self) -> Press:
         """The rest of an ESC [ code. Patient, since it may be the start of a paste."""
@@ -11111,7 +11132,7 @@ class App:
                 curses.ungetch(byte)
                 return ""
             code += chr(byte)
-        return self.paste() if code == "200~" else ARROWS.get(code, "")
+        return self.paste() if code == "200~" else {**ARROWS, **CODES}.get(code, "")
 
     def byte(self, wait: float) -> int | None:
         """Next byte of a code or paste, None after wait seconds without one."""
@@ -11151,7 +11172,7 @@ class App:
             if after is not None:
                 data.append(after)
         self.pasting = True
-        text = data[:-len(end)].decode(self.scr.encoding, "ignore")
+        text = data[:-len(end)].decode(self.charset(), "ignore")
         text = re.sub(r"\\(\r\n?|\n)", " ", text)  # a command over several lines
         line = next((ln for ln in text.splitlines() if ln.strip()), "")
         return "".join(c for c in line.replace("\t", " ").strip() if c.isprintable())
@@ -11160,6 +11181,14 @@ class App:
     def bracketed_paste(on: bool) -> None:
         """Ask the terminal to mark pastes, so paste() can tell them from typing. Off again before ssh gets it."""
         os.write(1, b"\x1b[?2004h" if on else b"\x1b[?2004l")
+
+    @contextmanager
+    def unfinished(self) -> Iterator[None]:
+        """In here a form can set halfway, to what would be lost if they quit now."""
+        try:
+            yield
+        finally:
+            self.halfway = ""
 
     @contextmanager
     def layer(self, caption: str = "", help: str | Sequence[Text] = "") -> Iterator[Layer]:
@@ -11191,7 +11220,7 @@ class App:
             for layer in list(self.layers):
                 layer.paint()
         else:
-            self.put(0, "Terminal too small")
+            self.put(0, "Terminal too small, needs 60x10")
         self.cursor(1 if self.caret else 0)
         if self.caret:
             self.scr.move(*self.caret)
@@ -11316,8 +11345,9 @@ class App:
             caption, help = top.caption, top.help
         color = self.good if self.note_good else self.bad if self.note_bad else self.warn
         note = wrap(self.note, w - 3) if self.note else []
-        if len(note) > 4:
-            note[3:] = [fit(note[3], w - 4) + "~"]
+        most = max(4, h // 3)
+        if len(note) > most:
+            note[most - 1:] = [fit(note[most - 1], w - 4) + "~"]
         lines: list[tuple[Text, int]] = [(ln, color) for ln in note]
         notes = len(lines)
         lines += [(ln, 0) for ln in (wrap(help, w - 3) if isinstance(help, str) else [cut(line, w - 3) for line in help])]
@@ -11467,6 +11497,8 @@ class App:
                               curses.KEY_BTAB: next((i for i in reversed(heads) if i < selected), 0) - selected})
             if key not in moves:
                 return selected, key
+            now = time.monotonic()
+            self.steps = ((self.steps[0] if now - self.steps[1] < 1 else "") + str(key) if key in ("j", "k") else "", now)
             selected = max(0, min(selected + moves[key], len(items) - 1))
 
     def popup(self, title: str, items: list[Item], footer: str, selected: int = 0, typing: bool = False,
@@ -11576,6 +11608,7 @@ class App:
                 # what they typed comes first, unless it's the start of a word in one
                 first = own and not any(starts(options[i], find.strip()) for i in shown)
                 rows = mine * first + [items[i] for i in shown] + mine * (not first)
+                before, self.steps = at, ("", 0.0)
                 at, key = self.popup(head, rows, footer, at, typing, size)
                 if key in ENTER or (key == " " and not typing):
                     if own and free is not None and at == (0 if first else len(shown)):
@@ -11594,6 +11627,11 @@ class App:
                     was, at, typing = at, 0, True
                 elif isinstance(key, str) and self.typed("", key):  # they expect it to find that
                     was, at, find, typing = at, 0, self.typed("", key), True
+                    # a j or k right before it was meant as the first letter, and moved instead
+                    first_ones, when = self.steps
+                    if 0 < len(first_ones) < 3 and time.monotonic() - when < 1 or len(first_ones) == 1 and any(
+                            starts(o, first_ones + find) for o in options):
+                        was, find = before, first_ones + find
 
     @staticmethod
     def typed(text: str, key: Press) -> str:
@@ -12234,6 +12272,14 @@ class App:
 
     def quit(self) -> bool:
         """Whether it's fine to leave. Asks about unsaved changes first, and saves them if they want that."""
+        if self.halfway:
+            self.quitting = True
+            try:
+                if self.confirm(f"Quit without {self.halfway}?", ["It's only in this form so far."],
+                                {"y": "go on without it", "c": "cancel"}) != "y":
+                    return False
+            finally:
+                self.quitting = False
         if not self.modified():
             for store, _ in self.open_files():
                 store.finished = True  # a copy we couldn't update may still have an undone edit
@@ -12843,8 +12889,9 @@ class App:
 
         def paint(item: Item | None) -> tuple[int, int, int, int]:
             """The screen around the list, with what the selected host would set. Reads each command once."""
-            footer = "Enter add  Esc show all" if typing else \
-                f"Enter add  Space pick several  / find  Esc {'show all' if find else 'back'}"
+            enter = f"Enter add the {len(ticked)} picked" if ticked else "Enter add"
+            footer = f"{enter}  Esc show all" if typing else \
+                f"{enter}  Space pick several  / find  Esc {'show all' if find else 'back'}"
             i = shown[next(n for n, x in enumerate(items) if x is item)] if item else None
             if i is not None and i not in fitted:
                 fitted[i] = self.usable(found[i].login, False)
@@ -13727,8 +13774,7 @@ class App:
                            f"{few([p for p, _ in extra], 10)}", self.warn)])
         if lines and self.confirm(f"Change {count_hosts(len(rows))}?", lines, {"y": "go on", "n": "cancel"}) == "n":
             return
-        # past Address, that's the one thing hosts never have in common
-        self.edit_block(self.doc, targets, None, at=0 if self.changed else 1)
+        self.edit_block(self.doc, targets, None)
 
     def marked_block(self, targets: Targets) -> MarkedBlock:
         """What the form shows for the marked hosts. Kept until the lines change."""
@@ -14710,6 +14756,7 @@ class App:
         self.floor, find, typing = len(self.undos), "", False
         self.ceiling = self.redos, len(self.redos)
         again = None if at or readonly or goto else self.changed  # doing the same to several hosts is common
+        at = at or int(isinstance(index, tuple))  # past Address, that's the one thing hosts never have in common
         with self.layer():
             while True:
                 block = self.block(doc, index)
@@ -15708,7 +15755,7 @@ class App:
         only = FIELD["exitonforwardfailure"]
         required = scene.required
         at = -1 if new else 1  # below 0 it goes to what's missing
-        with self.layer():
+        with self.layer(), self.unfinished():
             while True:
                 key_to, direction = FORWARD_KINDS[f.kind]
                 needs = {"port": f.port or f.path}
@@ -15770,6 +15817,7 @@ class App:
                     y, height = self.frame(title, "Enter change  Esc back", sub, item.caption, item.help, help_rows)
                     return y, 1, height, wide - 2
 
+                self.halfway = "" if same and required == scene.required else "this forward"
                 at, key = self.menu(items, paint, at, helps=True)
                 if key == ESC:
                     if same and required == scene.required:
@@ -17793,13 +17841,22 @@ class App:
         assert self.recent
         row: Row | None
         selected, typing, was = 0, bool(self.filter), None  # was: the row they were on before filtering
+        key: Press = ""
+        seen: set[tuple[str, str | None]] = set()  # what was on screen last
         while True:
             rows = self.visible()
+            if self.focus and rows and key not in (*UNDO, REDO) and (self.focus.label, self.focus.source) in seen and \
+                    not any(r is self.focus for r in rows):
+                # an edit took it out of the filter, and they may be going through the others
+                if not self.note:
+                    self.message(f"{self.focus.label} doesn't match the filter anymore.")
+                self.focus = None
             if self.focus:
-                if not any(r is self.focus for r in rows):  # an edit took it out of the filter
+                if not any(r is self.focus for r in rows):  # it's new, or came back
                     self.filter = ""
                     rows = self.visible()
                 selected = next(i for i, r in enumerate(rows) if r is self.focus)
+            seen = {(r.label, r.source) for r in rows}
             names = ("Alias", "Address", "User", "Key")
             finder, heads = self.finder(), self.heads(rows)
             words = finder.words(self.filter)
