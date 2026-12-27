@@ -152,6 +152,14 @@ class UseTests(Case):
                          {"~/.ssh/a.example.com": ["a"], "~/.ssh/b": ["b"], "~/.ssh/root@c": ["c"], "~/.ssh/other": []})
         self.assertEqual(self.scan("Host a\n  IdentityFile ~/%C\n")["~/%C"].state, "can't tell")
 
+    def test_name_from_an_include_at_the_top(self):
+        self.fake("root@a"), self.fake("deploy@a")
+        write(self.ssh + "/first", "Host a\n  User root\n")
+        d = doc("Include first\nHost a\n  User deploy\n  IdentityFile ~/.ssh/%r@%n\n")
+        sources = m.load_includes(d, self.ssh)[0]
+        found = {k.value: self.uses(k) for k in m.scan_keys(self.ssh, d, sources, m.host_rows(d, sources))}
+        self.assertEqual(found, {"~/.ssh/root@a": [("a", "")], "~/.ssh/deploy@a": []})
+
     def test_standard_names(self):
         self.fake("id_ed25519"), self.fake("work")
         text = "Host a\nHost b\n  IdentityFile ~/.ssh/work\n"

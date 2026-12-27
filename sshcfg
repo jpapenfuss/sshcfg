@@ -3590,16 +3590,16 @@ def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row
                 for v in sets[id(b)]:
                     if v.lower() != "none":
                         use(entry(v, "", lambda _: ""), KeyUse(spot, row, ""))
-    done = set()
+    done, order = set(), Order(doc, "", sources)  # reach has the included files last, whatever the order
     for row in rows:
         if not row.alias or row.alias in done:
             continue
         done.add(row.alias)
         near = reach.blocks(row.alias)
 
-        def first(option: str, near: list[Block] = near) -> str:
+        def first(option: str, alias: str = row.alias) -> str:
             """What the host ends up with for an option, going by the files alone."""
-            return next((v for b in near for v in get_values(b, option)), "")
+            return next((v for b in order.all_for(alias) for v in get_values(b, option)), "")
         own = [(b, v) for b in near for v in sets[id(b)]]
         for b, v in own:
             if v.lower() != "none":
