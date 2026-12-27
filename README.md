@@ -80,7 +80,7 @@ Developed on macOS with OpenSSH 10.2, and tested on Ubuntu 24.04 with real login
 1. Press `A` and make up a short name, the alias. `web1`, say.
 2. Press `Enter` on `Address` and type or paste what you give ssh now, like `deploy@10.0.0.5` or `ssh -p 2222 deploy@10.0.0.5`. It offers to split that into address, user and port.
 3. If you log in with a key, press `Enter` on `Private keys` and pick it. Keys in `~/.ssh` are listed, for others enter the path. `New key...` makes one.
-4. `Esc` goes back to the list. `S` shows what will change and `Y` saves it. `Enter` connects, and you're back in the list when you log out. If it doesn't connect, `W` finds out why.
+4. `Esc` goes back to the list. `S` shows what will change and `Y` saves it. `Enter` connects, and you're back in the list when you log out. A session that ends by itself right away, like GitHub's hello, stays on screen until you press a key. If it doesn't connect, `W` finds out why.
 5. With a new key, press `Y` to put it on the server. After that it won't ask for your password anymore.
 
 Already have a command that works? Press `A` and [paste all of it](#hosts-from-commands-you-already-use).
