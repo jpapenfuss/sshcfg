@@ -8669,6 +8669,35 @@ def make_dirs(path: str) -> None:
         os.umask(old)
 
 
+def only_roots(path: str) -> bool:
+    """Whether root alone decides where path leads: nobody else owns or can change a folder or link on the way.
+
+    What doesn't exist yet is fine. Looking at the end of it isn't enough, a link of theirs can lead to a file of root's.
+    """
+    todo, at, links = os.path.abspath(path).split("/")[::-1], "/", 0
+    while True:
+        try:
+            st = os.lstat(at)
+        except FileNotFoundError:
+            return True
+        link = stat.S_ISLNK(st.st_mode)
+        if st.st_uid != 0 or not link and st.st_mode & 0o022:
+            return False
+        if link:
+            links += 1
+            if links > 40:  # a circle
+                return False
+            to = os.readlink(at)
+            todo += to.split("/")[::-1]
+            at = "/" if to.startswith("/") else os.path.dirname(at)
+        while todo and todo[-1] in ("", "."):
+            todo.pop()
+        if not todo:
+            return True
+        part = todo.pop()
+        at = os.path.dirname(at) if part == ".." else os.path.join(at, part)
+
+
 class ChangedOnDisk(Exception):
     """The live file isn't what the user agreed to replace. Nothing was saved."""
 
@@ -10511,12 +10540,9 @@ class Kept:
         done = False
         try:
             folder = os.path.dirname(self.path)
-            above = folder
-            while not os.path.lexists(above):
-                above = os.path.dirname(above)
-            if os.geteuid() == 0 != os.stat(above).st_uid:
-                # sudo can keep HOME, and a file of root's in there would lock them out
-                raise OSError(errno.EPERM, "the folder belongs to another user")
+            if os.geteuid() == 0 and not only_roots(self.path):
+                # sudo can keep HOME. A file of root's in there would lock them out, and their links could lead anywhere
+                raise OSError(errno.EPERM, "another user can change that folder")
             make_dirs(folder)
             with self._locked(folder):
                 now = self._load()
@@ -10587,7 +10613,7 @@ class Settings(Kept):
     """What they chose for sshcfg itself, the same for all configs. Not to be confused with what's in those."""
     MOST = 1 << 20
     KEEP_MODE = True
-    CHOICES: dict[str, tuple[Any, ...]] = {  # the first is the default
+    CHOICES: dict[str, tuple[bool | str, ...]] = {  # the first is the default
         "mouse": (True, False), "wheel": (True, False), "double_click": ("connect", "edit", "select"),
         "order": ("file", "name", "recent"), "history": (True, False)}
 
@@ -10596,7 +10622,7 @@ class Settings(Kept):
         super().__init__(os.path.join(config_dir(), "settings.json"))
         self.before = before
 
-    def get(self, key: str) -> Any:
+    def get(self, key: str) -> bool | str:
         """A setting, its default if there's none or one that makes no sense."""
         choices = self.CHOICES[key]
 
@@ -10606,13 +10632,14 @@ class Settings(Kept):
         if key == "history" and (old is not None and old is not True or key not in self.raw and (self.trouble or self.before.trouble)
                                  or key in self.raw and not fine(self.raw[key])):
             return False  # they may have turned it off, and it's not ours to turn on again
-        return next((v for v in (self.raw.get(key), old) if fine(v)), choices[0])
+        return next((c for v in (self.raw.get(key), old) if fine(v) for c in choices if c == v), choices[0])
 
     def set(self, key: str, value: object) -> str:
         """Change one. Returns what went wrong, "" if it's in the file. It counts for this session either way."""
         old = {k: self.get(k) for k in ("order", "history")}  # their first time in this file, or it was damaged
 
         def change(raw: Raw) -> None:
+            """Put it in, and what the older file had."""
             for k, v in old.items():
                 raw.setdefault(k, v)
             raw[key] = value
@@ -10621,14 +10648,14 @@ class Settings(Kept):
 
 class History(Kept):
     """When each host was last used and how often, plus the order of the list. Only a convenience."""
-    ORDERS = Settings.CHOICES["order"]
+    ORDERS = tuple(map(str, Settings.CHOICES["order"]))
 
     def __init__(self, config: str) -> None:
         """Read what's there for this config. A missing or broken file just means no history."""
         self.config = os.path.realpath(config)  # all configs share one file, this is our key in it
         super().__init__(os.path.join(state_dir(), "state.json"))
         self.settings = Settings(self)
-        self.chosen: str = self.settings.get("order")  # another window's choice shouldn't shuffle this one
+        self.chosen = str(self.settings.get("order"))  # another window's choice shouldn't shuffle this one
 
     @property
     def on(self) -> bool:
@@ -11913,7 +11940,7 @@ class App:
             curses.flushinp()
         self.mouse = wanted
 
-    def setting(self, key: str) -> Any:
+    def setting(self, key: str) -> bool | str:
         """One of theirs for sshcfg itself, see Settings."""
         return self.recent.settings.get(key) if self.recent else Settings.CHOICES[key][0]
 
@@ -18758,7 +18785,7 @@ class App:
                     ("mouse", "Mouse", switch("mouse"),
                      "Click to select, double click for what Enter does, and the wheel scrolls. While it's on, hold a key to select text "
                      "with the mouse: Option in iTerm2, fn in Terminal, Shift nearly everywhere else. Off gives you that back without a key."),
-                    ("double_click", "Double click on host", [(clicks[own.get("double_click")], curses.A_BOLD)],
+                    ("double_click", "Double click on host", [(clicks[str(own.get("double_click"))], curses.A_BOLD)],
                      "What it does in the host list. Everywhere else it's the same as Enter."),
                     ("wheel", "Wheel scrolls", switch("wheel"), "Whether the wheel moves through lists and long texts."),
                     ("order", "Order of the list", [(orders[history.order], curses.A_BOLD)],
@@ -18793,7 +18820,7 @@ class App:
                     self.reports(True)
                 else:
                     names = clicks if key == "double_click" else {k: v for k, v in orders.items() if k != "recent" or history.on}
-                    now = own.get(key) if key == "double_click" else history.order
+                    now = str(own.get(key)) if key == "double_click" else history.order
                     picked = self.choose(rows[at][1], [v[0].upper() + v[1:] for v in names.values()], list(names).index(now), rows[at][1], rows[at][3])
                     if picked is None:
                         continue

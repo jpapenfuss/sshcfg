@@ -163,6 +163,69 @@ class FileTests(FileCase):
         self.history().used("a")
         self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o600)
 
+    def as_root(self, theirs: str) -> Any:
+        """Look like root to the program, with everything root's but what's under theirs."""
+        real, real_stat = os.lstat, os.stat
+
+        def lstat(path: Any, **kw: Any) -> os.stat_result:
+            """Also for stat(), once the links are out of the path."""
+            st = list(real(path, **kw))
+            st[4] = 1000 if str(path).startswith(theirs) else 0
+            if str(path) != self.dir and not str(path).startswith(self.dir + "/"):
+                st[0] &= ~0o022  # wherever the tests run
+            return os.stat_result(st)
+
+        def followed(path: Any, **kw: Any) -> os.stat_result:
+            return real_stat(path, **kw) if isinstance(path, int) or not kw.get("follow_symlinks", True) else lstat(os.path.realpath(path))
+        fake = mock.patch.multiple(m.os, geteuid=lambda: 0, lstat=lstat, stat=followed)
+        fake.start()
+        self.addCleanup(fake.stop)
+        return fake
+
+    def test_root_follows_no_link_of_somebody_else(self):
+        """sudo can keep HOME. Whoever owns that must not get root to write somewhere else."""
+        victim = write(self.dir + "/roots/settings.json", '{"other": "program"}')
+        os.makedirs(self.dir + "/home/.config")
+        os.makedirs(self.dir + "/roots/deep")
+        path = self.dir + "/home/.config/sshcfg"
+        for link, to in ((path, "/roots"), (path + "/settings.json", "/roots/settings.json"), (path + "/settings.json", "/home/hop")):
+            if link != path:
+                os.makedirs(path, exist_ok=True)
+            os.symlink(victim, self.dir + "/home/hop") if to == "/home/hop" else None
+            os.symlink(self.dir + to, link)
+            with mock.patch.dict(os.environ, XDG_CONFIG_HOME=self.dir + "/home/.config"):
+                fake = self.as_root(self.dir + "/home")
+                self.assertIn("another user", self.history().settings.set("mouse", False))
+                fake.stop()
+            self.assertEqual(self.json(victim), {"other": "program"})
+            self.assertEqual(sorted(os.listdir(self.dir + "/roots")), ["deep", "settings.json"])
+            os.unlink(link)
+
+    def test_root_makes_nothing_in_their_home(self):
+        os.makedirs(self.dir + "/home")
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=self.dir + "/home/.config"):
+            self.as_root(self.dir + "/home")
+            self.assertIn("another user", self.history().settings.set("mouse", False))
+        self.assertEqual(os.listdir(self.dir + "/home"), [])
+
+    def test_root_not_where_others_can_write(self):
+        os.makedirs(self.dir + "/open")
+        os.chmod(self.dir + "/open", 0o1777)
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME=self.dir + "/open"):
+            self.as_root("nobody")
+            self.assertIn("another user", self.history().settings.set("mouse", False))
+        self.assertEqual(os.listdir(self.dir + "/open"), [])
+
+    def test_roots_own_links_are_fine(self):
+        """/var is one on macOS, and root's home is in there."""
+        real = write(self.dir + "/dotfiles/s.json", "{}")
+        os.makedirs(self.dir + "/real/sshcfg")
+        os.symlink("../../dotfiles/s.json", self.dir + "/real/sshcfg/settings.json")
+        os.symlink("real", self.dir + "/config")
+        self.as_root("nobody")
+        self.assertEqual(self.history().settings.set("mouse", False), "")
+        self.assertFalse(self.json(real)["mouse"])
+
     def test_other_things_in_its_place(self):
         os.makedirs(self.settings)
         self.assertFalse(self.history().on)
