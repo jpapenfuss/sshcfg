@@ -301,8 +301,8 @@ class DirectTests(InstallCase):
     def test_one_kind_of_password_off_is_enough(self):
         self.assertEqual(m.allow_password({"passwordauthentication": ["no"], "kbdinteractiveauthentication": ["yes"]}),
                          ["-o", "PasswordAuthentication=yes"])
-        self.assertIn("PreferredAuthentications=publickey,keyboard-interactive,password",
-                      m.allow_password({"preferredauthentications": ["publickey,keyboard-interactive"]}))
+        self.assertIn("PreferredAuthentications=gssapi-with-mic,password,keyboard-interactive",
+                      m.allow_password({"preferredauthentications": ["gssapi-with-mic,password"]}))
 
     def test_a_certificate_could_fool_it(self):
         self.copier()
@@ -495,7 +495,7 @@ class PickTests(InstallCase):
     def test_password_logins_off(self):
         t = self.begin(HOSTS.replace("\n\nHost plain", "\n  PasswordAuthentication no\n"
                                      "  KbdInteractiveAuthentication no\n  RemoteCommand tmux\n\nHost plain"))
-        t.send("y", "turned off")
+        t.send("y", "turns off a way to log in")
         t.send("i", "id_work is on web1 now")
         for option in ("-o RemoteCommand=none", "-o PasswordAuthentication=yes"):
             self.assertIn(option, self.copies()[0])

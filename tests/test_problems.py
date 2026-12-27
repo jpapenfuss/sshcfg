@@ -141,6 +141,14 @@ class IgnoredTests(Case):
         self.one(a + b.replace("  ControlMaster auto\n", ""))
         self.none(a.replace("auto", "no") + b.replace("  ControlMaster auto\n", ""))
         self.none(a.replace("%r", "a") + b)
+        # something else can give one of them another path
+        self.none(a + b + "Match originalhost a\n  ControlPath /tmp/other\n")
+        self.none(a + b, "Host a\n  ControlPath /tmp/other\n")
+
+    def test_quotes_around_a_list_of_jump_hosts(self):
+        text = "Host a\nHost b\n  Port 1\nHost c\n  ProxyJump {}\n"
+        self.assertEqual(self.fixed(text.format('"a,b"')), text.format("a,b"))
+        self.none(text.format('"a","b"'))
 
     def test_quotes_around_a_jump_host(self):
         for value in ('"gw"', '"me@gw:22"', '"gw":22', "'gw'"):
@@ -161,6 +169,16 @@ class IgnoredTests(Case):
         found[0].fix.change(d)
         self.assertEqual(d.to_bytes().decode(), f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n\n")
         self.assertEqual(m.find_mistakes(d, m.load_includes(d, self.home)[0], set()), [])
+        # the comment about it goes along
+        d = doc(text.replace("\nInclude", "\n# work\nInclude"))
+        m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix.change(d)
+        self.assertTrue(d.to_bytes().startswith(f"# work\nInclude {path}\n\nHost web1".encode()))
+        # no moving it if the host above gets something from it, and nothing's wrong if it's read for all as well
+        d = doc(text.replace("Host web1", "Host web*"))
+        write(path, work + "Host web5\n  User b\n")
+        self.assertIsNone(m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix)
+        d = doc(f"Include {path}\n" + text)
+        self.assertEqual(m.find_mistakes(d, m.load_includes(d, self.home)[0], set()), [])
         write(path, "Host web1\n  User x\n")  # that's fine there
         d = doc(text)
         self.assertEqual(m.find_mistakes(d, m.load_includes(d, self.home)[0], set()), [])
@@ -171,6 +189,7 @@ class IgnoredTests(Case):
         self.one("Host a\n  ForwardAgent ask\n")
         self.assertIn("never runs", self.one("Host a\n  LocalCommand echo hi\n").what)
         self.none("Host a\n  LocalCommand echo hi\nHost *\n  PermitLocalCommand yes\n")
+        self.one("Host a\n  LocalCommand echo hi\n  PermitLocalCommand False\n")
         self.none("Host a\n  LocalCommand echo hi\nMatch user x\n  PermitLocalCommand yes\n")
 
     def test_a_comma_and_a_name_thats_taken(self):

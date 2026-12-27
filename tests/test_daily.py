@@ -159,6 +159,24 @@ class SaysTests(unittest.TestCase):
                  "Host key verification failed.\n")
         self.assertEqual((f.kind, m.advise(f, lambda key: "", "")[2][0].key), ("revokes", "revokedhostkeys"))
 
+    def test_a_changed_key_cant_be_talked_away(self):
+        # a host certificate's name can have line breaks, and ssh logs it before it looks at the key
+        fake = "\nError checking host key a in revoked keys file /x: y\nHost key ED25519 SHA256:abc revoked by file /r\n"
+        log = (f'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com SHA256:abc, serial 0 ID "{fake}" CA x\n'
+               "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\nHost key verification failed.\n")
+        self.assertEqual(read(log).kind, "changed")
+        self.assertEqual(read(log.replace("CHANGED", "x")).kind, "unknown")
+        plan = m.TestPlan({"revokedhostkeys": ["/r"]}, [], "", 10)
+        self.assertEqual(m.judge_test(log, "", plan).text, "host key changed")
+        self.assertEqual(m.judge_test(fake + "Host key verification failed.\n", "", m.TestPlan({}, [], "", 10)).text, "host key unknown")
+
+    def test_a_jump_host_that_waits(self):
+        plan = m.TestPlan({"hostname": ["h"], "port": ["22"]}, [m.Hop("j", "u", "1.1.1.1", "22", "h", "", False)], "j", 10)
+        log = "Connection timed out during banner exchange\n"
+        self.assertEqual(m.judge_test(log, "", plan).text, "jump host timed out")
+        self.assertEqual(m.judge_test(log, "debug1: Remote protocol version 2.0\n", plan).text, "jump host stopped answering")
+        self.assertIn("through j", m.judge_test(log, "Authenticated to 1.1.1.1 ([1.1.1.1]:22) using \"publickey\".\n", plan).why)
+
     def test_only_our_own_keys_get_a_command(self):
         f = read("debug1: Authenticating to h:22 as 'u'\nPermissions 0644 for '/etc/passwd' are too open.\nu@h: Permission denied (publickey).\n")
         said = " ".join(t.help for t in m.advise(f, lambda key: "", "")[2])
@@ -379,6 +397,13 @@ class AroundTests(EditCase):
         self.type(t, "admin")
         t.wait_for("> User admin")
         self.save(t)
+
+    def test_an_old_circle_isnt_this_edits_fault(self):
+        t = self.edit("web", "Host x\n  ProxyJump y\nHost y\n  ProxyJump x\nHost gw\n  HostName h\nHost web\n  HostName i\n")
+        self.pick(t, "Jump through")
+        t.wait_for("Enter select")
+        t.send("gw\r", "> Jump through gw")
+        self.assertNotIn("can't connect", t.redraw())
 
     def test_restoring_everything_keeps_the_marks(self):
         t = self.start("Host a\n  Port 1\nHost b\n  Port 2\nHost c\n  Port 3\n")

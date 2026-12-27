@@ -3585,8 +3585,9 @@ def key_damage(path: str, head: bytes) -> str:
     if re.match(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*[\w+/]", head):
         return "It's all on one line, and ssh needs the line breaks it had. Get it again from where you have it."
     with suppress(OSError), open(path, "rb", buffering=0) as f:
-        f.seek(-min(200, os.fstat(f.fileno()).st_size), os.SEEK_END)
-        if re.fullmatch(rb"[\w+/=\s]*", re.sub(rb"(?s).*-----BEGIN [A-Z0-9 ]*-----", b"", f.read(200))):  # a certificate or anything else behind it is fine
+        size = os.fstat(f.fileno()).st_size
+        f.seek(-min(1 << 16, size), os.SEEK_END)
+        if size < 1 << 16 and b"-----END " not in f.read(1 << 16):  # there can be a certificate or anything else behind it  # a certificate or anything else behind it is fine
             return "It got cut off, the line that ends it is missing. Get it again from where you have it."
     if not head.startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"):
         return ""  # others put up with the rest
@@ -6171,6 +6172,10 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
     missing: dict[str, list[Line]] = {}
     known: dict[str, bool] = {}
     for line in lines:
+        if any(part.count(q) % 2 for part in line.value.split(",") for q in "\"'"):
+            yield Finding(True, s.spots([line]), "has quotes around several jump hosts", "ssh takes the list apart at the commas and leaves half "
+                          "a pair of quotes in each command, so it can't connect.", [s.place(line)],
+                          Fix("takes the quotes off", "Took the quotes off", _swap(line, unquoted(line.value))))
         for hop in hops(line.value):
             if hop not in known:
                 known[hop] = bool(set(".:%") & set(hop)) or hop.lower() == "localhost" or any(
@@ -6282,20 +6287,27 @@ def _find_includes(s: Survey) -> Iterator[Finding]:
                 continue
             around = s.home[id(line)]
             if around.kind == "host" and around.patterns != ["*"]:
-                docs = [f.doc for f in s.sources if f.line is line and f.path in (names or [])]
+                top = {id(f.doc) for f in s.sources if f.listed}  # those count for everybody by another way
+                docs = [f.doc for f in s.sources if f.line is line and f.path in (names or []) and id(f.doc) not in top]
                 blocks = [b for d in docs for b in d.blocks() if b.options]
                 lost = list(dict.fromkeys(p for b in blocks if b.kind == "host" for p in b.patterns
                                           if is_concrete(p) and not host_matches(around.patterns, p)))
                 if lost:
                     # at the top it's read first, so only if it can't get in anybody's way there
                     alone = len(split_args(line.value)) == 1 and all(b.kind == "host" and all(map(is_concrete, b.patterns)) and
-                                                                     not set(b.patterns) & set(s.names) for b in blocks)
+                                                                     not set(b.patterns) & set(s.names) and
+                                                                     not any(host_matches(around.patterns, p) for p in b.patterns) for b in blocks)
 
                     def lift(doc: Document, line: Line = line) -> None:
                         """Move it above everything else."""
-                        del doc.lines[doc.lineno(line) - 1]
+                        at = first = doc.lineno(line) - 1
+                        while doc.lines[first - 1].kind == "comment":  # that's about it
+                            first -= 1
+                        mine = [ln.raw.strip() for ln in doc.lines[first:at + 1]]
+                        del doc.lines[first:at + 1]
                         doc.lines.insert(0, parse_line(doc.eol))
-                        _insert(doc, 0, line.raw.strip())
+                        for raw in reversed(mine):
+                            _insert(doc, 0, raw)
                     yield Finding(True, _spot(around), f"Include {arg} only counts for {_spot(around)}",
                                   f"It belongs to the host above it, a blank line doesn't end that. So {few(lost)} never get{'s' * (len(lost) == 1)} "
                                   "what's in there. Move the line to the top of the file, above the first host.", [s.place(line)],
@@ -6343,6 +6355,9 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
             by[id(got["controlpath"])] = got["controlpath"]
             names.append(n)
     for value, (by, names) in sockets.items():
+        if len(by) > 1 or not masters >= set(names):  # these only belong together if nothing else has a say
+            names = [n for n in names if not s.elsewhere("controlpath", [n])]
+            by = {id(ln): ln for n in names for ln in [s.gets[n]["controlpath"]]}
         if not masters & set(names):
             continue
         lines, places = list(by.values()), [s.place(ln) for ln in by.values()]
@@ -6377,7 +6392,7 @@ def _find_sharing(s: Survey) -> Iterator[Finding]:
             servers.setdefault(socket, set()).add(at)
             fill.update(C="x" * 40, r=fill["r"] or local_user())
             real = os.path.expanduser("".join(fill.get(t[1:], "") if t[:1] == "%" else t for t in re.split("(%.)", value)))
-            if is_concrete(n) and len(os.fsencode(real)) > SOCKET_ROOM:
+            if is_concrete(n) and n in masters and len(os.fsencode(real)) > SOCKET_ROOM:
                 long = long or n
             users.setdefault(socket, set()).add((s.value(n, "user") or local_user()).replace("%u", local_user()))
             if way.lower() not in ("", "none") and _is_private(at[0]):
@@ -6413,7 +6428,7 @@ def _find_switched_off(s: Survey) -> Iterator[Finding]:
     """A LocalCommand that's never allowed to run."""
     for line in s.active("localcommand"):
         names = s.names_using(line)
-        if _decode(line, "rest").lower() != "none" and all(s.value(n, "permitlocalcommand") in ("", "no") for n in names) \
+        if _decode(line, "rest").lower() != "none" and all(s.value(n, "permitlocalcommand").lower() in ("", "no", "false") for n in names) \
                 and not s.elsewhere("permitlocalcommand", names):
             yield Finding(True, s.spots([line]), f"{_label(line)} never runs", "ssh only runs it if PermitLocalCommand is yes, and "
                           "that's off. Turn it on if you want this command to run every time you connect.", [s.place(line, "permitlocalcommand")])
@@ -6827,10 +6842,8 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         f.kind = "proxy"
         f.said = next((ln for ln in lines if not re.match("@|kex_exchange|ssh_exchange|Connection (closed|reset)|banner",
                                                           ln)), "")
-    elif "REVOKED HOST KEY DETECTED" in now or said(_REVOKED_BY):
+    elif "REVOKED HOST KEY DETECTED" in now:
         f.kind = "revoked"
-    elif said(_NO_REVOKED):
-        f.kind = "revokes"
     elif "REMOTE HOST IDENTIFICATION HAS CHANGED" in now:
         f.kind = "changed"
         where = re.search(r"^Offending \S+ key in (.+):(\d+)$", sure, re.M)
@@ -6839,6 +6852,11 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         trusted = where is not None and not where[1].startswith("KnownHostsCommand-") and (now is own or at == 0) and (not alias or now is own and alias[1] == key_name)
         if where and name and trusted and (not named or named[1].lower() == name.lower()):
             f.known = where[1], int(where[2]), name
+    # after the changed one, or a server could hide that by writing these itself
+    elif re.search(_REVOKED_BY, before_peer(now), re.M):
+        f.kind = "revoked"
+    elif re.search(_NO_REVOKED, before_peer(now), re.M):
+        f.kind = "revokes"
     elif said("^Host key verification failed.*$"):
         f.kind = "unknown"
         said(_BAD_CERT)
@@ -6882,7 +6900,7 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         f.kind = "closed"
     elif now is not own and re.search("^.*timed out during banner exchange", own, re.M):
         # the ssh for the host itself runs out of patience first, and ends this one before it says so
-        f.kind = "mute" if "debug1: Connection established" in now else "timeout"
+        f.kind = "silent" if greeted else "mute" if "debug1: Connection established" in now else "timeout"
     else:
         f.said = lines[-1] if lines else ""
     if not f.address:
@@ -6927,7 +6945,12 @@ def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tupl
     why: list[str]
     tries: list[Try]
 
-    if f.kind == "works" and f.socket:
+    if f.kind == "works" and "gives up at" in f.socket:
+        title = f"The shared socket path for {host} is too long"
+        why = [f"ssh quits before it even connects. {f.socket} sshcfg tried without it just now, and got in."]
+        tries = [Try("Shared socket path", f"{SOCKET} is short, whatever the host is called. The folder has to be there.",
+                     "controlpath")]
+    elif f.kind == "works" and f.socket:
         title = f"{host} lets you in, but the connection can't be shared"
         why = [f"ssh quits after the login if it can't put the socket for that where the config says. {f.socket}"]
         tries = [Try("Shared socket path", f"{SOCKET} is short, whatever the host is called. The folder has to be there.",
@@ -7227,8 +7250,9 @@ def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[s
     if f.unusable:
         why.append(f"ssh can't read {_some([tilde(k) for k in f.unusable])}, it isn't a private key or it's damaged.")
     if f.short:
-        why.append(f"RequiredRSASize keeps ssh from using {_some([tilde(k) for k in f.short])}, that's a shorter key.")
-        tries.insert(0, Try("RequiredRSASize", "Allow shorter keys here, or better make a new one.", "requiredrsasize"))
+        why.append(f"ssh doesn't use {_some([tilde(k) for k in f.short])}, that RSA key is too short. {_SHORT_RSA}")
+        tries.insert(0, Try("RequiredRSASize", "Allow shorter keys here, or better make a new one.", "requiredrsasize")
+                     if value("requiredrsasize") else Try("A new key", "N under K in the list makes one."))
     if f.lonely:
         why.append(f"There's a certificate, {tilde(f.lonely)}, but ssh has no key that goes with it. The key itself is missing, or your agent "
                    "should have it.")
@@ -7374,8 +7398,11 @@ def _blind_keys(log: str) -> tuple[list[str], list[str]]:
     return sent, [k for k in re.findall("^debug1: Trying private key: (.*)$", log, re.M) if k not in sent and k not in _too_short(log)]
 
 
+_SHORT_RSA = "It never takes less than 1024 bits, and RequiredRSASize can ask for more."
+
+
 def _too_short(log: str) -> list[str]:
-    """RSA keys ssh doesn't use because of RequiredRSASize."""
+    """RSA keys ssh finds too short."""
     return list(dict.fromkeys(re.findall(r'^(?:debug\d: )?(?:load pubkey|Load key) "(.*?)": Invalid key length', log, re.M)))
 
 
@@ -7491,7 +7518,8 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         return Verdict("asks", f"{whose}{short}", f"{why} {then}")
 
     # first, the name in a certificate can fake the lines below
-    if find("REVOKED HOST KEY") or find(_REVOKED_BY):
+    listed = setting("revokedhostkeys").lower() not in ("", "none") and not find("HOST IDENTIFICATION HAS CHANGED")
+    if find("REVOKED HOST KEY") or listed and re.search(_REVOKED_BY, before_peer(text), re.M):
         return Verdict("fails", f"{whose or 'host '}key revoked", "The server's key is on a list of ones not to trust "
                        "anymore. Don't connect before you've asked whoever runs it.", "hostname")
     if find("HOST IDENTIFICATION HAS CHANGED"):
@@ -7501,8 +7529,7 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
                        "have been set up again, or something else is answering in its place. Ask whoever runs it "
                        f"first.{at}" + " Enter looks closer and can forget the old one." * (not hop or bool(hops) and not passed),
                        "changed" if not hop or hops and not passed else "proxyjump")
-    m = find(_NO_REVOKED)
-    if m:
+    if listed and re.search(_NO_REVOKED, before_peer(text), re.M):
         return Verdict("fails", f"{whose}can't check its key", "RevokedHostKeys names a file that ssh can't read, and then it trusts no "
                        "server at all. Put the file back, or take that option out.", "proxyjump" if hop else "revokedhostkeys")
     m = find(r"^channel \d+: open failed: ([^:\n]+): ?(.*)$")
@@ -7586,7 +7613,7 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         if failed:
             cant += f" Signing with the key failed: {clean_end(failed[1])}."
         if small:
-            cant += f" RequiredRSASize keeps ssh from using {tilde(small[0])}, that's a shorter key."
+            cant += f" ssh doesn't use {tilde(small[0])}, that RSA key is too short. {_SHORT_RSA}"
         by = f"The jump host {named(m[1])}" if hop else "The server"
         half = find(r"^(?:debug1: )?Authenticated using .* with partial success")
         if half and off and off.keys() >= {w for w in ways if w in _ASKED}:
@@ -7680,7 +7707,9 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
                 return Verdict("fails", "jump host can't share", f"The login works, but only without shared connections. ssh can't "
                                f"put the socket for {name} where the config says, and quits. {shared}", "proxycommand" if own else "proxyjump", said)
         if trouble:
-            return Verdict("fails", "can't share the connection", f"The login works, but then ssh quits: it can't put the "
+            return Verdict("fails", "socket path too long", f"The login would work, but ssh quits before it connects. {trouble}", "controlpath",
+                           said) if "gives up at" in trouble else \
+                Verdict("fails", "can't share the connection", f"The login works, but then ssh quits: it can't put the "
                            f"socket for shared connections where the config says. {trouble}", "controlpath", said)
         return Verdict("works", "works", f"Logged in as {user} at {host}, port {port}"
                        + (f", with {keys[-1]}" if keys else "")
@@ -7695,6 +7724,9 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
         passed = len(re.findall("^Authenticated to ", err, re.M))
         found = Verdict("fails", "timed out", f"No answer from {host}, port {port}, through {plan.hops[-1].name}. The machine may be off, the "
                         "address wrong from there, or a firewall in between.", "hostname") if passed >= len(plan.hops) else \
+            Verdict("fails", "jump host stopped answering", f"{plan.hops[passed].name} answered, but logging in got stuck. Your agent or a "
+                    "security key may be waiting for you to approve, or it's busy.", "proxyjump") \
+            if "debug1: Remote protocol version" in re.split("^Authenticated to .*$", err, flags=re.M)[-1] else \
             Verdict("fails", "jump host timed out", f"No answer from {plan.hops[passed].name}. It may be off, or a firewall is in between.",
                     "proxyjump")
     found = found or _login_trouble(log, plan, False)
@@ -10692,8 +10724,9 @@ def allow_password(values: dict[str, list[str]]) -> list[str]:
     if off("kbdinteractiveauthentication"):
         out += ["-o", "KbdInteractiveAuthentication=yes"]
     methods = values.get("preferredauthentications", [""])[0]
-    if methods and not {"password", "keyboard-interactive"} <= set(methods.split(",")):
-        out += ["-o", "PreferredAuthentications=publickey,keyboard-interactive,password"]
+    lacks = [k for k in ("keyboard-interactive", "password") if k not in methods.split(",")]
+    if methods and lacks:
+        out += ["-o", f"PreferredAuthentications={','.join([methods, *lacks])}"]
     return out
 
 
@@ -15111,7 +15144,8 @@ class App:
                 self.message(f"No host called {hop} here, so ssh will look it up as an address.")
         if value:
             survey = Survey(self.doc, [Source("", d, True) for d in self.other_files()])
-            ring = next((f for f in _find_jumps(survey) if f.what.startswith("jump") and "through itself" in f.what or "in a circle" in f.what), None)
+            ring = next((f for f in _find_jumps(survey) if ("through itself" in f.what or "in a circle" in f.what)
+                         and set(hops(value)) & set(re.split("[ ,>:]+", f"{f.where} {f.what}"))), None)
             if ring:
                 self.message(f"ssh can't connect like that: {ring.where} {ring.what}. U undoes it.", bad=True)
 
@@ -17497,7 +17531,7 @@ class App:
         at, on = 0, ""  # row and the key it's about, which can move to another section
         floor, ceiling = len(self.undos), (self.redos, len(self.redos))
         learned: dict[str, PublicKey] = {}  # keys without a .pub, once the agent told us
-        other: dict[str | None, PublicKey] = {}  # and the ones with somebody else's .pub
+        other: dict[str | None, PublicKey] = {}  # and what the ones with somebody else's .pub really are
         socket, off = self.key_agent()
         held, silent = agent_keys(socket) if not off else ([], off)
         scanned, keys = None, []
@@ -17509,13 +17543,12 @@ class App:
                     keys = scan_keys(os.path.expanduser("~/.ssh"), self.doc, self.sources, self.rows, self.made)
                     at = next((i for i, k in enumerate(keys) if (k.path or k.value) == on), at)
                 for k in keys:  # one without a .pub goes by its path, that's what ssh-add calls old ones
-                    k.public = k.public or learned.get(k.path or "") or next(
+                    k.public = other.get(k.path) or k.public or learned.get(k.path or "") or next(
                         (h for h in held if k.path and h.comment == k.path and not h.certificate), None)
                 # with only a certificate for a key in there it still logs in, so that's as good as the key
                 plain = [k.public for k in keys if k.public] + [h for h in held if not h.certificate]
                 loaded = {next((p.text for p in plain if signed_for(h, p)), h.text) for h in held}
                 inside = {h.text for h in held} | loaded
-                inside |= {k.public.text for k in keys if k.public and k.path in other and other[k.path].text in inside}
                 titles, lines = self.key_columns(keys, inside)
                 vague = any(k.state == "can't tell" for k in keys)
                 items = [Item([(line, 0), (self.key_users(k), 0)],
@@ -17582,7 +17615,7 @@ class App:
                         continue
                     before = inside
                     if now.public and now.public.text in inside:
-                        said = self.agent_drop(now, other.get(now.path, now.public), socket)
+                        said = self.agent_drop(now, now.public, socket)
                     else:
                         said = self.agent_add(now, socket)
                     if said is None:
@@ -19014,7 +19047,7 @@ class App:
         if unchecked:
             lines.append([(f"{NOT_CHECKED}: {unchecked}", self.warn)])
         if allow_password(values):
-            lines.append([("Your config has passwords turned off here. This allows them just this once.", self.warn)])
+            lines.append([("Your config turns off a way to log in with a password here. This allows it just this once.", self.warn)])
         if keys_off(values):
             lines.append([("Your config has keys turned off here, so ssh won't use it until you change that.",
                            self.warn)])

@@ -498,7 +498,7 @@ class ScreenTests(EditCase):
         path = keygen(self.ssh_dir + "/id_a")
         with open(path, "rb") as f:
             good = f.read()
-        for data, why in ((good, ""), (good + b"\nmore\n", ""), (good[:len(good) // 2], "cut off"), (good.replace(b"\n", b" "), "all on one line"),
+        for data, why in ((good, ""), (good + b"\nmore\n", ""), (good + b"\n" * 300, ""), (good + b"ssh-ed25519-cert-v01 " + b"A" * 400 + b"\n", ""), (good[:len(good) // 2], "cut off"), (good.replace(b"\n", b" "), "all on one line"),
                           (good.rstrip(b"\n") + b" \n", "a space behind"), (good.rstrip(b"\n"), "line break at the end")):
             with self.subTest(why):
                 write(path, data)
