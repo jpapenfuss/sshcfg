@@ -8673,15 +8673,14 @@ def root_check(path: str, private: bool = False) -> None:
     """OSError if we're root and there's a symlink on the way to path, or at the end of it. Everybody else can use them.
 
     A link can turn up or lead elsewhere at any time, and root can write wherever that is. So there's no judging which
-    ones are fine. Only those right in / are, that's how the system itself is laid out, like /var on macOS. private:
-    also if another user can change a folder on the way. What doesn't exist yet is fine.
+    ones are fine. Only those right in / are, that's how the system itself is laid out, like /var on macOS. What doesn't
+    exist yet is fine. private: also if another user can change a folder on the way, they could swap things after this.
     """
     if os.geteuid() != 0:
         return
     at = "/"
-    for part in os.path.join(os.getcwd(), path).split("/"):  # abspath() would drop a link in front of a ..
-        if part in ("", "."):
-            continue
+    parts = [p for p in os.path.join(os.getcwd(), path).split("/") if p not in ("", ".")]
+    for n, part in enumerate(parts, 1):  # abspath() would drop a link in front of a ..
         top = at == "/"
         at = os.path.dirname(at) if part == ".." else os.path.join(at, part)
         try:
@@ -8692,7 +8691,7 @@ def root_check(path: str, private: bool = False) -> None:
             st = os.lstat(at)
         except FileNotFoundError:
             return
-        if private and (st.st_uid != 0 or st.st_mode & 0o022):
+        if private and n < len(parts) and (st.st_uid != 0 or st.st_mode & (0o022 if st.st_gid else 0o002)):
             raise OSError(errno.EPERM, f"another user can change {tilde(at)}")
 
 
@@ -9554,6 +9553,7 @@ class Journal:
         left = []
         # taking it back goes the other way around, so a host on its way is still never missing
         for s in self.swaps if finish else self.swaps[::-1]:
+            root_check(s.path)  # again, they had all the time in the world to answer
             now = _read_or_none(s.path)
             want, instead = (s.new, s.old) if finish else (s.old, s.new)
             if now == want:
@@ -16351,7 +16351,7 @@ class App:
         """
         shown = tilde(folder)
         try:
-            root_check(folder)
+            root_check(folder, private=True)
             st = os.stat(folder)
         except FileNotFoundError:
             if folder == os.path.expanduser("~/.ssh") and not os.path.islink(folder):
@@ -18147,7 +18147,7 @@ class App:
             self.message(f"Nothing to fix, only you can read {key.name}." if not key.state else key.why)
             return
         try:
-            root_check(key.path)
+            root_check(key.path, private=True)
             old = stat.S_IMODE(os.stat(key.path).st_mode)
             if self.confirm("Fix permissions?", [f"Makes {tilde(key.path)} readable for you and nobody else.",
                                                  f"Same as: chmod 600 {_shell(tilde(key.path))}"],
@@ -18607,7 +18607,7 @@ class App:
         path, _, name = f.known
         real = os.path.realpath(path)  # ssh-keygen would swap a symlink for a plain file
         try:
-            root_check(path)
+            root_check(path, private=True)
             if os.stat(real).st_uid != os.getuid():
                 self.message(f"{tilde(path)} isn't yours, so its owner has to remove the entry.")
                 return
@@ -19347,7 +19347,7 @@ class App:
         if answer == "w":
             made = False
             try:
-                root_check(pub)
+                root_check(pub, private=True)
                 # x, so it never replaces one that turned up meanwhile
                 with open(pub, "x", encoding="utf-8", errors="surrogateescape",
                           opener=lambda name, flags: os.open(name, flags, 0o644)) as f:

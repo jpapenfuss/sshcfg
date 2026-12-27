@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from typing import Any
 from unittest import mock
 
 from helpers import SCRIPT, doc, load, write
@@ -172,6 +173,18 @@ class RootTests(FileCase):
             m.Session.sweep()
         self.assertEqual(os.listdir(self.dir + "/elsewhere"), [])
 
+    def root(self) -> Any:
+        """Be root, and everything is root's. Outside of the test's folder nobody else can write either."""
+        real = os.lstat
+
+        def lstat(path: str) -> os.stat_result:
+            st = list(real(path))
+            st[4] = 0
+            if not path.startswith(self.dir):
+                st[0] &= ~0o022
+            return os.stat_result(st)
+        return mock.patch.multiple(m.os, geteuid=lambda: 0, lstat=lstat)
+
     def app(self) -> m.App:
         """Just enough of one to call things on. What it says ends up in note."""
         app = m.App.__new__(m.App)
@@ -191,6 +204,36 @@ class RootTests(FileCase):
             with mock.patch.object(m.os, "geteuid", return_value=0):
                 self.assertIn("link is a symlink, and sshcfg doesn't follow those as root", app.why_locked(inside))
 
+    def test_nothing_others_could_swap_as_root(self):
+        """While it asks they'd have all the time to put a link there."""
+        path, app = write(self.dir + "/open/ssh/file", "h ssh-ed25519 AAAA\n", 0o644), self.app()
+        os.chmod(self.dir + "/open", 0o777)
+        key = mock.Mock(fixable=True, path=path)
+        key.name = "file"
+        failure = mock.Mock(known=(path, 1, "h"))
+        with self.root():
+            for work in (lambda: app.forget_host_key(failure), lambda: app.close_key(key), lambda: app.key_folder(self.dir + "/open/ssh")):
+                app.note = ""
+                work()
+                self.assertIn("another user can change", app.note)
+        self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o644)
+
+    def test_finishing_a_save_looks_again_as_root(self):
+        """The question can stay on the screen for hours."""
+        write(self.dir + "/real/c", "Host a\n")
+        path = self.dir + "/there/c"
+        for finish in (True, False):
+            old, new = (b"Host a\n", b"Host b\n") if finish else (b"Host b\n", b"Host a\n")
+            journal = m.Journal(self.dir + "/x.journal", os.open(write(self.dir + "/x.journal", "{}"), os.O_RDWR),
+                                [m.Swap(path, old, new, 0o600)])
+            os.symlink("real", self.dir + "/there")
+            with mock.patch.object(m.os, "geteuid", return_value=0), self.assertRaisesRegex(OSError, "there is a symlink"):
+                journal.settle(finish)
+            journal.release()
+            os.unlink(self.dir + "/there")
+            with open(self.dir + "/real/c") as f:
+                self.assertEqual(f.read(), "Host a\n")
+
     def test_no_other_file_through_a_link_as_root(self):
         """Known hosts, keys and the folder for new ones."""
         real = write(self.dir + "/real/file", "h ssh-ed25519 AAAA\n", 0o644)
@@ -199,7 +242,7 @@ class RootTests(FileCase):
         key = mock.Mock(fixable=True, path=path)
         key.name = "file"
         failure = mock.Mock(known=(path, 1, "h"))
-        with mock.patch.object(m.os, "geteuid", return_value=0):
+        with self.root():
             for work in (lambda: app.forget_host_key(failure), lambda: app.close_key(key), lambda: app.key_folder(self.dir + "/link")):
                 app.note = ""
                 work()

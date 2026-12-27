@@ -25,6 +25,7 @@ class FileCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = os.path.realpath(tmp.name)
+        self.addCleanup(os.umask, os.umask(0o022))
         env = mock.patch.dict(os.environ, XDG_STATE_HOME=self.dir + "/state", XDG_CONFIG_HOME=self.dir + "/config", HOME=self.dir)
         env.start()
         self.addCleanup(env.stop)
@@ -219,6 +220,16 @@ class FileTests(FileCase):
             self.as_root("nobody")
             self.assertIn("another user can change", self.history().settings.set("mouse", False))
         self.assertEqual(os.listdir(self.dir + "/open"), [])
+
+    def test_whose_group_can_write(self):
+        """Nobody but root is in root's own."""
+        for group, mode, fine in ((0, 0o775, True), (0, 0o777, False), (50, 0o775, False), (50, 0o755, True)):
+            st = os.stat_result((stat.S_IFDIR | mode, 1, 1, 2, 0, group, 0, 0, 0, 0))
+            with mock.patch.multiple(m.os, geteuid=lambda: 0, lstat=lambda p: st), self.subTest(group=group, mode=oct(mode)):
+                if fine:
+                    m.root_check("/x/y", private=True)
+                else:
+                    self.assertRaisesRegex(OSError, "another user can change /x", m.root_check, "/x/y", private=True)
 
     def test_root_without_links_is_fine(self):
         self.as_root("nobody")
