@@ -472,6 +472,18 @@ class ScreenTests(EditCase):
         t.send("a", "Took id_cert out")
         self.assertIn("no identities", self.held(sock))
 
+    def test_never_says_its_out_without_looking(self):
+        public = m.PublicKey("ED25519 256", "SHA256:x", "", "ssh-ed25519 AAAA")
+        key = mock.Mock()
+        key.name = "id_a"
+        for lists, status in (([([], "Can't reach your ssh-agent.")], 0), ([([public], ""), ([], "Your ssh-agent doesn't answer.")], 0),
+                              ([([public], ""), ([public], "")], 0), ([([], ""), ([], "")], 1)):
+            with mock.patch.object(m, "agent_keys", side_effect=lists), \
+                    mock.patch.object(m.subprocess, "run", return_value=mock.Mock(returncode=status, stderr="")):
+                said, good = m.App.agent_drop(mock.Mock(), key, public, "/x")
+            self.assertFalse(good, said)
+            self.assertNotIn("Took", said)
+
     def test_somebody_elses_pub_twice(self):
         path, spare = keygen(self.ssh_dir + "/id_a"), keygen(self.home + "/b")
         os.replace(spare + ".pub", path + ".pub")

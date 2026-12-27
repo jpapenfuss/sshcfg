@@ -17652,16 +17652,21 @@ class App:
     def agent_drop(self, key: KeyFile, public: PublicKey, socket: str) -> tuple[str, bool] | None:
         """Take a key out of the agent, certificates for it too. The file stays. Returns the same as agent_add()."""
         temp = ""
+        has, silent = agent_keys(socket)
+        if silent:
+            return f"{key.name} may still be in the agent. {silent}", False
+        # it can be gone already, but let ssh-add say so
+        mine = [h for h in has if h.text == public.text or signed_for(h, public)] or [public]
         try:
             # ssh-add wants a file to go by, and the ones on disk can be newer than what the agent has. So lend it the agent's own
             temp = scratch_dir()
             paths = []
-            for n, h in enumerate(h for h in agent_keys(socket)[0] if h.text == public.text or signed_for(h, public)):
+            for n, h in enumerate(mine):
                 paths.append(os.path.join(temp, f"key{n}"))
                 with open(paths[-1] + ".pub", "x") as f:
                     f.write(h.text + "\n")
             out = subprocess.run(["ssh-add", "-d", *paths], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                 errors="replace", timeout=5, env={**os.environ, "SSH_AUTH_SOCK": socket}) if paths else None
+                                 errors="replace", timeout=5, env={**os.environ, "SSH_AUTH_SOCK": socket})
         except subprocess.TimeoutExpired:
             self.message("Your ssh-agent doesn't answer.")
             return None
@@ -17671,9 +17676,11 @@ class App:
         finally:
             if temp:
                 shutil.rmtree(temp, ignore_errors=True)
-        left = [h for h in agent_keys(socket)[0] if h.text == public.text or signed_for(h, public)]
-        if left or out and out.returncode:
-            why = next((ln for ln in out.stderr.strip().splitlines() if not ln.startswith("Identity removed")), "") if out else ""
+        has, silent = agent_keys(socket)
+        if silent:
+            return f"{key.name} may still be in the agent. {silent}", False
+        if out.returncode or any(h.text == public.text or signed_for(h, public) for h in has):
+            why = next((ln for ln in out.stderr.strip().splitlines() if not ln.startswith("Identity removed")), "")
             return f"The agent kept {key.name}. " + (f"ssh-add says: {why}" if why else "It doesn't say why."), False
         return f"Took {key.name} out of your ssh-agent. The file is still there.", True
 
