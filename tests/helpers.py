@@ -302,6 +302,7 @@ class Tui:
     reads = False  # True to stay on what a short session left on screen, else we press a key there like anybody
     answered = 0
     escaped = 0.0  # when we last sent an Esc
+    before = 0  # and how much it had written by then
 
     def __init__(self, config: str, home: str, path_dir: str, args: Iterable[str] = (), **env: str) -> None:
         """Start it with -F config and args. path_dir goes first in PATH, for fake_ssh(). env wins over ours."""
@@ -383,8 +384,10 @@ class Tui:
 
     def send(self, keys: str, expect: str | None = None) -> None:
         """Type keys. With expect, wait until that's on screen. It may have been there before."""
-        while time.monotonic() - self.escaped < 0.15:  # right behind an Esc it'd be Alt and that key
+        # right behind an Esc it'd be Alt and that key. So see it react first, there's nearly always something to repaint
+        while (since := time.monotonic() - self.escaped) < 0.15 or since < 2 and len(self.out) == self.before:
             self.pump(0.02)
+        self.before = len(self.out)
         os.write(self.fd, keys.encode())
         self.escaped = time.monotonic() if keys.endswith("\x1b") else 0
         if expect:

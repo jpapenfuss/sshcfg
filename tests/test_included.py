@@ -766,7 +766,7 @@ class GuardTests(IncludedCase):
         self.pick(t, "db1", "e")
         t.wait_for("~/work > db1")
         t.send(ESC, "Enter connect")
-        self.assertEqual(self.ours(), [])
+        t.until(lambda: self.ours() == [], "left something")
 
     def test_changed_on_disk(self):
         t = self.both()
