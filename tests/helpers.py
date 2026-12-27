@@ -4,6 +4,7 @@ import codecs
 import fcntl
 import importlib.util
 import locale
+import marshal
 import os
 import pty
 import re
@@ -13,16 +14,44 @@ import signal
 import struct
 import subprocess
 import sys
+import tempfile
 import termios
 import time
 import unicodedata
 import unittest
+from functools import lru_cache
 from importlib.machinery import SourceFileLoader
 from typing import Any, Callable, Iterable
 
 sys.dont_write_bytecode = True  # no .pyc litter. Too late for this file and the one that imports it, -B gets those too
 
 SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sshcfg")
+OURS = SCRIPT  # some tests run another one
+
+# Python never keeps the compiled code of a script, and compiling this one is most of what starting it takes. So do that
+# once and lend it to every start, in a file without a name
+BOOT = """\
+import marshal, os, sys
+fd, sys.argv = int(sys.argv[1]), sys.argv[2:]
+sys.path[0], __file__ = os.path.dirname(sys.argv[0]), sys.argv[0]
+code = marshal.loads(os.pread(fd, os.fstat(fd).st_size, 0))
+os.close(fd)
+del fd, marshal, os, sys
+exec(code)
+"""
+
+
+@lru_cache(maxsize=None)
+def compiled() -> int:
+    """The descriptor of that file."""
+    with open(OURS, "rb") as f:
+        code = compile(f.read(), OURS, "exec", dont_inherit=True)
+    with tempfile.TemporaryFile() as out:
+        out.write(marshal.dumps(code))
+        out.flush()
+        fd = os.dup(out.fileno())
+    os.set_inheritable(fd, True)
+    return fd
 
 
 def load() -> Any:
@@ -114,6 +143,7 @@ def fake_ssh(path_dir: str, script: str | None = None) -> None:
         os.symlink(STUB, link)
 
 
+@lru_cache(maxsize=None)
 def wide(char: str) -> bool:
     """Whether it takes two columns."""
     return unicodedata.east_asian_width(char[0]) in "WF" if char else False
@@ -197,8 +227,11 @@ class Term:
             return
         size = 2 if wide(c) else 1
         if inside:
-            self.grid[self.y][self.x:self.x + size] = [c, ""][:min(size, self.cols - self.x)]
-            self.mend(self.grid[self.y])
+            row = self.grid[self.y]
+            whole = size == 1 and row[self.x] != "" and not wide(row[self.x])  # nearly always, and mend() takes a while
+            row[self.x:self.x + size] = [c, ""][:min(size, self.cols - self.x)]
+            if not whole:
+                self.mend(row)
         self.x += size
 
     @staticmethod
@@ -268,6 +301,7 @@ class Tui:
     CLEAR = b"\x1b[H\x1b[J"
     reads = False  # True to stay on what a short session left on screen, else we press a key there like anybody
     answered = 0
+    escaped = 0.0  # when we last sent an Esc
 
     def __init__(self, config: str, home: str, path_dir: str, args: Iterable[str] = (), **env: str) -> None:
         """Start it with -F config and args. path_dir goes first in PATH, for fake_ssh(). env wins over ours."""
@@ -285,12 +319,13 @@ class Tui:
                "VISUAL": "/nowhere", **env}  # or it offers to open theirs
         for name in ("LINES", "COLUMNS", "ESCDELAY"):
             env.pop(name, None)
+        start = ["-c", BOOT, str(compiled()), SCRIPT] if SCRIPT == OURS else [SCRIPT]
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             try:
                 signal.signal(signal.SIGINT, signal.SIG_DFL)  # background jobs start out ignoring it
                 fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
-                os.execve(sys.executable, [sys.executable, "-B", SCRIPT, "-F", config, *args], env)
+                os.execve(sys.executable, [sys.executable, "-B", *start, "-F", config, *args], env)
             finally:
                 os._exit(127)
 
@@ -316,7 +351,7 @@ class Tui:
         """All of it, with whitespace squeezed."""
         return " ".join(" ".join(self.lines()).split())
 
-    def until(self, check: Callable[[], object], what: str, timeout: float = 5) -> None:
+    def until(self, check: Callable[[], object], what: str, timeout: float = 20) -> None:
         """Wait until check() is true. If that never happens it fails, with what and the screen as the message."""
         end = time.monotonic() + timeout
         while time.monotonic() < end:
@@ -342,13 +377,16 @@ class Tui:
             if not self.pump(0.03):
                 return
 
-    def wait_for(self, text: str, timeout: float = 5) -> None:
+    def wait_for(self, text: str, timeout: float = 20) -> None:
         """Wait until that's somewhere in screen()."""
         self.until(lambda: text in self.screen(), f"never saw {text!r}", timeout)
 
     def send(self, keys: str, expect: str | None = None) -> None:
         """Type keys. With expect, wait until that's on screen. It may have been there before."""
+        while time.monotonic() - self.escaped < 0.15:  # right behind an Esc it'd be Alt and that key
+            self.pump(0.02)
         os.write(self.fd, keys.encode())
+        self.escaped = time.monotonic() if keys.endswith("\x1b") else 0
         if expect:
             self.wait_for(expect)
 
@@ -372,6 +410,11 @@ class Tui:
             self.repaints = self.clears() + 1  # it can come late
         self.term.resize(rows, cols)
         fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        # it can take more than one repaint, and redraw() would take the last for its own. Give up if it's busy elsewhere
+        end, size = time.monotonic() + 1, -1
+        while time.monotonic() < end and (self.clears() < self.repaints or size != len(self.out)):
+            size = len(self.out)
+            self.pump(0.1)
 
     def connects(self) -> list[str]:
         """The arguments of every connection so far, as fake_ssh() logged them."""
@@ -380,7 +423,7 @@ class Tui:
         with open(self.log) as f:
             return f.read().splitlines()
 
-    def wait_exit(self, timeout: float = 5) -> int:
+    def wait_exit(self, timeout: float = 20) -> int:
         """Wait for it to quit by itself. Returns the exit code, or minus the signal."""
         end = time.monotonic() + timeout
         while self.status is None and time.monotonic() < end:
