@@ -82,7 +82,7 @@ class StoreTests(unittest.TestCase):
         for old in found:
             again.forget(old)
 
-    def test_root_doesnt_follow_a_link_to_somebody_elses(self):
+    def test_root_doesnt_follow_a_link_that_turns_up(self):
         for name in ("A", "B"):
             write(f"{self.dir}/{name}/config", f"Host {name}\n")
         link = f"{self.dir}/link"
@@ -91,17 +91,15 @@ class StoreTests(unittest.TestCase):
         os.unlink(link)
         os.symlink("B/config", link)
         with mock.patch.object(os, "geteuid", return_value=0):
-            if not os.stat(self.dir).st_uid:
-                self.skipTest("it's root's own here")
             self.assertFalse(s.follow())
-            self.assertRaisesRegex(OSError, "another user", s.save, doc("Host x\n"))
-            self.assertRaisesRegex(OSError, "another user", m.save_together, s, [(s, doc("Host x\n"))])
+            self.assertRaisesRegex(OSError, "symlink", s.save, doc("Host x\n"))
+            self.assertRaisesRegex(OSError, "symlink", m.save_together, s, [(s, doc("Host x\n"))])
             for place in ("B/new", "B/deep/er/new"):  # not there yet
                 os.unlink(link)
                 os.symlink(place, link)
                 for _ in range(2):
-                    self.assertRaisesRegex(OSError, "another user", s.save, doc("Host x\n"))
-                    self.assertRaisesRegex(OSError, "another user", m.save_together, s, [(s, doc("Host x\n"))])
+                    self.assertRaisesRegex(OSError, "symlink", s.save, doc("Host x\n"))
+                    self.assertRaisesRegex(OSError, "symlink", m.save_together, s, [(s, doc("Host x\n"))])
         self.assertEqual((read(f"{self.dir}/B/config"), os.listdir(f"{self.dir}/B")), (b"Host B\n", ["config"]))
         os.unlink(link)
         os.mkdir(f"{self.dir}/folder")

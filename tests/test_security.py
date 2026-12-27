@@ -140,6 +140,72 @@ class RootTests(FileCase):
         with mock.patch.object(m.os, "geteuid", return_value=0), self.assertRaisesRegex(OSError, "another user"):
             self.store()
 
+    def test_no_links_as_root(self):
+        """To the file, to a folder on the way, to nothing yet, or out and back in."""
+        write(self.dir + "/real/config", "Host a\n")
+        os.symlink("real/config", self.dir + "/file")
+        os.symlink("real", self.dir + "/folder")
+        os.symlink("missing", self.dir + "/nowhere")
+        with mock.patch.object(m.os, "geteuid", return_value=0):
+            for path in ("file", "folder/config", "nowhere", "folder/new"):
+                with self.assertRaisesRegex(OSError, "/(file|folder|nowhere) is a symlink, and sshcfg doesn't follow those as root"):
+                    m.Store(f"{self.dir}/{path}")
+            with self.assertRaisesRegex(OSError, "folder is a symlink"):
+                m.root_check(f"{self.dir}/folder/../real/config")
+            m.root_check(f"{self.dir}/real/../real/config")
+        self.assertEqual(sorted(os.listdir(self.dir + "/real")), ["config"])
+        m.Store(self.dir + "/file").close()  # everybody else can
+
+    def test_no_journal_through_a_link_as_root(self):
+        path = write(self.path, "Host a\n")
+        os.makedirs(self.dir + "/elsewhere")
+        os.makedirs(self.dir + "/.local")
+        os.symlink("../elsewhere", self.dir + "/.local/state")
+        s = self.store()
+        with mock.patch.object(m.os, "geteuid", return_value=0), mock.patch.object(m, "ssh_home", return_value=self.dir):
+            with self.assertRaisesRegex(OSError, "symlink"):
+                m.Journal.start(s, [m.Swap(path, b"Host a\n", b"Host b\n", 0o600)])
+            with self.assertRaisesRegex(OSError, "symlink"):
+                m.Journal.find(path)
+            note = m.Session("x")
+            note.note({"a": "b", "c": "d"})
+            m.Session.sweep()
+        self.assertEqual(os.listdir(self.dir + "/elsewhere"), [])
+
+    def app(self) -> m.App:
+        """Just enough of one to call things on. What it says ends up in note."""
+        app = m.App.__new__(m.App)
+        app.confirm = lambda *_, **kw: self.fail("asked")
+        return app
+
+    def test_an_included_link_is_read_only_as_root(self):
+        real = write(self.dir + "/real", "Host b\n")
+        os.symlink("real", self.dir + "/link")
+        app, inside = self.app(), doc("Host b\n")
+        app.files = {real: inside}
+        app.sources = [m.Source(self.dir + "/link", inside, True)]
+        with mock.patch.object(app, "reading") as reading:
+            reading.return_value.reads.return_value = True
+            reading.return_value.args = []
+            self.assertEqual(app.why_locked(inside), "")
+            with mock.patch.object(m.os, "geteuid", return_value=0):
+                self.assertIn("link is a symlink, and sshcfg doesn't follow those as root", app.why_locked(inside))
+
+    def test_no_other_file_through_a_link_as_root(self):
+        """Known hosts, keys and the folder for new ones."""
+        real = write(self.dir + "/real/file", "h ssh-ed25519 AAAA\n", 0o644)
+        os.symlink("real", self.dir + "/link")
+        path, app = self.dir + "/link/file", self.app()
+        key = mock.Mock(fixable=True, path=path)
+        key.name = "file"
+        failure = mock.Mock(known=(path, 1, "h"))
+        with mock.patch.object(m.os, "geteuid", return_value=0):
+            for work in (lambda: app.forget_host_key(failure), lambda: app.close_key(key), lambda: app.key_folder(self.dir + "/link")):
+                app.note = ""
+                work()
+                self.assertIn("link is a symlink, and sshcfg doesn't follow those as root", app.note)
+        self.assertEqual(stat.S_IMODE(os.stat(real).st_mode), 0o644)
+
 
 class HostileTextTests(UiCase):
     def test_config_text_never_reaches_the_terminal_raw(self):

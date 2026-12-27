@@ -8669,33 +8669,31 @@ def make_dirs(path: str) -> None:
         os.umask(old)
 
 
-def only_roots(path: str) -> bool:
-    """Whether root alone decides where path leads: nobody else owns or can change a folder or link on the way.
+def root_check(path: str, private: bool = False) -> None:
+    """OSError if we're root and there's a symlink on the way to path, or at the end of it. Everybody else can use them.
 
-    What doesn't exist yet is fine. Looking at the end of it isn't enough, a link of theirs can lead to a file of root's.
+    A link can turn up or lead elsewhere at any time, and root can write wherever that is. So there's no judging which
+    ones are fine. Only those right in / are, that's how the system itself is laid out, like /var on macOS. private:
+    also if another user can change a folder on the way. What doesn't exist yet is fine.
     """
-    todo, at, links = os.path.abspath(path).split("/")[::-1], "/", 0
-    while True:
+    if os.geteuid() != 0:
+        return
+    at = "/"
+    for part in os.path.join(os.getcwd(), path).split("/"):  # abspath() would drop a link in front of a ..
+        if part in ("", "."):
+            continue
+        top = at == "/"
+        at = os.path.dirname(at) if part == ".." else os.path.join(at, part)
         try:
+            if os.path.islink(at):
+                if not top:
+                    raise OSError(errno.ELOOP, f"{tilde(at)} is a symlink, and sshcfg doesn't follow those as root")
+                at = os.path.realpath(at)
             st = os.lstat(at)
         except FileNotFoundError:
-            return True
-        link = stat.S_ISLNK(st.st_mode)
-        if st.st_uid != 0 or not link and st.st_mode & 0o022:
-            return False
-        if link:
-            links += 1
-            if links > 40:  # a circle
-                return False
-            to = os.readlink(at)
-            todo += to.split("/")[::-1]
-            at = "/" if to.startswith("/") else os.path.dirname(at)
-        while todo and todo[-1] in ("", "."):
-            todo.pop()
-        if not todo:
-            return True
-        part = todo.pop()
-        at = os.path.dirname(at) if part == ".." else os.path.join(at, part)
+            return
+        if private and (st.st_uid != 0 or st.st_mode & 0o022):
+            raise OSError(errno.EPERM, f"another user can change {tilde(at)}")
 
 
 class ChangedOnDisk(Exception):
@@ -8758,12 +8756,13 @@ class Store:
             raise
 
     def resolve(self) -> None:
-        """Find the file to replace. Follows symlinks, so dotfile setups keep their link."""
+        """Find the file to replace. Follows symlinks, so dotfile setups keep their link. Not as root, see check_ours()."""
         self.target = os.path.realpath(self.path)
         self.dir, self.name = os.path.split(self.target)
 
-    def check_ours(self, was: str = "") -> None:
-        """OSError if the target is one we shouldn't touch. was is an earlier one, if a link led us away from there."""
+    def check_ours(self) -> None:
+        """OSError if the target is one we shouldn't touch."""
+        root_check(self.path)
         if os.path.exists(self.target):
             if not os.path.isfile(self.target):
                 # a fifo hangs, and root would swap /dev/null for a file
@@ -8771,12 +8770,6 @@ class Store:
             if os.geteuid() == 0 != os.stat(self.target).st_uid:
                 # saving would make it root's, and their ssh skips a config it can't read
                 raise OSError(errno.EPERM, "belongs to another user, run sshcfg as them")
-        if was not in ("", self.target) and os.geteuid() == 0:
-            folder = self.dir
-            while not os.path.isdir(folder):  # we'd make the missing ones
-                folder = os.path.dirname(folder)
-            if os.stat(folder).st_uid:
-                raise OSError(errno.EPERM, f"the link leads to another user's folder now, {tilde(folder)}")
 
     def retarget(self) -> bool:
         """Look where the link goes now. True if that's another file than before.
@@ -8799,7 +8792,7 @@ class Store:
         was = self.target
         self.resolve()
         try:
-            self.check_ours(was)
+            self.check_ours()
         except BaseException:
             self.target = was
             self.dir, self.name = os.path.split(was)
@@ -9365,6 +9358,7 @@ class Session:
         if copies == self.noted:
             return
         with suppress(OSError), signals_held():
+            root_check(self.path)
             if copies:
                 folder = os.path.dirname(self.path)
                 make_dirs(folder)
@@ -9381,6 +9375,7 @@ class Session:
     def others(self, there: Container[str]) -> list[str]:
         """The files whose working copy still waits somewhere, minus the copies in there."""
         try:
+            root_check(self.path)
             with open(self.path, "rb") as f:
                 copies = json.loads(f.read(1 << 20))
             return [str(name) for copy, name in copies.items() if copy not in there and os.path.isfile(copy)
@@ -9392,6 +9387,7 @@ class Session:
     def sweep(cls) -> None:
         """Remove the notes nobody needs anymore."""
         with suppress(OSError):
+            root_check(cls.folder())
             for name in os.listdir(cls.folder()):
                 m = re.fullmatch(r"edits-([a-z0-9_]+)\.json", name)
                 if re.fullmatch(r"edits-[a-z0-9_]+\.tmp", name):
@@ -9481,6 +9477,7 @@ class Journal:
         files = [{"path": s.path, "old": None if s.old is None else base64.b64encode(s.old).decode(),
                   "new": base64.b64encode(s.new).decode(), "mode": s.mode} for s in swaps]
         path, lock = cls.name(store.target), -1
+        root_check(path)
         make_dirs(os.path.dirname(path))
         temp = store._temp(json.dumps({"version": 1, "sum": cls.checksum(files), "files": files}).encode(), os.path.dirname(path))
         try:
@@ -9507,6 +9504,7 @@ class Journal:
         if the journal is fine but one of the files can't be read right now.
         """
         path = cls.name(config)
+        root_check(path)
         for junk in glob.glob(os.path.join(glob.escape(os.path.dirname(path)), ".*.sshcfg-*.tmp")):
             Store._sweep(junk)  # died while writing one
         try:
@@ -9521,6 +9519,8 @@ class Journal:
                 raise ValueError("it's damaged")
             swaps = [Swap(str(f["path"]), None if f["old"] is None else base64.b64decode(f["old"], validate=True),
                           base64.b64decode(f["new"], validate=True), int(f["mode"])) for f in said["files"]]
+            for swap in swaps:
+                root_check(swap.path)
             journal = cls(path, lock, swaps)
         except (KeyError, TypeError, AttributeError, RecursionError, MemoryError) as e:
             os.close(lock)
@@ -9652,6 +9652,7 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
             else:
                 each.stay()
         make_dirs(config.dir)
+        root_check(Journal.name(config.target))
         # only two saves in the same instant could both get past this
         if os.path.lexists(Journal.name(config.target)):
             raise SaveCutOff("an earlier save isn't finished. Restart sshcfg to sort it out. If that doesn't help and your "
@@ -10510,6 +10511,11 @@ class Kept:
         """What's in the file now. Sets trouble if that's nothing we can use."""
         self.trouble, self.blind = "", False
         try:
+            root_check(self.path)
+        except OSError as e:
+            self.trouble, self.blind = f"isn't used: {e.strerror}", True
+            return {}
+        try:
             st = os.stat(self.path)
             if not stat.S_ISREG(st.st_mode):  # a fifo would hang
                 self.trouble, self.blind = "isn't a file", True
@@ -10540,9 +10546,7 @@ class Kept:
         done = False
         try:
             folder = os.path.dirname(self.path)
-            if os.geteuid() == 0 and not only_roots(self.path):
-                # sudo can keep HOME. A file of root's in there would lock them out, and their links could lead anywhere
-                raise OSError(errno.EPERM, "another user can change that folder")
+            root_check(self.path, private=True)  # sudo can keep HOME, and a file of root's in there would lock them out
             make_dirs(folder)
             with self._locked(folder):
                 now = self._load()
@@ -11427,6 +11431,9 @@ class App:
             return "a Match block includes it"
         folder, name = os.path.split(path)
         try:
+            for source in self.sources:
+                if source.doc is doc:
+                    root_check(source.path)
             if os.stat(path).st_uid != os.geteuid():
                 return "it belongs to another user"
         except OSError as e:
@@ -16344,6 +16351,7 @@ class App:
         """
         shown = tilde(folder)
         try:
+            root_check(folder)
             st = os.stat(folder)
         except FileNotFoundError:
             if folder == os.path.expanduser("~/.ssh") and not os.path.islink(folder):
@@ -18139,6 +18147,7 @@ class App:
             self.message(f"Nothing to fix, only you can read {key.name}." if not key.state else key.why)
             return
         try:
+            root_check(key.path)
             old = stat.S_IMODE(os.stat(key.path).st_mode)
             if self.confirm("Fix permissions?", [f"Makes {tilde(key.path)} readable for you and nobody else.",
                                                  f"Same as: chmod 600 {_shell(tilde(key.path))}"],
@@ -18598,6 +18607,7 @@ class App:
         path, _, name = f.known
         real = os.path.realpath(path)  # ssh-keygen would swap a symlink for a plain file
         try:
+            root_check(path)
             if os.stat(real).st_uid != os.getuid():
                 self.message(f"{tilde(path)} isn't yours, so its owner has to remove the entry.")
                 return
@@ -19337,6 +19347,7 @@ class App:
         if answer == "w":
             made = False
             try:
+                root_check(pub)
                 # x, so it never replaces one that turned up meanwhile
                 with open(pub, "x", encoding="utf-8", errors="surrogateescape",
                           opener=lambda name, flags: os.open(name, flags, 0o644)) as f:

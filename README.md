@@ -620,7 +620,7 @@ Besides the config and its backups:
 
 `$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move the two folders, as in the [XDG standard](https://specifications.freedesktop.org/basedir-spec/latest/): settings go in the first, what's only handy to have after a restart in the second. That goes for macOS too. sshcfg makes both only when it has something to put there, readable only for you.
 
-`settings.json` is fine to keep with your dotfiles. If it's a link, it stays one. Edit it by hand if you like:
+`settings.json` is fine to keep with your dotfiles. If it's a link, it stays one, but [root](#as-root) doesn't use it then. Edit it by hand if you like:
 
 ```json
 {
@@ -635,6 +635,15 @@ Besides the config and its backups:
 `double_click` can be `connect`, `edit` or `select`, and `order` can be `file`, `name` or `recent`. A value that makes no sense counts as the default, and the others still work.
 
 If one of these files is damaged, sshcfg says so and goes on without it. It never touches your ssh config over that. It doesn't write over the damaged file until it has something new to put in it, and then keeps the old one as `settings.json.broken` or `state.json.broken`. If it can't tell whether you had turned the history off, it stays off until you turn it on.
+
+### As root
+
+Better not, but some configs are root's own. sshcfg is stricter then:
+
+- **It follows no symlinks.** If the config is one, or a folder on the way to it, sshcfg names the link and won't open it. An included file behind one is read-only. Its own [settings and history](#where-sshcfg-keeps-its-files) aren't read or written through one, so nothing gets remembered. The same goes for `known_hosts`, your keys, and the folder for new ones. Only links directly in `/` are fine, like `/var` on macOS.
+- **It leaves other people's files alone.** It doesn't edit a config that belongs to another user, and keeps no settings or history where another user could change them.
+
+`--list` still works on a link, it only reads.
 
 ### If it gets killed
 
