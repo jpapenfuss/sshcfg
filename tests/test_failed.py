@@ -328,6 +328,13 @@ class ReadTests(unittest.TestCase):
             self.assertEqual((f.kind, f.fingerprint, f.known), ("changed", PRINT, None))
             self.assertFalse(any(t.forget for t in words(f)[1]))
             self.assertFalse(m.probe_arrived(START + real + lie))
+        # ssh cuts long ones off, and then the real end is missing
+        for pad in ("r" * 1200, "\r" * 1200, "\r\n" * 600, "\n" * 1200):
+            lie = START + real + (line % f"{ends[1]}\n{fakes}\n{pad}")
+            lie = lie[:len(START + real) + 1024] + "\r\n"
+            for text in (lie, lie.replace("\r\n", "\n")):
+                self.assertFalse(m.logged_in(text), pad[:2])
+                self.assertNotIn("NEWKEYS", m.before_peer(text), pad[:2])
         # an honest one
         f = read(START + real + line % "web1" + changed("/k", 2))
         self.assertEqual((f.fingerprint, f.known), (PRINT, ("/k", 2, "10.0.0.5")))

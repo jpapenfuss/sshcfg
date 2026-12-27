@@ -6158,7 +6158,7 @@ def logged_in(own: str) -> bool:
     if not re.search("^Authenticated to ", own, re.M):
         return False
     m, cert = _PEER.search(own), _HOST_CERT.search(own)
-    if cert and (not m or cert.start() < m.start()) and len(own) - cert.start() >= LOG_LINE:
+    if cert and (not m or cert.start() < m.start()) and log_size(own[cert.start():]) >= LOG_LINE:
         return bool(re.search("^Authenticated to ", own[cert.start() + LOG_LINE + 50:], re.M))
     return bool(re.search("^debug1: SSH2_MSG_NEWKEYS received", before_peer(own), re.M))
 
@@ -6186,12 +6186,17 @@ _CERT_END = re.compile(r'" CA \S+ \S+ valid ')
 LOG_LINE = 1000  # characters. ssh cuts its messages off at 1024, and then the real end is missing
 
 
+def log_size(log: str) -> int:
+    """How long that was in ssh's log at most. Every line break can have been two characters there."""
+    return len(log) + log.count("\n")
+
+
 def before_peer(log: str) -> str:
     """The part of a log only ssh can have written. Those end up in there as they are, line breaks included."""
     m, cert = _PEER.search(log), _HOST_CERT.search(log)
     end = m.start() if m else len(log)
     if cert and cert.start() < end and not (
-            cert[2] and len(_CERT_END.findall(log)) == 1 and len(log) - cert.start() < LOG_LINE):
+            cert[2] and len(_CERT_END.findall(log)) == 1 and log_size(log[cert.start():]) < LOG_LINE):
         end = cert.end(1)
     return log[:end]
 
@@ -6941,7 +6946,7 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
 
     Banners from servers end up in err too, so nothing in there can make a test pass. late: we ran out of patience.
     """
-    log, err = log.replace("\r", ""), err.replace("\r", "")
+    log, err = log.replace("\r\n", "\n"), err.replace("\r", "")
     values = plan.values
     user, host, port = (values.get(k, ["?"])[0] for k in ("user", "hostname", "port"))
     noise = re.compile("debug|OpenSSH_|Authenticated to |Transferred: |Bytes per second: |Killed by signal ")
@@ -17023,7 +17028,7 @@ class App:
                 around = heard.decode("utf-8", "replace").replace("\r", "")
                 own = ""
                 with suppress(OSError), open(log, "rb") as f:
-                    own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r", "")
+                    own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r\n", "\n")  # any other counts, see log_size()
                 # something it started can hold the pipe open, so don't count on the end of it
                 over = not got and (pipe in ready or ssh.poll() is not None)
                 if over or logged_in(own) or max(len(heard), len(own)) >= PROBE_MAX:
