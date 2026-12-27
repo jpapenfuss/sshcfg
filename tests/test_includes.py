@@ -50,6 +50,14 @@ class IncludeTests(unittest.TestCase):
         _, errors, _ = m.load_includes(doc("Include ${}/x\n"), self.dir)
         self.assertIn("no name", errors[0])
 
+    def test_a_file_that_is_really_called_that(self):
+        # an old ssh reads it, so we have to ask before it runs
+        for name in ("${NOPE_X}", "${HOME}"):
+            self.file(f"{name}/x", "Match exec y\n")
+            d = doc(f"Include {name}/x\n")
+            sources, errors, notes = m.load_includes(d, self.dir)
+            self.assertEqual((sources, errors, len(notes)), ([], [], 1))
+
     def test_missing_is_silent(self):
         self.assertEqual(self.names("Include nope\n"), [])
 

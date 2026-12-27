@@ -2891,10 +2891,15 @@ def included_files(arg: str, ssh_dir: str) -> list[str] | None:
     """
     if set(arg) & set("%[\\\0"):  # tokens, globs python and ssh disagree on, or a NUL that ends the line for ssh
         return None
+    if "${" in arg:
+        # ssh before 10 doesn't fill these in, it looks for a file that's really called that. If there is one, who knows
+        literal = ssh_home() + arg[1:] if arg.startswith("~/") else arg
+        if glob.glob(os.path.join(ssh_dir, os.path.expanduser(literal))):
+            return None
     try:
         path = _expand_env(arg)
     except _NotSet:
-        return []  # ssh skips that one, and old ones look for a file that's really called that
+        return []  # ssh skips that one
     if path.startswith("~/"):
         path = ssh_home() + path[1:]
     return sorted(glob.glob(os.path.join(ssh_dir, os.path.expanduser(path))))
