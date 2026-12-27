@@ -58,12 +58,15 @@ Each host is one form. Pickers open next to the setting they change, and the bot
 
 You need Python 3.9 or newer and OpenSSH. No packages.
 
-It's a single file. Try it from this folder with `./sshcfg`, or put it anywhere on your `PATH`:
+It's a single file. Put it anywhere on your `PATH`:
 
 ```sh
 mkdir -p ~/.local/bin
-install -m 755 sshcfg ~/.local/bin/sshcfg
+curl -fsSLo ~/.local/bin/sshcfg https://raw.githubusercontent.com/jpapenfuss/sshcfg/main/sshcfg
+chmod 755 ~/.local/bin/sshcfg
 ```
+
+From a clone, try it with `./sshcfg` or run `install -m 755 sshcfg ~/.local/bin/sshcfg`.
 
 If your shell then can't find `sshcfg`, that folder isn't on your `PATH`. Add this line to `~/.zshrc` or `~/.bashrc` and open a new terminal:
 
@@ -669,7 +672,7 @@ They drive the real program in a pseudo-terminal, with a fake `ssh` for connecti
 
 Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy==2.5.0`, the settings are in `mypy.ini`.
 
-GitHub runs both on every push to `main` and every pull request, on Linux with the oldest and the newest Python. macOS only runs by hand, under Actions, because its minutes cost ten times as much. Nothing gets uploaded or cached.
+GitHub runs both on every push to `main` and every pull request, on Linux with the oldest and the newest Python and on macOS. Nothing gets uploaded or cached.
 
 `tests/ssh_said.json` has what OpenSSH 7.6 to 10.6 really print about broken configs and failed logins, so a change in how sshcfg reads that shows up without having them all installed.
 
