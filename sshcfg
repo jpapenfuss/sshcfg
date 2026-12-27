@@ -1149,6 +1149,18 @@ def _keep_apart(doc: Document, top: Line | None) -> None:
         doc.lines.insert(i, parse_line(doc.eol))
 
 
+def _put_value(doc: Document, line: Line, value: str) -> None:
+    """Rewrite one line's value where it stands, verbatim."""
+    i, new = doc.lineno(line) - 1, line.with_value(value)
+    if line.key == "proxyjump" and value.lower() == "none" and new.trail.strip():
+        # with a comment behind it ssh takes none for a jump host's name
+        new = parse_line(new.indent + new.keyword + new.sep + value + new.eol)
+        doc.lines[i] = new
+        _insert(doc, i, line.indent + line.trail.strip())
+        return
+    doc.lines[i] = new
+
+
 def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None:
     """Replace an option's values. An empty list unsets it. They come unquoted, unless its syntax is verbatim."""
     name = FIELD[key.lower()].name if key.lower() in FIELD else key  # an old ssh may only know the old one
@@ -1181,7 +1193,7 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
 
     text = " ".join(map(encode, values))
     if values and lines:
-        doc.lines[doc.lineno(lines[0]) - 1] = lines[0].with_value(text)
+        _put_value(doc, lines[0], text)
     elif values:
         _insert(doc, at, f"{indent}{name} {text}")
     else:
@@ -1200,7 +1212,7 @@ def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> 
         name = FIELD[key.lower()].name if key.lower() in FIELD else key
         _insert(doc, doc.lineno(lines[-1]) if lines else block.end, f"{_indent(block)}{name} {value}")
         return
-    doc.lines[doc.lineno(lines[n]) - 1] = lines[n].with_value(value)
+    _put_value(doc, lines[n], value)
 
 
 # --- host blocks ---
@@ -1261,6 +1273,30 @@ def adds_up(key: str) -> bool:
     return key == "certificatefile" or (key in FIELD and FIELD[key].repeat == "lines")
 
 
+# with these none is as good as not there, and ssh goes on looking
+_NOT_YET = {"connecttimeout", "serveraliveinterval", "forwardx11timeout"}
+
+
+def beats(first: Line, line: Line) -> bool:
+    """Whether a line that comes first really makes ssh ignore a later one for the same option. Nearly always.
+
+    first can be the line itself, for whether it's worth anything.
+    """
+    key = first.key
+    words = split_args(first.value)
+    if key in _NOT_YET:
+        return [w.lower() for w in words] != ["none"]
+    if first is line or key != line.key:
+        return True
+    if key == "streamlocalbindmask":
+        return False  # the last one wins
+    if key == "forwardagent":  # ssh keeps a path apart from yes and no
+        return len({w[0].lower() in ("yes", "no", "true", "false") for w in (words, split_args(line.value)) if w}) < 2
+    if key == "rekeylimit":  # a later one can still say how often
+        return len(words) > 1 or len(split_args(line.value)) < 2
+    return True
+
+
 def find_shadow(doc: Document, block: Block, key: str, alias: str | None,
                 blocks: list[Block] | None = None) -> Line | None:
     """Earlier line that beats this block's value for key, if any.
@@ -1272,6 +1308,7 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None,
         return None
     blocks = doc.blocks() if blocks is None else blocks
     last = max((n for n, b in enumerate(blocks) if b.index == block.index), default=-1)
+    own = next((ln for b in blocks if b.index == block.index for ln in b.options if ln.key == key), None)
     for n, other in enumerate(blocks):
         if other.index == block.index:
             # only a rival above our own line can beat it here
@@ -1281,7 +1318,7 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None,
             continue
         if applies(other, alias):
             for line in other.options:
-                if line.key in (key, RIVAL.get(key)):
+                if line.key in (key, RIVAL.get(key)) and beats(line, own or line):
                     return line
     return None
 
@@ -1312,7 +1349,7 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None,
             if next((ln.key for ln in other.options if ln.key in (key, RIVAL[key])), key) != key:
                 break  # nothing after this counts
         values = get_values(other, key) if other.index != block.index and applies(other, alias) else []
-        if values:
+        if values and (key not in _NOT_YET or values[0].lower() != "none"):
             found += values
             places.append(_whence(other))
             if not adds_up(key):
@@ -1328,7 +1365,7 @@ def origins(doc: Document, block: Block, key: str, alias: str | None,
         first = next((ln for ln in other.options if ln.key in (key, RIVAL.get(key))), None)
         if first and first.key != key:
             break  # the rival wins from here on
-        if first and other.index != block.index:
+        if first and other.index != block.index and beats(first, first):
             found.append(first)
             if not adds_up(key):
                 break
@@ -2817,6 +2854,10 @@ def pulled_in(sources: list[Source]) -> dict[int, list[Source]]:
     return out
 
 
+class _NotSet(Exception):
+    """A ${NAME} for a variable that isn't set."""
+
+
 class _BadInclude(Exception):
     """An Include ssh would refuse the config for. The message says why."""
 
@@ -2830,11 +2871,13 @@ def ssh_home() -> str:
 
 
 def _expand_env(path: str) -> str:
-    """Fill in ${NAME} like ssh does. _BadInclude if one isn't set, ssh gives up there too."""
+    """Fill in ${NAME} like ssh does. _NotSet if one isn't set, _BadInclude if ssh would refuse the config for it."""
     def value(match: re.Match[str]) -> str:
-        """What a ${NAME} stands for. ssh refuses the config if it's not set, so that's an error here too."""
+        """What a ${NAME} stands for."""
+        if not match[1]:
+            raise _BadInclude(f"{path}: ${{}} has no name in it")
         if match[1] not in os.environ:
-            raise _BadInclude(f"{path}: {match[1]} is not set")
+            raise _NotSet(match[1])
         return os.environ[match[1]]
     return re.sub(r"\$\{([^}]*)\}", value, path)
 
@@ -2846,7 +2889,10 @@ def included_files(arg: str, ssh_dir: str) -> list[str] | None:
     """
     if set(arg) & set("%[\\\0"):  # tokens, globs python and ssh disagree on, or a NUL that ends the line for ssh
         return None
-    path = _expand_env(arg)
+    try:
+        path = _expand_env(arg)
+    except _NotSet:
+        return []  # ssh skips that one, and old ones look for a file that's really called that
     if path.startswith("~/"):
         path = ssh_home() + path[1:]
     return sorted(glob.glob(os.path.join(ssh_dir, os.path.expanduser(path))))
@@ -4679,17 +4725,21 @@ def _origins(lines: list[tuple[Origin, bool]], values: dict[str, list[str]], nam
     more is extra arguments for asking it again.
     """
     sure: dict[str, list[Origin]] = {}
-    seen = set()
+    seen: dict[str, Line] = {}
     for origin, certain in lines:
         key = RENAMED.get(origin.line.key, origin.line.key)
+        if not beats(origin.line, origin.line):
+            continue
         group = min(key, RIVAL.get(key, key))
         if adds_up(key):
             if certain:
                 sure.setdefault(key, []).append(origin)
         elif group not in seen:
-            seen.add(group)
+            seen[group] = origin.line
             if certain:
                 sure[key] = [origin]
+        elif not beats(seen[group], origin.line):
+            sure.pop(key, None)  # both have a say
     args = [a for o, certain in lines if certain and o.line.key != "ignoreunknown"
             for a in ("-o", f"{o.line.keyword} {o.line.value}")]
     try:
@@ -4812,9 +4862,14 @@ def effective(path: str, doc: Document, name: str, agreed: bool | None = None, u
         usual = defaults.get(key, [])
         settings += [Setting(key, v, o, None if got == usual else usual)
                      for v, o in zip(got, origins.get(key) or [None] * len(got))]
-    # ssh -G keeps quiet about a few, like UseKeychain
+    # ssh -G keeps quiet about a few, like UseKeychain, and about a none
+    settled: set[str] = set()
     for origin, certain in lines:
         key = RENAMED.get(origin.line.key, origin.line.key)
+        if key in settled:
+            continue
+        if certain and origin.line.value.lower() == "none":
+            settled.add(key)
         if key not in values and not adds_up(key) and key not in RIVAL and certain and not notes \
                 and origin.line.value.lower() != "none" and all(s.key != key for s in settings):
             settings.append(Setting(key, origin.line.value, origin, []))
@@ -4851,7 +4906,7 @@ def fill_tokens(path: str, name: str, values: dict[str, list[str]]) -> str | Non
         return None
     try:
         return _expand_env(re.sub("%(.)", lambda m: known[m[1]], path))
-    except _BadInclude:
+    except (_BadInclude, _NotSet):
         return None
 
 
@@ -5355,8 +5410,11 @@ class Survey:
         got = self.gets[name] = {}
         for line in (ln for b in blocks for ln in b.options if ln.key != "include"):
             # ProxyCommand and ProxyJump fight over one place
-            first = got.setdefault("proxyjump" if line.key in RIVAL else line.key, line)
-            if first is line or adds_up(line.key):
+            slot = "proxyjump" if line.key in RIVAL else line.key
+            if slot in got and got[slot] is not line and not beats(got[slot], got[slot]):
+                got[slot] = line  # what was there doesn't count
+            first = got.setdefault(slot, line)
+            if first is line or adds_up(line.key) or not beats(first, line):
                 self.uses.setdefault(id(line), []).append(name)
             elif id(line) not in self.lost or self.same(*self.lost[id(line)]):
                 self.lost[id(line)] = line, first
@@ -5746,9 +5804,42 @@ def _find_keys(s: Survey) -> Iterator[Finding]:
                       "to offer. Press Enter to pick a key.", [s.place(line, "identityfile")])
 
 
+# what a % can stand for where ssh -G doesn't look. ssh only dies of a wrong one when it connects
+_TOKENS = {"proxycommand": "hnpr", "localcommand": "CdfHhIijKkLlnprTtu", "knownhostscommand": "CdfHhIijKkLlnprTtu"}
+
+
+def _find_tokens(s: Survey) -> Iterator[Finding]:
+    """A % in a command that ssh can't fill in."""
+    for line in s.active(*_TOKENS):
+        wrong = [t for t in re.findall("%(.?)", line.value.replace("%%", "")) if not t or t not in _TOKENS[line.key]]
+        if line.value.lower() == "none" or not wrong:
+            continue
+        yield Finding(True, s.spots([line]), f"{_label(line)} has a %{wrong[0]} that ssh doesn't know",
+                      "ssh fills in every % itself before the command runs, and gives up on one it doesn't know. Write %% for a % "
+                      f"that's meant for the command. It knows {', '.join('%' + t for t in _TOKENS[line.key])}.", [s.place(line)],
+                      Fix("writes %% there", "ssh leaves that % alone now", _double_percent(line)))
+
+
+def _double_percent(line: Line) -> Callable[[Document], None]:
+    """Write %% for every token ssh doesn't know, the others stay."""
+    known = _TOKENS[line.key]
+    return lambda doc: _put_value(doc, line, re.sub("%(.?)", lambda m: m[0] if m[1] and m[1] in known + "%" else "%" + m[0], line.value))
+
+
+def _bare_none(line: Line) -> Callable[[Document], None]:
+    """Write a ProxyJump none the way ssh gets it."""
+    return lambda doc: _put_value(doc, line, "none")
+
+
 def _find_jumps(s: Survey) -> Iterator[Finding]:
     """Jump hosts nobody has heard of, and jumps that end up where they started."""
-    lines = [ln for ln in s.active("proxyjump")]
+    nowhere = [ln for ln in s.active("proxyjump") if _decode(ln, "single").lower() == "none"]
+    lines = [ln for ln in s.active("proxyjump") if ln not in nowhere]
+    for line in nowhere:
+        if line.trail.strip() or line.value.lower() != "none":
+            yield Finding(True, s.spots([line]), "jumps through a host called none", "ssh only takes none for no jump host if "
+                          "there's nothing else on the line, no quotes and no comment either.", [s.place(line)],
+                          Fix("puts none on a line of its own", "Connects directly now", _bare_none(line)))
     missing: dict[str, list[Line]] = {}
     known: dict[str, bool] = {}
     for line in lines:
@@ -5862,9 +5953,10 @@ def _find_includes(s: Survey) -> Iterator[Finding]:
             except _BadInclude:
                 continue
             if names == []:
-                whole = os.path.isabs(arg) or arg.startswith("~")
+                whole = os.path.isabs(arg) or arg.startswith(("~", "${"))
+                unset = [n for n in re.findall(r"\$\{([^}]+)\}", arg) if n not in os.environ]
                 yield Finding(False, _spot(s.home[id(line)]), f"Include {arg} finds no file",
-                              "ssh skips it without a word." + ("" if whole else " Without a / or ~ in front it looks in "
+                              "ssh skips it." + (f" {unset[0]} isn't set." if unset else "") + ("" if whole else " Without a / or ~ in front it looks in "
                                                                 f"{tilde(ssh_dir)}, not next to this file."), [s.place(line)])
 
 
@@ -6021,7 +6113,7 @@ def find_mistakes(doc: Document, sources: list[Source], outdated: set[str]) -> l
     Looks at key files and folders on disk, but never runs ssh.
     """
     s = Survey(doc, sources)
-    found = [*_find_ignored(s, outdated), *_find_names(s), *_find_addresses(s), *_find_keys(s), *_find_jumps(s),
+    found = [*_find_ignored(s, outdated), *_find_names(s), *_find_addresses(s), *_find_keys(s), *_find_jumps(s), *_find_tokens(s),
              *_find_forwards(s), *_find_includes(s), *_find_sharing(s), *_find_risks(s), *_find_copies(s), *_find_outdated(s, outdated)]
     return sorted(found, key=lambda f: (not f.broken, f.places[0].line))
 
@@ -6045,9 +6137,9 @@ def find_beaten(root: Document, sources: list[Source], name_of: Callable[[Docume
             if ln.kind != "option" or ln.key == "include":
                 continue
             wins = first.get(share_key(ln))
-            if when or wins is None or adds_up(ln.key) or Survey.same(ln, wins):
+            if when or wins is None or adds_up(ln.key) or Survey.same(ln, wins) or not beats(wins, ln):
                 used.add(id(ln))  # or close enough
-                if not when and wins is None:
+                if not when and wins is None and beats(ln, ln):
                     first[share_key(ln)] = ln
             elif at[id(ln)][0] is not at[id(wins)][0]:
                 lost.setdefault(id(ln), (ln, wins))

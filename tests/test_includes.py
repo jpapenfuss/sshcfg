@@ -43,9 +43,12 @@ class IncludeTests(unittest.TestCase):
         with mock.patch.dict(os.environ, VV=self.dir + "/sub"):
             self.assertEqual(self.names("Include ${VV}/x\n"), ["sub/x"])
 
-    def test_unset_environment_is_an_error(self):
-        _, errors, _ = m.load_includes(doc("Include ${NOPE_X}/x\n"), self.dir)
-        self.assertIn("NOPE_X", errors[0])
+    def test_unset_environment_is_skipped(self):
+        # ssh goes on without it, and with what's behind it
+        self.file("x")
+        self.assertEqual(self.names("Include ${NOPE_X}/x x\n"), ["x"])
+        _, errors, _ = m.load_includes(doc("Include ${}/x\n"), self.dir)
+        self.assertIn("no name", errors[0])
 
     def test_missing_is_silent(self):
         self.assertEqual(self.names("Include nope\n"), [])
@@ -86,7 +89,7 @@ class IncludeTests(unittest.TestCase):
 
     def test_scan_continues_after_an_error(self):
         self.file("x", "Match exec y\n")
-        sources, errors, _ = m.load_includes(doc("Include ${NOPE_X}/a\nInclude x\n"), self.dir)
+        sources, errors, _ = m.load_includes(doc("Include ${}/a\nInclude x\n"), self.dir)
         self.assertEqual((len(errors), len(sources)), (1, 1))
 
     def test_unsure_globs_are_notes(self):

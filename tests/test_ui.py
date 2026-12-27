@@ -266,7 +266,7 @@ class StartupTests(UiCase):
 
     def test_broken_include_never_reaches_ssh(self):
         # we can't rule out a Match exec in a file we couldn't read
-        t = self.start(self.exec_config() + "Include ${NOPE_X}/a\n", "NOPE_X")
+        t = self.start(self.exec_config() + "Include ${}/a\n", "no name in it")
         self.refused(t)
         self.assertFalse(os.path.exists(self.marker))
 

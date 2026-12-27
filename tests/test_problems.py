@@ -64,6 +64,24 @@ class IgnoredTests(Case):
         self.assertEqual([ln for ln in d.to_bytes().decode().split("\n") if ln], ["Host w", "  User b", "Host v", "Host *", "  User a",
                                                                "Host *", "  Port 1", "Host *", "  Port 2"])
 
+    def test_options_where_the_first_doesnt_win(self):
+        for a, b in (("StreamLocalBindMask 0111", "StreamLocalBindMask 0177"), ("ForwardAgent yes", "ForwardAgent /two.sock"),
+                     ("ConnectTimeout none", "ConnectTimeout 5"), ("RekeyLimit 1G", "RekeyLimit 2G 1h")):
+            self.none(f"Host x\n  {a}\nHost x*\n  {b}\n")
+            self.none(f"Host x\n  {a}\n  {b}\n")
+        self.one("Host x\n  ConnectTimeout 5\n  ConnectTimeout 6\n")
+        self.one("Host x\n  RekeyLimit 1G 1h\n  RekeyLimit 2G\n")
+
+    def test_percent_in_a_command(self):
+        self.assertEqual(self.fixed("Host x\n  ProxyCommand sh -c 'date +%s; nc %h %p 100%%'\n"),
+                         "Host x\n  ProxyCommand sh -c 'date +%%s; nc %h %p 100%%'\n")
+        self.none("Host x\n  ProxyCommand nc %h %p\n  LocalCommand echo %C%%q\n")
+
+    def test_none_with_a_comment(self):
+        out = self.fixed("Host b\n  Port 5\nHost a\n  ProxyJump none  # not that way\nHost *\n  Port 6\n")
+        self.assertIn("  # not that way\n  ProxyJump none\n", out)
+        self.assertEqual(self.fixed('Host a\n  ProxyJump "none"\n'), "Host a\n  ProxyJump none\n")
+
     def test_several_domain_lines_become_one(self):
         self.assertEqual(self.fixed("Host a\n  CanonicalDomains x.com\n  CanonicalDomains y.com\n"),
                          "Host a\n  CanonicalDomains x.com y.com\n")

@@ -177,6 +177,17 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual(self.chain("Host a\n  ProxyJump b,c\nHost c\n  ProxyJump c\n"),
                          [("b", "a", False), ("c", "a", False)])
 
+    def test_none_turns_off_a_shared_one(self):
+        text = "Host a\n  ControlPath none\n  RemoteCommand none\nHost *\n  ControlPath ~/.ssh/%C\n  RemoteCommand tmux\n"
+        self.assertFalse([s for s in self.ask(text, "a").settings if s.key in ("controlpath", "remotecommand")])
+        self.assertTrue([s for s in self.ask(text, "b").settings if s.key == "remotecommand"])
+
+    def test_no_timeout_yet(self):
+        got = next(s for s in self.ask("Host a\n  ConnectTimeout none\nHost *\n  ConnectTimeout 5\n", "a").settings
+                   if s.key == "connecttimeout")
+        assert got.origin
+        self.assertEqual((got.value, got.origin.lineno), ("5", 4))
+
     def test_jumps_in_circles(self):
         self.assertEqual(self.chain("Host a\n  ProxyJump b\nHost b\n  ProxyJump a\n"),
                          [("a", "b", True), ("b", "a", False)])
