@@ -3587,7 +3587,7 @@ def key_damage(path: str, head: bytes) -> str:
     with suppress(OSError), open(path, "rb", buffering=0) as f:
         size = os.fstat(f.fileno()).st_size
         f.seek(-min(1 << 16, size), os.SEEK_END)
-        if size < 1 << 16 and b"-----END " not in f.read(1 << 16):  # there can be a certificate or anything else behind it  # a certificate or anything else behind it is fine
+        if size < 1 << 16 and not re.search(rb"-----END [A-Z0-9 ]*-----", f.read(1 << 16)):  # there can be a certificate or anything else behind it  # a certificate or anything else behind it is fine
             return "It got cut off, the line that ends it is missing. Get it again from where you have it."
     if not head.startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"):
         return ""  # others put up with the rest
@@ -4565,7 +4565,7 @@ def token_hosts(docs: Iterable[Document], most: int = sys.maxsize) -> list[str]:
     every = [b for d in {id(d): d for d in docs}.values() for b in d.blocks()]
     if len(names) <= most or any(b.kind == "match" for b in every):  # one of those can go by anything
         return names
-    reach, says = Reach(every), {id(b): tuple((ln.key, *([ln.value] if ln.key == "include" else re.findall(
+    reach, says = Reach(every), {id(b): tuple((ln.key, *([ln.value] if ln.key in ("include", "forkafterauthentication", "sessiontype", "remotecommand") else re.findall(
         r"%.?|\$\{[^}]*\}?", ln.value))) for ln in b.options) for b in every}
     alike: Counter[Hashable] = Counter()
     few = []
@@ -6172,7 +6172,7 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
     missing: dict[str, list[Line]] = {}
     known: dict[str, bool] = {}
     for line in lines:
-        if any(part.count(q) % 2 for part in line.value.split(",") for q in "\"'"):
+        if "," in line.value and any(part.count(q) % 2 for part in line.value.split(",") for q in "\"'"):
             yield Finding(True, s.spots([line]), "has quotes around several jump hosts", "ssh takes the list apart at the commas and leaves half "
                           "a pair of quotes in each command, so it can't connect.", [s.place(line)],
                           Fix("takes the quotes off", "Took the quotes off", _swap(line, unquoted(line.value))))
@@ -6301,8 +6301,10 @@ def _find_includes(s: Survey) -> Iterator[Finding]:
                     def lift(doc: Document, line: Line = line) -> None:
                         """Move it above everything else."""
                         at = first = doc.lineno(line) - 1
-                        while doc.lines[first - 1].kind == "comment":  # that's about it
+                        while doc.lines[first - 1].kind == "comment" and not doc.lines[first - 1].indent:  # that's about it
                             first -= 1
+                        if doc.lines[first - 1].kind == "header":  # no, about the host
+                            first = at
                         mine = [ln.raw.strip() for ln in doc.lines[first:at + 1]]
                         del doc.lines[first:at + 1]
                         doc.lines.insert(0, parse_line(doc.eol))
@@ -7518,8 +7520,10 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         return Verdict("asks", f"{whose}{short}", f"{why} {then}")
 
     # first, the name in a certificate can fake the lines below
+    # the ones before it had their say, and the rest is only good up to where the server can write
+    sure = before_peer(re.split("^Authenticated to .*$", text, flags=re.M)[-1] if hop else text)
     listed = setting("revokedhostkeys").lower() not in ("", "none") and not find("HOST IDENTIFICATION HAS CHANGED")
-    if find("REVOKED HOST KEY") or listed and re.search(_REVOKED_BY, before_peer(text), re.M):
+    if find("REVOKED HOST KEY") or listed and re.search(_REVOKED_BY, sure, re.M):
         return Verdict("fails", f"{whose or 'host '}key revoked", "The server's key is on a list of ones not to trust "
                        "anymore. Don't connect before you've asked whoever runs it.", "hostname")
     if find("HOST IDENTIFICATION HAS CHANGED"):
@@ -7529,7 +7533,7 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
                        "have been set up again, or something else is answering in its place. Ask whoever runs it "
                        f"first.{at}" + " Enter looks closer and can forget the old one." * (not hop or bool(hops) and not passed),
                        "changed" if not hop or hops and not passed else "proxyjump")
-    if listed and re.search(_NO_REVOKED, before_peer(text), re.M):
+    if listed and re.search(_NO_REVOKED, sure, re.M):
         return Verdict("fails", f"{whose}can't check its key", "RevokedHostKeys names a file that ssh can't read, and then it trusts no "
                        "server at all. Put the file back, or take that option out.", "proxyjump" if hop else "revokedhostkeys")
     m = find(r"^channel \d+: open failed: ([^:\n]+): ?(.*)$")
@@ -15144,8 +15148,15 @@ class App:
                 self.message(f"No host called {hop} here, so ssh will look it up as an address.")
         if value:
             survey = Survey(self.doc, [Source("", d, True) for d in self.other_files()])
+            way, todo = set(), hops(value)  # everything this leads through, an old circle elsewhere is none of its business
+            while todo:
+                hop = todo.pop()
+                if hop not in way:
+                    way.add(hop)
+                    line = survey.gets.get(hop, {}).get("proxyjump")
+                    todo += hops(_next_stop({line.key: [line.value]})[0] or "none")[:1] if line else []
             ring = next((f for f in _find_jumps(survey) if ("through itself" in f.what or "in a circle" in f.what)
-                         and set(hops(value)) & set(re.split("[ ,>:]+", f"{f.where} {f.what}"))), None)
+                         and way & set(f.where.split(", "))), None)
             if ring:
                 self.message(f"ssh can't connect like that: {ring.where} {ring.what}. U undoes it.", bad=True)
 

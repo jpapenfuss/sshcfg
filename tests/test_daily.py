@@ -170,6 +170,13 @@ class SaysTests(unittest.TestCase):
         self.assertEqual(m.judge_test(log, "", plan).text, "host key changed")
         self.assertEqual(m.judge_test(fake + "Host key verification failed.\n", "", m.TestPlan({}, [], "", 10)).text, "host key unknown")
 
+    def test_revoked_further_down_the_way(self):
+        hops = [m.Hop(n, "u", "1.1.1.1", "22", "h", "", False) for n in ("j1", "j2")]
+        plan = m.TestPlan({}, hops, "j1", 10, {n: {"revokedhostkeys": ["/r"]} for n in ("j1", "j2")})
+        err = ("debug1: Authentications that can continue: publickey\nAuthenticated to 1.1.1.1 ([1.1.1.1]:22) using \"publickey\".\n"
+               "debug1: Server host key: ssh-ed25519 SHA256:abc\nHost key ED25519 SHA256:abc revoked by file /r\nHost key verification failed.\n")
+        self.assertEqual(m.judge_test("", err, plan).text, "jump host key revoked")
+
     def test_a_jump_host_that_waits(self):
         plan = m.TestPlan({"hostname": ["h"], "port": ["22"]}, [m.Hop("j", "u", "1.1.1.1", "22", "h", "", False)], "j", 10)
         log = "Connection timed out during banner exchange\n"
@@ -404,6 +411,11 @@ class AroundTests(EditCase):
         t.wait_for("Enter select")
         t.send("gw\r", "> Jump through gw")
         self.assertNotIn("can't connect", t.redraw())
+        # unless it leads there, however far down
+        t = self.edit("web", "Host x\n  ProxyJump y\nHost y\n  ProxyJump x\nHost jump\n  ProxyJump x\nHost web\n  HostName i\n")
+        self.pick(t, "Jump through")
+        t.wait_for("Enter select")
+        t.send("jump\r", "ssh can't connect like that: x, y jump in a circle")
 
     def test_restoring_everything_keeps_the_marks(self):
         t = self.start("Host a\n  Port 1\nHost b\n  Port 2\nHost c\n  Port 3\n")

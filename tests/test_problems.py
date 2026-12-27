@@ -173,6 +173,10 @@ class IgnoredTests(Case):
         d = doc(text.replace("\nInclude", "\n# work\nInclude"))
         m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix.change(d)
         self.assertTrue(d.to_bytes().startswith(f"# work\nInclude {path}\n\nHost web1".encode()))
+        for note in ("  # Port 2222\n", "# the shop\n"):  # that's web1's
+            d = doc(f"Host web1\n{note}Include {path}\n")
+            m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix.change(d)
+            self.assertEqual(d.to_bytes().decode(), f"Include {path}\n\nHost web1\n{note}")
         # no moving it if the host above gets something from it, and nothing's wrong if it's read for all as well
         d = doc(text.replace("Host web1", "Host web*"))
         write(path, work + "Host web5\n  User b\n")

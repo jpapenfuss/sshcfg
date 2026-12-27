@@ -119,6 +119,8 @@ class CheckConfigTests(StartupCase):
         same = "".join(f"Host h{i}\n  HostName %h.x\n  Port {i + 1}\n" for i in range(20))
         self.assertEqual(hosts(same), 8)
         self.assertEqual(hosts(same + "Host odd\n  HostName %h.%z\nHost h15\n  User ${X}\n"), 10)
+        fork = "".join(f"Host f{i}\n  HostName %h.x\n  ForkAfterAuthentication no\n" for i in range(9))
+        self.assertEqual(hosts(fork + "Host g\n  HostName %h.x\n  ForkAfterAuthentication yes\n"), 9)
         self.assertEqual(hosts(same + "Match user x\n  Port 1\n"), 20)
 
     def test_hosts_overlap(self):
