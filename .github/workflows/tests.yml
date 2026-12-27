@@ -1,0 +1,55 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# only the newest push matters
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# no artifacts and no caches: there's nothing to build or install, and what fails is in the log
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.9", "3.x"]  # the oldest we support and the newest there is
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      # some tests log in to an sshd of their own, without one they get skipped
+      - run: test -x /usr/sbin/sshd || { sudo apt-get update -q && sudo apt-get install -qy openssh-server; }
+      - run: ssh -V && python tests/run.py 8
+
+  types:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: pipx run mypy==2.5.0
+
+  # a private repo pays ten times the minutes for these, so only by hand: Actions > tests > Run workflow
+  macos:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: ssh -V && python3 tests/run.py 8
