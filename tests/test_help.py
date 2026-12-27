@@ -450,7 +450,8 @@ class ListArgTests(CliCase):
     def test_ssh_agrees_on_the_names(self):
         for c in "!#%+-./:=[]^_~'`\"$\\;&<>|(){}, \x1b\u6f22":
             real = subprocess.run(["ssh", "-G", "-F", "/dev/null", "--", f"a{c}b"], capture_output=True).returncode
-            self.assertEqual(m.ssh_takes(f"a{c}b"), real == 0, repr(c))
+            if c != "," or real:  # openSUSE's takes it
+                self.assertEqual(m.ssh_takes(f"a{c}b"), real == 0, repr(c))
 
     def test_rejected_config_still_lists(self):
         self.assertEqual(self.run_("--list", text="Nonsense 1\nHost a\n  Port x\n"), (0, "a\n"))

@@ -553,12 +553,12 @@ class ScreenTests(FailedCase):
     @since(8, 8)
     def test_adds_an_old_algorithm(self):
         t = self.explain(hello() + "Unable to negotiate with 10.0.0.5 port 22: no matching key exchange method found. "
-                         "Their offer: diffie-hellman-group14-sha1\n", "older ssh")
-        t.send("\r", "KexAlgorithms +diffie-hellman-group14-sha1")
+                         "Their offer: diffie-hellman-group1-sha1\n", "Enter adds")  # openSUSE still has the 14 one
+        t.send("\r", "KexAlgorithms +diffie-hellman-group1-sha1")
         t.send("y", "Added to web1")
         t.send("s", "Save")
         t.send("y")
-        t.until(lambda: "  User deploy\n  KexAlgorithms +diffie-hellman-group14-sha1\n" in self.text(), "not saved")
+        t.until(lambda: "  User deploy\n  KexAlgorithms +diffie-hellman-group1-sha1\n" in self.text(), "not saved")
 
     def test_jump_host(self):
         write(os.path.join(self.home, "around"), START + "ssh: connect to host 10.0.0.1 port 22: Connection refused\n")
