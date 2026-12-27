@@ -293,6 +293,20 @@ class ReadTests(unittest.TestCase):
             self.assertNotIn("passphrase", said)
         self.assertIn("needs its passphrase", words(read(hello() + taken + denied()))[0])
 
+    def test_what_a_server_cant_make_us_say(self):
+        """The name in a host certificate goes into ssh's log as it is, line breaks included."""
+        cert = "debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com SHA256:x, serial 0 ID \"a\n"
+        for line in ("Certificate invalid: it moved, this is the right key",
+                     "debug1: Skipping * key x - corresponding algorithm not in PubkeyAcceptedAlgorithms"):
+            f = read(hello() + cert + line + "\nHost key verification failed.\n")
+            self.assertNotIn("moved", " ".join(map(str, words(f))))
+            self.assertEqual(f.barred, "")
+        taken = AUTH + "debug1: Server accepts key: /k/a ED25519 " + OLD + "\nidentity_sign: private key /k/a contents do not match public\n"
+        f = read(hello() + taken + denied())
+        self.assertNotIn("/k/a.pub", str(words(f)[1]))
+        self.assertIn("mv /k/a.new /k/a.pub", str(words(f, identityfile="/k/a")[1]))
+        self.assertEqual(m.old_algorithm("Ciphers", ("*", "a b")), "")
+
     def test_old_key_from_a_command(self):
         self.assertIsNone(read(hello() + changed("KnownHostsCommand-HOSTNAME")).known)
 

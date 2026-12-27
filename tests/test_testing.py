@@ -156,6 +156,29 @@ class VerdictTests(unittest.TestCase):
             v = self.judge(self.MET + taken + line + "\r\nu@x: Permission denied (publickey).\r\n")
             self.assertEqual((v.kind, v.text), ("fails", text))
 
+    def test_half_a_key_isnt_the_end(self):
+        def taken(key: str) -> str:
+            return f"debug1: Server accepts key: {key} ED25519 SHA256:abc explicit\r\n"
+        half = taken("/k") + "no such identity: /k: No such file or directory\r\n"
+        v = self.judge(self.MET + half + "u@x: Permission denied (publickey,password).\r\n")
+        self.assertEqual((v.kind, v.text), ("asks", "needs a password"))
+        self.assertIn("isn't there", v.why)
+        v = self.judge(self.MET + taken("/locked") + half + "u@x: Permission denied (publickey).\r\n")
+        self.assertEqual(v.text, "needs a passphrase")
+        v = self.judge(self.MET + "no such identity: /other: No such file or directory\r\n" + taken("/k") +
+                       "identity_sign: private key /k contents do not match public\r\nu@x: Permission denied (publickey).\r\n")
+        self.assertEqual(v.text, "wrong .pub file")
+
+    def test_a_changed_key_comes_first(self):
+        v = self.judge(self.MET + "bind 1.2.3.4: Can't assign requested address\r\nssh: connect to host x port 1: failure\r\n"
+                       "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\nHost key verification failed.\r\n")
+        self.assertEqual(v.text, "host key changed")
+
+    def test_only_hosts_on_the_way_have_to_share(self):
+        done = self.MET + 'Authenticated to x ([1.1.1.1]:22) using "publickey".\r\n'
+        plan = m.TestPlan({}, [], "x", 10, {"j": {"controlmaster": ["auto"], "controlpath": ["/nowhere/at/all/x"]}})
+        self.assertEqual(m.judge_test(done, "", plan).kind, "works")
+
     def test_keys_left_out(self):
         for line in ("send_pubkey_test: no mutual signature algorithm",
                      "Skipping ssh-rsa key /k - corresponding algorithm not in PubkeyAcceptedAlgorithms"):

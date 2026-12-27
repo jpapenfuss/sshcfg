@@ -82,10 +82,15 @@ class IgnoredTests(Case):
         self.assertEqual(self.fixed("Host a\n  SetEnv A=1  # one\n  SetEnv B=2 # ask Bob\n"),
                          "Host a\n  SetEnv A=1 B=2 # one; ask Bob\n")
 
+    def test_an_agent_after_no(self):
+        for first in ("no", "/a.sock"):
+            self.one(f"Host x\n  ForwardAgent {first}\n  ForwardAgent /b.sock\n")
+        self.one("Host x\n  ForwardAgent /a.sock\n  ForwardAgent no\n")
+
     def test_percent_in_a_command(self):
         self.assertEqual(self.fixed("Host x\n  ProxyCommand sh -c 'date +%s; nc %h %p 100%%'\n"),
                          "Host x\n  ProxyCommand sh -c 'date +%%s; nc %h %p 100%%'\n")
-        self.none("Host x\n  ProxyCommand nc %h %p\n  LocalCommand echo %C%%q\n")
+        self.none("Host x\n  ProxyCommand nc %h %p %k\n  LocalCommand echo %C%%q\n")
 
     def test_none_with_a_comment(self):
         out = self.fixed("Host b\n  Port 5\nHost a\n  ProxyJump none  # not that way\nHost *\n  Port 6\n")

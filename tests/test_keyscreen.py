@@ -107,6 +107,8 @@ class ReadingTests(Case):
             good = f.read()
         text = "Host a\n  IdentityFile ~/.ssh/work\n"
         self.assertEqual(self.scan(text)["~/.ssh/work"].state, "")
+        write(path, good + b"# mine")
+        self.assertEqual(self.scan(text)["~/.ssh/work"].state, "")
         for bad in (good.rstrip(b"\n"), good.replace(b"\n", b"\r\n")):
             write(path, bad)
             self.assertNotEqual(subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True).returncode, 0)
