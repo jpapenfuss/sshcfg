@@ -43,9 +43,7 @@ jobs:
           persist-credentials: false
       - run: pipx run mypy==2.5.0
 
-  # a private repo pays ten times the minutes for these, so only by hand: Actions > tests > Run workflow
   macos:
-    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
