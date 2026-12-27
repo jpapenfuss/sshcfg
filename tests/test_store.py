@@ -82,6 +82,26 @@ class StoreTests(unittest.TestCase):
         for old in found:
             again.forget(old)
 
+    def test_root_doesnt_follow_a_link_to_somebody_elses(self):
+        for name in ("A", "B"):
+            write(f"{self.dir}/{name}/config", f"Host {name}\n")
+        link = f"{self.dir}/link"
+        os.symlink("A/config", link)
+        s = self.store(link)
+        os.unlink(link)
+        os.symlink("B/config", link)
+        with mock.patch.object(os, "geteuid", return_value=0):
+            if not os.stat(self.dir).st_uid:
+                self.skipTest("it's root's own here")
+            self.assertFalse(s.follow())
+            self.assertRaisesRegex(OSError, "another user", s.save, doc("Host x\n"))
+            self.assertRaisesRegex(OSError, "another user", m.save_together, s, [(s, doc("Host x\n"))])
+        self.assertEqual((read(f"{self.dir}/B/config"), os.listdir(f"{self.dir}/B")), (b"Host B\n", ["config"]))
+        os.unlink(link)
+        os.mkdir(f"{self.dir}/folder")
+        os.symlink("folder", link)
+        self.assertFalse(s.follow())
+
     def test_fifo_in_its_place(self):
         path = write(f"{self.dir}/c", "Host a\n")
         s = m.Store(path)

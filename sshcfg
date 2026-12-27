@@ -1293,7 +1293,7 @@ def beats(first: Line, line: Line) -> bool:
     if key == "forwardagent":  # ssh keeps a path apart from yes and no
         return len({w[0].lower() in ("yes", "no", "true", "false") for w in (words, split_args(line.value)) if w}) < 2
     if key == "rekeylimit":  # a later one can still say how often
-        return len(words) > 1 or len(split_args(line.value)) < 2
+        return len(words) > 1 and words[1].lower() != "none" or len(split_args(line.value)) < 2
     return True
 
 
@@ -8215,13 +8215,7 @@ class Store:
         self.finished = False  # the user saved or gave up what's in the copy
         self.behind = False  # the last write() failed, so the copy still has what was there before
         self.resolve()
-        if os.path.exists(self.target):
-            if not os.path.isfile(self.target):
-                # a fifo hangs, and root would swap /dev/null for a file
-                raise OSError(errno.EINVAL, "not a regular file")
-            if os.geteuid() == 0 != os.stat(self.target).st_uid:
-                # saving would make it root's, and their ssh skips a config it can't read
-                raise OSError(errno.EPERM, "belongs to another user, run sshcfg as them")
+        self.check_ours()
         self.original = self.live()  # what edits count from, see rebase()
         # for App.look()
         self.stamp: tuple[int, int, int] | None = None  # mtime, size and inode when we last read it
@@ -8246,11 +8240,32 @@ class Store:
         self.target = os.path.realpath(self.path)
         self.dir, self.name = os.path.split(self.target)
 
+    def check_ours(self, was: str = "") -> None:
+        """OSError if the target is one we shouldn't touch. was is an earlier one, if a link led us away from there."""
+        if os.path.exists(self.target):
+            if not os.path.isfile(self.target):
+                # a fifo hangs, and root would swap /dev/null for a file
+                raise OSError(errno.EINVAL, "not a regular file")
+            if os.geteuid() == 0 != os.stat(self.target).st_uid:
+                # saving would make it root's, and their ssh skips a config it can't read
+                raise OSError(errno.EPERM, "belongs to another user, run sshcfg as them")
+        if was not in ("", self.target) and os.geteuid() == 0 and os.path.isdir(self.dir) and os.stat(self.dir).st_uid:
+            raise OSError(errno.EPERM, f"the link leads to another user's folder now, {tilde(self.dir)}")
+
     def follow(self) -> bool:
-        """Go along if the link to the file points elsewhere by now, working copy and all. True if it did."""
+        """Go along if the link to the file points elsewhere by now, working copy and all. True if it did.
+
+        Stays where it is if that's a file we shouldn't touch, and saving says so.
+        """
         was, old = self.target, self.copy
         self.resolve()
         if self.target == was:
+            return False
+        try:
+            self.check_ours(was)
+        except OSError:
+            self.target = was
+            self.dir, self.name = os.path.split(was)
             return False
         with signals_held():
             try:
@@ -8373,7 +8388,9 @@ class Store:
         """
         data = doc.to_bytes()
         with signals_held():
+            was = self.target
             self.resolve()  # the link may point elsewhere by now
+            self.check_ours(was)
             make_dirs(self.dir)
             old = self._read()
             if seen is not None and (old or b"") != seen:
@@ -9073,7 +9090,9 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
         journal = None
         try:
             for n, (store, doc) in enumerate(changes):
+                was = store.target
                 store.resolve()
+                store.check_ours(was)
                 old = store._read()
                 if seen is not None and (old or b"") != seen[n]:
                     raise ChangedOnDisk
