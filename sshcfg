@@ -10466,6 +10466,7 @@ class Kept:
     there, a newer version may have put them in.
     """
     MOST = 1 << 24  # bytes, more isn't ours
+    KEEP_MODE = False  # else it's 0600, whatever it was
 
     def __init__(self, path: str) -> None:
         """Read what's there. It doesn't have to exist."""
@@ -10473,6 +10474,7 @@ class Kept:
         self.trouble = ""  # why there's no using what's in it
         self.blind = False  # because we can't read it. Then there's no writing over it either
         self.pending: list[Callable[[Raw], object]] = []  # what changed since, for when it can be written
+        self.forget = False  # the next write also takes out the copy of a damaged one
         self.raw = self._load()
 
     def _load(self) -> Raw:
@@ -10525,7 +10527,7 @@ class Kept:
                 change(now)
                 self.raw, done = now, True
                 self._write(json.dumps(now, indent=1).encode() + b"\n")
-            self.pending, self.trouble = [], ""
+            self.pending, self.trouble, self.forget = [], "", False
             return ""
         except OSError as e:
             if not done:
@@ -10552,7 +10554,7 @@ class Kept:
     def _write(self, data: bytes) -> None:
         """Swap the whole file at once, so nobody reads half of one. OSError if that fails, the old one stays then.
 
-        A link stays one, it can lead to their dotfiles. A damaged file is kept next to it.
+        A link stays one, it can lead to their dotfiles. A damaged file is kept next to it, unless they want it forgotten.
         """
         real = os.path.realpath(self.path)
         with signals_held():
@@ -10560,11 +10562,13 @@ class Kept:
             try:
                 with os.fdopen(fd, "wb") as f:
                     f.write(data)
-                if self.trouble:
+                if self.trouble and not self.forget:
                     os.replace(real, f"{real}.broken")
-                elif os.path.exists(real):
+                elif self.KEEP_MODE and os.path.exists(real):
                     os.chmod(temp, stat.S_IMODE(os.stat(real).st_mode))
                 os.replace(temp, real)
+                if self.forget and os.path.lexists(f"{real}.broken"):
+                    os.unlink(f"{real}.broken")
             except BaseException:
                 with suppress(OSError):
                     os.unlink(temp)
@@ -10582,6 +10586,7 @@ def config_dir() -> str:
 class Settings(Kept):
     """What they chose for sshcfg itself, the same for all configs. Not to be confused with what's in those."""
     MOST = 1 << 20
+    KEEP_MODE = True
     CHOICES: dict[str, tuple[Any, ...]] = {  # the first is the default
         "mouse": (True, False), "wheel": (True, False), "double_click": ("connect", "edit", "select"),
         "order": ("file", "name", "recent"), "history": (True, False)}
@@ -10702,11 +10707,13 @@ class History(Kept):
 
     def clear(self) -> str:
         """Forget every host, other configs' too."""
+        self.forget = True
         return self._change(lambda hosts: hosts.clear())
 
     def turn(self, on: bool) -> str:
         """Switch it on or off. Off forgets everything too. Returns what went wrong, like sort()."""
         error = self.settings.set("history", on)
+        self.forget = self.forget or not on
 
         def change(raw: Raw) -> None:
             """Off is worth writing down twice, if the settings can't be."""

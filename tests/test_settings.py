@@ -135,6 +135,34 @@ class FileTests(FileCase):
         with open(real + ".broken") as f:
             self.assertEqual(f.read(), "{oops")
 
+    def test_forgetting_leaves_no_copy(self):
+        broken = self.state + ".broken"
+        for forget in (lambda h: h.clear(), lambda h: h.turn(False)):
+            for left in (False, True):
+                write(self.state, '{"hosts": {"/c": {"secret-host": [17')
+                if left:  # from an earlier time
+                    write(broken, "secret-host")
+                self.assertEqual(forget(self.history()), "")
+                self.assertFalse(os.path.exists(broken))
+                with open(self.state) as f:
+                    self.assertNotIn("secret-host", f.read())
+
+    @unittest.skipIf(os.geteuid() == 0, "root can delete anything")
+    def test_it_says_so_if_a_copy_stays(self):
+        write(self.state, "{}")
+        os.makedirs(self.state + ".broken")  # can't unlink a folder
+        h = self.history()
+        self.assertNotEqual(h.clear(), "")
+        os.rmdir(self.state + ".broken")
+        write(self.state + ".broken", "secret-host")
+        h.used("a")  # it catches up with the next write
+        self.assertFalse(os.path.exists(self.state + ".broken"))
+
+    def test_history_is_always_private(self):
+        write(self.state, "{}", 0o644)
+        self.history().used("a")
+        self.assertEqual(stat.S_IMODE(os.stat(self.state).st_mode), 0o600)
+
     def test_other_things_in_its_place(self):
         os.makedirs(self.settings)
         self.assertFalse(self.history().on)

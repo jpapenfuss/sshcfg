@@ -204,7 +204,7 @@ With several words all of them have to match, and the first one decides the orde
 
 sshcfg remembers which hosts you connect to from its list, so `O` can put those on top and the preview can say when you last used one. It's in `~/.local/state/sshcfg/state.json`, and only you can read it: the alias, last use and number of uses per config. Nothing goes in your ssh config.
 
-`O` also has `Forget recent hosts` and `Turn history off`, which forgets them too. The switch is under `,` as well.
+`O` also has `Forget recent hosts` and `Turn history off`, which forgets them too. Both also delete what's left of a [damaged history file](#where-sshcfg-keeps-its-files). The switch is under `,` as well.
 
 ## Order and groups
 
