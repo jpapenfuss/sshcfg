@@ -11345,7 +11345,7 @@ class App:
             caption, help = top.caption, top.help
         color = self.good if self.note_good else self.bad if self.note_bad else self.warn
         note = wrap(self.note, w - 3) if self.note else []
-        most = max(4, h // 3)
+        most = max(4, h // 4)
         if len(note) > most:
             note[most - 1:] = [fit(note[most - 1], w - 4) + "~"]
         lines: list[tuple[Text, int]] = [(ln, color) for ln in note]

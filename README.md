@@ -169,7 +169,7 @@ Press `I` to find hosts in your shell history (zsh, bash, fish) that aren't in t
 
 Press `/`, type part of the name and press `Enter`. The best match is on top and selected: the exact alias first, then aliases that start with what you typed, then ones with a word that does (after `-`, `.` or `_`), then ones that have it anywhere, then matches in the address, user, key or note.
 
-With several words all of them have to match, and the first one decides the order. What matched is underlined. `Ctrl-N` and `Ctrl-P` move while you type, in pickers and in the form's search too. `Tab` keeps the filter so you can use the other keys.
+With several words all of them have to match, and the first one decides the order. What matched is underlined. `Ctrl-N` and `Ctrl-P` move while you type, in pickers and in the form's search too. `Tab` keeps the filter so you can use the other keys. If an edit takes a host out of the filter, the filter stays, so you can go on with the next one.
 
 - `via:bastion` finds the hosts you reach through `bastion`, also when the jump comes from your defaults or from another jump host. `via:` alone finds everything behind a jump host.
 - `user:root` and `key:id_work` look only at the user or the keys, all of a host's keys and not just the one in the list. They also find hosts that get theirs from your defaults or a wildcard, and show it in the column.
@@ -382,7 +382,7 @@ It covers the config and the included files you can edit. For files another prog
    gone                            db1  not found
 ```
 
-The bottom of the screen has the fingerprint, comment, whether there's a passphrase, and who uses the key, also through your defaults, wildcards and included files.
+The bottom of the screen has the fingerprint, comment, whether there's a passphrase, and who uses the key, also through your defaults, wildcards and included files. It also says if ssh can't use a file, for example because copying it changed the line ends.
 
 - `Enter` lists the hosts that use it. Pick one to go there, or mark them all and press `E` to change them together.
 - `H` uses the key for the marked hosts, or for one you pick. If they have other keys, it asks whether to add or replace.
