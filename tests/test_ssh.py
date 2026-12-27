@@ -53,8 +53,12 @@ class SshTests(unittest.TestCase):
                 m.validate("c", None)
 
     def test_no_ssh(self):
-        with mock.patch.dict(os.environ, PATH=self.dir):
-            self.assertIn("ssh not found", m.validate(self.write(""), None)[0].text)
+        with mock.patch.dict(os.environ, PATH=self.dir), self.assertRaisesRegex(m.NotChecked, "ssh not found"):
+            m.validate(self.write(""), None)
+
+    def test_a_crash_is_not_a_verdict(self):
+        with self.fake_ssh("kill -9 $$\n"), self.assertRaisesRegex(m.NotChecked, "crashed, with signal 9"):
+            m.validate("c", None)
 
     def test_check_config(self):
         def check(text: str) -> list[m.Problem]:

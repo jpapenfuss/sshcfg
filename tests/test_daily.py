@@ -208,6 +208,74 @@ class SeveralFilesTests(EditCase):
         self.assertTrue(any(n.startswith(".work.bak-") for n in os.listdir(self.home)), os.listdir(self.home))
 
 
+class OutsideTests(EditCase):
+    """Things around us that stop working for a while."""
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_an_included_file_comes_back(self):
+        work = write(os.path.join(self.home, "work"), "Host w1\nHost w2\n")
+        t = self.start(f"Include {work}\nHost a\nHost b\n")
+        os.rename(work, work + ".x")
+        t.send("j")
+        t.until(lambda: "w1" not in t.redraw(), "still there")
+        os.rename(work + ".x", work)
+        t.send("j", "w1")
+        os.chmod(work, 0)
+        t.send("j", "Can't read ~/work")
+        os.chmod(work, 0o600)
+        write(work, "Host w3\n")
+        t.send("j", "w3")
+
+    def test_no_temporary_folder(self):
+        tmp = os.path.join(self.home, "tmp")
+        os.mkdir(tmp)
+        write(f"{self.ssh_dir}/id_a", "-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        work = write(os.path.join(self.home, "work"), "Host w1\nHost w2\n")
+        t = self.start(f"Include {work}\nHost a\n  IdentityFile ~/.ssh/id_a\n", TMPDIR=tmp)
+        self.pick(t, "w1", "d")
+        t.send("y", "eleted")
+        self.pick(t, "a", "y")
+        t.wait_for("Save first?")
+        t.send("n", "no .pub file")
+        os.rename(tmp, tmp + ".x")
+        t.send("w", "Can't write to the temporary folder")
+        t.send("\x1b" * 2, "Q quit")
+        t.send("s", "Not checked by ssh")
+        t.send("y", "Saved")
+        with open(work) as f:
+            self.assertEqual(f.read(), "Host w2\n")
+
+    def test_half_a_pub_goes_away(self):
+        write(f"{self.ssh_dir}/id_a", "x")
+        app = mock.Mock(**{"confirm.return_value": "w", "in_terminal.return_value": (0, b"")})
+        with mock.patch.object(m, "parse_public_key", lambda out: mock.Mock(line="k")), \
+                mock.patch.object(m.os, "fchmod", side_effect=OSError(28, "No space left on device")):
+            self.assertTrue(m.App.public_half(app, f"{self.ssh_dir}/id_a"))
+        self.assertEqual(os.listdir(self.ssh_dir), ["id_a"])
+
+    def test_ssh_keygen_that_dies_found_nothing_out(self):
+        done = mock.Mock(returncode=-9, stdout="")
+        with mock.patch.object(m.subprocess, "run", return_value=done), self.assertRaises(OSError):
+            m.host_key_lines("a", "/k")
+        done.returncode = 1
+        with mock.patch.object(m.subprocess, "run", return_value=done):
+            self.assertEqual(m.host_key_lines("a", "/k"), [])
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_history_we_cant_read_stays(self):
+        with mock.patch.dict(os.environ, XDG_STATE_HOME=self.home + "/st"):
+            text = '{"order": "name", "history": false, "hosts": {}}'
+            path = write(self.home + "/st/sshcfg/state.json", text, 0)
+            history = m.History(self.config)
+            self.assertTrue(history.sort("recent"))
+            self.assertTrue(history.sort("recent"))
+            os.chmod(path, 0o600)
+            with open(path) as f:
+                self.assertEqual(f.read(), text)
+            self.assertEqual(history.sort("recent"), "")
+            self.assertFalse(history.on)
+
+
 class RightAlreadyTests(EditCase):
     """Nothing was wrong with these, but nothing would have noticed either."""
 

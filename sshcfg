@@ -4421,7 +4421,9 @@ def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | N
     try:
         run = _ssh_g(["-F", path, *more, "--", alias or "sshcfg-check"], commands=bool(agreed), tty=out is not None)
     except OSError as e:
-        return [Problem(None, "ssh not found" if isinstance(e, FileNotFoundError) else f"can't run ssh: {e.strerror}")]
+        raise NotChecked("ssh not found" if isinstance(e, FileNotFoundError) else f"can't run ssh: {e.strerror}") from None
+    if run.returncode < 0:
+        raise NotChecked(f"ssh crashed, with signal {-run.returncode}")
     if run.returncode == 0:
         if out is not None:
             out.append(run.stdout)
@@ -7071,6 +7073,8 @@ def host_key_lines(name: str, path: str) -> list[tuple[int, str]]:
     """
     run = subprocess.run(["ssh-keygen", "-l", "-F", name, "-f", path], stdin=subprocess.DEVNULL, capture_output=True,
                          text=True, errors="replace", timeout=SSH_TIMEOUT)
+    if run.returncode not in (0, 1):  # 1 is not found
+        raise OSError(errno.EIO, "ssh-keygen didn't finish")
     # CA and revoked ones say so behind the number, and -R leaves those alone
     return [(int(n), " ".join(key.split()[-2:])) for n, key in
             re.findall(r"^# Host .* found: line (\d+) *\n(.*)$", run.stdout, re.M)]
@@ -8972,8 +8976,12 @@ SCRATCH = ".made-by-sshcfg"  # in every temp folder of ours, the name alone coul
 def scratch_dir(prefix: str = "sshcfg-", where: str | None = None) -> str:
     """A private folder for copies ssh gets to read, None for the system's temp folder. The caller removes it."""
     folder = tempfile.mkdtemp(prefix=prefix, dir=where)
-    with open(os.path.join(folder, SCRATCH), "wb"):
-        pass
+    try:
+        with open(os.path.join(folder, SCRATCH), "wb"):
+            pass
+    except OSError:
+        shutil.rmtree(folder, ignore_errors=True)  # without the marker nobody would sweep it up
+        raise
     return folder
 
 
@@ -10163,7 +10171,12 @@ class History:
         self.dir = state_dir()
         self.path = os.path.join(self.dir, "state.json")
         self.unsaved = False  # the file is behind on what we have
-        self.data = self._read()  # see there for what's in it
+        self.blind = False  # there's a file, but we couldn't read it. Writing would wipe what's in it
+        self.data: State  # see _read() for what's in it
+        try:
+            self.data = self._read()
+        except OSError:
+            self.blind, self.data = True, {"order": "file", "history": True, "hosts": {}}
         self.chosen = self.data["order"]  # another window's choice shouldn't shuffle this one
 
     @property
@@ -10182,13 +10195,16 @@ class History:
         return self.data["hosts"].get(self.config, {})
 
     def _read(self) -> State:
-        """What's in the file, minus anything that doesn't look right. Always has all of it."""
+        """What's in the file, minus anything that doesn't look right. Always has all of it. OSError if there's one we
+        can't read."""
         data = None
         try:
             if os.path.isfile(self.path):  # a fifo would hang
                 with open(self.path, "rb") as f:
                     data = json.loads(f.read())
-        except (OSError, ValueError, RecursionError):
+        except FileNotFoundError:
+            pass
+        except (ValueError, RecursionError):
             pass
         data = data if isinstance(data, dict) else {}
         saved = data.get("hosts")
@@ -10220,8 +10236,10 @@ class History:
                 raise OSError(errno.EPERM, "the folder belongs to another user")
             make_dirs(self.dir)
             with self._locked():
-                if not self.unsaved:
+                if self.blind or not self.unsaved:
+                    self.blind = True
                     self.data = self._read()
+                    self.blind = False
                 change(self.data)
                 done = True
                 self._write(json.dumps(self.data, indent=1).encode())
@@ -10757,6 +10775,7 @@ class App:
     known_algorithms: dict[str, tuple[list[str], list[str]]] = {}  # see algorithms(), it makes its own
     behind: dict[str, dict[str, str]] = {}  # see system_wide(), the same goes for this
     matched: list[list[str]] = []  # what matching() said last
+    unread: list[str] = []  # what kept load_includes() from reading a file
     away: tuple[Document, Store] | None = None  # the config and its store, while doc and store are another file's
     stores: dict[str, Store] = {}  # the included files we may have edits in, by real path. See open_file()
     files: dict[str, Document] = {}  # the included files by real path, see read_file()
@@ -11092,7 +11111,10 @@ class App:
         folder = ""
         try:
             if edited:
-                folder = scratch_dir()
+                try:
+                    folder = scratch_dir()
+                except OSError as e:
+                    raise NotChecked(f"can't write to the temporary folder: {e.strerror}") from None
                 doc = self.main if data is None else Document.from_bytes(data)
                 try:
                     main, stands = stand_in(doc, edited, os.path.join(ssh_home(), ".ssh"), folder)
@@ -11136,7 +11158,8 @@ class App:
     def refresh_rows(self) -> None:
         """Read the includes and work out the rows again, after any change to doc.lines. Keeps focus and marks."""
         self.follow_links()
-        self.sources: list[Source] = load_includes(self.main, os.path.join(ssh_home(), ".ssh"), self.read_file)[0]
+        self.sources: list[Source]
+        self.sources, self.unread, _ = load_includes(self.main, os.path.join(ssh_home(), ".ssh"), self.read_file)
         self.matched = self.matching()
         old, self.rows = self.rows, host_rows(self.main, self.sources)
         self.locks = {}
@@ -11151,7 +11174,8 @@ class App:
         for d in {id(d): d for d in [self.main] + [s.doc for s in self.sources]}.values():
             for arg in (a for ln in d.lines if ln.key == "include" for a in split_args(ln.value)):
                 with suppress(_BadInclude):
-                    out.append([f for f in included_files(arg, os.path.join(ssh_home(), ".ssh")) or [] if os.path.isfile(f)])
+                    out.append([f for f in included_files(arg, os.path.join(ssh_home(), ".ssh")) or []
+                                if os.path.isfile(f) and os.access(f, os.R_OK)])
         return out
 
     def read_file(self, path: str) -> Document:
@@ -12573,6 +12597,8 @@ class App:
                if path not in self.stores and id(d) in there):
             return False
         self.refresh_rows()
+        if self.unread:
+            self.message(f"Can't read {tilde(self.unread[0])}, so its hosts are missing here until that works.", bad=True)
         return True
 
     def news(self, typing: bool = False) -> bool:
@@ -17993,7 +18019,10 @@ class App:
         try:
             run = subprocess.run(["ssh-keygen", "-R", name, "-f", real], stdin=subprocess.DEVNULL, capture_output=True,
                                  text=True, errors="replace", timeout=SSH_TIMEOUT)
-            if run.returncode or host_key_lines(name, real):
+            still = bool(run.returncode)
+            with suppress(OSError, subprocess.TimeoutExpired):  # it said it did, that has to do then
+                still = still or bool(host_key_lines(name, real))
+            if still:
                 error = (run.stderr.strip().splitlines() or ["ssh-keygen didn't remove it"])[-1]
         except (OSError, subprocess.TimeoutExpired) as e:
             error = (e.strerror or "") if isinstance(e, OSError) else "ssh-keygen takes too long"
@@ -18245,7 +18274,8 @@ class App:
                 # follow() can settle for whatever took its place, that's not what they pressed the key for
                 if self.held and row and (not self.focus or (self.focus.label, self.focus.source) != (row.label, row.source)):
                     self.held = None
-                    self.message(f"{tilde(row.source or self.config.target)} changed on disk, so that key did nothing.")
+                    self.message(f"Can't read {tilde(self.unread[0])}, so its hosts are missing here until that works." if self.unread
+                                 else f"{tilde(row.source or self.config.target)} changed on disk, so that key did nothing.")
                 continue
             self.focus = row
             if key in ENTER:
@@ -18607,13 +18637,18 @@ class App:
                 self.message(f"ssh-keygen couldn't get the public half of {name}, so there's nothing to install.")
             return None
         if answer == "w":
+            made = False
             try:
                 # x, so it never replaces one that turned up meanwhile
                 with open(pub, "x", encoding="utf-8", errors="surrogateescape",
                           opener=lambda name, flags: os.open(name, flags, 0o644)) as f:
+                    made = True
                     os.fchmod(f.fileno(), 0o644)
                     f.write(public.line + "\n")
             except OSError as e:
+                if made:
+                    with suppress(OSError):
+                        os.unlink(pub)  # half of one would only get in the way
                 self.message(f"Can't write {tilde(pub)}: {e.strerror}. You can still use the key this time.")
                 answer = "o"
         return Installing(name, path, public, answer == "w")
@@ -18686,10 +18721,14 @@ class App:
         send is its input, the terminal if empty. say goes above it. Errors stay on screen until a key if it fails,
         with quiet they're in what it printed instead. The status is None, with a message, if it didn't start.
         """
-        # files and not pipes: a shared connection left in the background would keep a pipe open forever
-        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as feed:
+        try:  # files and not pipes: a shared connection left in the background would keep a pipe open forever
+            out, feed = tempfile.TemporaryFile(), tempfile.TemporaryFile()
             feed.write(send.encode("utf-8", "surrogateescape"))
             feed.seek(0)
+        except OSError as e:
+            self.message(f"Can't write to the temporary folder: {e.strerror}", bad=True)
+            return None, b""
+        with out, feed:
             try:
                 with self.outside():
                     if say:
