@@ -178,7 +178,7 @@ class HistoryTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = os.path.realpath(tmp.name)
-        env = mock.patch.dict(os.environ, XDG_STATE_HOME=self.dir + "/state", HOME=self.dir)
+        env = mock.patch.dict(os.environ, XDG_STATE_HOME=self.dir + "/state", XDG_CONFIG_HOME=self.dir + "/config", HOME=self.dir)
         env.start()
         self.addCleanup(env.stop)
         self.file = self.dir + "/state/sshcfg/state.json"
@@ -197,7 +197,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(os.listdir(os.path.dirname(self.file)), ["state.json"])
         with open(self.file) as f:
             data = json.load(f)
-        self.assertEqual(sorted(data), ["history", "hosts", "order"])
+        self.assertEqual(sorted(data), ["hosts"])
         self.assertEqual(data["hosts"]["/c"]["a"][1], 2)
         self.assertAlmostEqual(self.history().hosts["a"][0], time.time(), delta=60)
         self.assertEqual(self.history("/other").hosts, {})
@@ -211,9 +211,18 @@ class HistoryTests(unittest.TestCase):
                      '{"hosts": {"/c": {"a": [1], "b": ["x", 1], "d": [NaN, 1], "e": [1e999, 1], "f": [true, 1]}}}'):
             write(self.file, text.encode("latin-1"))
             h = self.history()
-            self.assertEqual((h.hosts, h.order, h.on), ({}, "file", True), text[:50])
+            known = text[:3] == '{"h'
+            # with a file that's beyond reading they may have turned it off
+            self.assertEqual((h.hosts, h.order, h.on), ({}, "file", known), text[:50])
+            h.used("a")
+            self.assertEqual(list(self.history().hosts), ["a"] * known)
+            self.assertEqual(h.turn(True), "")
             h.used("a")
             self.assertEqual(list(self.history().hosts), ["a"])
+            self.assertEqual(os.path.exists(self.file + ".broken"), not known)
+            for path in (self.dir + "/config/sshcfg/settings.json", self.file + ".broken"):
+                if os.path.exists(path):
+                    os.unlink(path)
         os.unlink(self.file)
         os.mkfifo(self.file)
         self.assertEqual(self.history().hosts, {})
@@ -221,6 +230,7 @@ class HistoryTests(unittest.TestCase):
     @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
     def test_unwritable_lasts_for_the_session(self):
         write(self.dir + "/state", "a file")
+        write(self.dir + "/config", "a file")
         h = self.history()
         h.used("a")
         h.used("a")
@@ -408,7 +418,9 @@ class OrderTests(ListCase):
         t.send("y", "History is off")
         self.assertNotIn("used", t.screen().split("line 1")[1][:20])
         self.connect(t, "old-web")
-        self.assertEqual(self.state(), {"order": "file", "history": False, "hosts": {}})
+        self.assertEqual(self.state(), {"hosts": {}})
+        with open(os.path.join(self.home, "config/sshcfg/settings.json")) as f:
+            self.assertEqual(json.load(f), {"order": "file", "history": False})
         t.send("o", "History is off")
         self.assertNotIn("Recently", t.redraw())
         t.send("jj\r", "History is on")
@@ -428,6 +440,7 @@ class OrderTests(ListCase):
     @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
     def test_unwritable_never_gets_in_the_way(self):
         write(os.path.join(self.home, "state"), "a file")
+        write(os.path.join(self.home, "config"), "a file")
         t = self.start(HOSTS)
         self.connect(t, "old-web")
         self.assertIn("used just now", t.redraw())

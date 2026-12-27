@@ -1,0 +1,282 @@
+"""The settings of sshcfg itself: the screen, the file, and what happens if somebody breaks it."""
+from __future__ import annotations
+
+import json
+import os
+import random
+import re
+import shutil
+import stat
+import tempfile
+import time
+import unittest
+from typing import Any
+from unittest import mock
+
+from helpers import SCRIPT, load, write
+from test_edit import EditCase
+
+m = load()
+DEFAULTS = {k: v[0] for k, v in m.Settings.CHOICES.items()}
+
+
+class FileCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = os.path.realpath(tmp.name)
+        env = mock.patch.dict(os.environ, XDG_STATE_HOME=self.dir + "/state", XDG_CONFIG_HOME=self.dir + "/config", HOME=self.dir)
+        env.start()
+        self.addCleanup(env.stop)
+        self.settings, self.state = self.dir + "/config/sshcfg/settings.json", self.dir + "/state/sshcfg/state.json"
+
+    def history(self) -> Any:
+        """Both files, read fresh."""
+        return m.History("/c")
+
+    def everything(self) -> dict[str, Any]:
+        """All settings, the way the program sees them."""
+        own = self.history().settings
+        return {k: own.get(k) for k in DEFAULTS}
+
+    def json(self, path: str) -> Any:
+        with open(path) as f:
+            return json.load(f)
+
+
+class FileTests(FileCase):
+    def test_nothing_there(self):
+        self.assertEqual(self.everything(), DEFAULTS)
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_where_it_is(self):
+        self.assertEqual(self.history().settings.path, self.settings)
+        with mock.patch.dict(os.environ, XDG_CONFIG_HOME="relative", XDG_STATE_HOME=""):
+            self.assertEqual(self.history().settings.path, self.dir + "/.config/sshcfg/settings.json")
+            self.assertEqual(self.history().path, self.dir + "/.local/state/sshcfg/state.json")
+
+    def test_only_for_them_and_keeps_what_it_doesnt_know(self):
+        write(self.settings, '{"from the future": [1, 2], "mouse": true}', 0o640)
+        self.assertEqual(self.history().settings.set("mouse", False), "")
+        self.assertEqual(self.json(self.settings), {"from the future": [1, 2], "mouse": False, "order": "file", "history": True})
+        self.assertEqual(stat.S_IMODE(os.stat(self.settings).st_mode), 0o640)  # that was their choice
+        shutil.rmtree(self.dir + "/config")
+        self.history().settings.set("mouse", False)
+        self.assertEqual(stat.S_IMODE(os.stat(self.settings).st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.settings)).st_mode), 0o700)
+        self.assertEqual(os.listdir(os.path.dirname(self.settings)), ["settings.json"])
+
+    def test_the_readme_shows_what_there_is(self):
+        with open(os.path.join(os.path.dirname(SCRIPT), "README.md")) as f:
+            text = f.read()
+        self.assertEqual(json.loads(text.partition("```json\n")[2].partition("```")[0]), DEFAULTS)
+        for path in (self.settings, self.state, m.Journal.name("/c"), m.Session("x").path):
+            path = path.replace(self.dir + "/config", "~/.config").replace(self.dir + "/state", "~/.local/state")
+            self.assertRegex(text, re.escape(os.path.dirname(path)) + "/" + re.sub(r"-.*", "-[*]", os.path.basename(path)))
+
+    def test_every_value_on_its_own(self):
+        write(self.settings, '{"mouse": "no", "wheel": false, "double_click": 7, "order": ["name"]}')
+        self.assertEqual(self.everything(), {**DEFAULTS, "wheel": False})
+        write(self.settings, '{"mouse": 0, "wheel": 1, "double_click": "edit", "order": "name", "history": "off"}')
+        # there's no telling what they meant with that history, so it's the careful one
+        self.assertEqual(self.everything(), {**DEFAULTS, "double_click": "edit", "order": "name", "history": False})
+
+    def test_from_the_old_file(self):
+        write(self.state, '{"order": "name", "history": false, "hosts": {}}')
+        self.assertEqual(self.everything(), {**DEFAULTS, "order": "name", "history": False})
+        self.assertFalse(os.path.exists(self.settings))  # reading doesn't write
+        h = self.history()
+        h.settings.set("wheel", False)
+        self.assertEqual(self.json(self.settings), {"order": "name", "history": False, "wheel": False})
+        self.assertEqual(h.turn(True), "")
+        h.used("a")
+        self.assertEqual(self.everything(), {**DEFAULTS, "order": "name", "wheel": False})
+        self.assertEqual(list(self.json(self.state)), ["hosts"])
+
+    @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
+    def test_off_stays_off_if_the_settings_cant_be_written(self):
+        write(self.dir + "/config", "a file")
+        h = self.history()
+        h.used("a")
+        h.turn(False)
+        self.assertFalse(self.history().on)
+        self.history().used("a")
+        self.assertEqual(self.json(self.state), {"hosts": {}, "history": False})
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_a_file_we_cant_read_is_left_alone(self):
+        for path in (self.settings, self.state):
+            text = '{"history": false, "mouse": false}'
+            write(path, text, 0)
+            h = self.history()
+            self.assertFalse(h.on)
+            h.used("a")
+            self.assertIn("read", h.settings.set("mouse", True) if path == self.settings else h.clear())
+            self.assertTrue(h.settings.get("mouse"))
+            os.chmod(path, 0o600)
+            with open(path) as f:
+                self.assertEqual(f.read(), text)
+            h.settings.set("wheel", False)  # what they changed before goes in now
+            self.assertEqual((h.settings.get("mouse"), self.everything()["mouse"]), (True, True))
+            self.assertFalse(self.history().on)
+            os.unlink(path)
+
+    def test_a_link_to_the_dotfiles_stays_one(self):
+        real = write(self.dir + "/dotfiles/sshcfg.json", '{"mouse": false}', 0o644)
+        os.makedirs(os.path.dirname(self.settings))
+        os.symlink(real, self.settings)
+        self.assertEqual(self.history().settings.set("wheel", False), "")
+        self.assertTrue(os.path.islink(self.settings))
+        self.assertEqual(self.json(real)["mouse"], False)
+        self.assertEqual(self.json(real)["wheel"], False)
+        write(real, "{oops")
+        self.assertEqual(self.history().settings.set("wheel", False), "")
+        self.assertTrue(os.path.islink(self.settings))
+        with open(real + ".broken") as f:
+            self.assertEqual(f.read(), "{oops")
+
+    def test_other_things_in_its_place(self):
+        os.makedirs(self.settings)
+        self.assertFalse(self.history().on)
+        self.assertIn("isn't a file", self.history().settings.set("mouse", False))
+        os.rmdir(self.settings)
+        os.mkfifo(self.settings)
+        self.assertEqual(self.everything(), {**DEFAULTS, "history": False})
+        os.unlink(self.settings)
+        with open(self.settings, "wb") as f:
+            f.truncate(1 << 32)  # takes no room on the disk, and must take none in memory
+        self.assertIn("big", self.history().settings.trouble)
+        self.assertEqual(self.history().settings.set("mouse", False), "")
+        self.assertEqual(self.everything(), {**DEFAULTS, "mouse": False, "history": False})
+
+    def test_full_disk(self):
+        write(self.settings, '{"mouse": false}')
+        h = self.history()
+        with mock.patch.object(m.json, "dumps", side_effect=OSError(28, "No space left on device")):
+            self.assertEqual(h.settings.set("wheel", False), "No space left on device")
+        self.assertEqual((h.settings.get("wheel"), self.json(self.settings)), (False, {"mouse": False}))
+        h.settings.set("order", "name")
+        self.assertEqual(self.everything(), {**DEFAULTS, "mouse": False, "wheel": False, "order": "name"})
+
+    def test_two_at_once(self):
+        a, b = self.history().settings, self.history().settings
+        a.set("mouse", False)
+        b.set("wheel", False)
+        self.assertEqual(self.everything(), {**DEFAULTS, "mouse": False, "wheel": False})
+
+    def test_damaged_in_every_way(self):
+        rng = random.Random(3)
+        good = json.dumps({"mouse": False, "wheel": True, "double_click": "edit", "order": "name", "history": True,
+                           "hosts": {"/c": {"a": [1700000000.5, 3], "b": [1700000001, 1]}}}).encode()
+        odd = [b"null", b"[]", b"{}", b"-1e999", b'"x"', b"NaN", b"{", b"}", b"\xff\xfe", b"\0", b"1" * 5000, b"[" * 99999, b"true", b"\\ud800"]
+        for n in range(1500):
+            for path in (self.settings, self.state):
+                data = bytearray(good)
+                for _ in range(rng.randint(0, 4)):
+                    at = rng.randrange(len(data) + 1)
+                    what = rng.randrange(4)
+                    if what == 0:
+                        del data[at:]
+                    elif what == 1:
+                        data[at:at + rng.randint(0, 9)] = rng.choice(odd)
+                    elif what == 2:
+                        del data[at:at + rng.randint(1, 30)]
+                    else:
+                        data[at:at + 1] = bytes([rng.randrange(256)])
+                write(path, bytes(data))
+            h = self.history()
+            for key, choices in m.Settings.CHOICES.items():
+                self.assertIn(h.settings.get(key), choices)
+            for last, times in h.hosts.values():
+                self.assertGreater(last, 0)
+                self.assertGreater(times, 0)
+            was = h.on
+            h.used("z")
+            self.assertEqual("z" in self.history().hosts, was, bytes(data))
+            self.assertEqual(h.settings.set("mouse", True), "")
+            self.assertEqual(h.sort("recent"), "")
+            again = self.history()
+            self.assertEqual((again.settings.get("mouse"), again.chosen, again.on), (True, "recent", was))
+
+
+class ScreenTests(EditCase):
+    TERM = {"TERM": "xterm-256color", "NO_COLOR": "1"}
+    HOSTS = "Host b\n  Port 5\nHost a\n  Port 6\n"
+
+    def file(self) -> str:
+        return os.path.join(self.home, "config/sshcfg/settings.json")
+
+    def test_mouse_off_and_on(self):
+        t = self.start(self.HOSTS, **self.TERM)
+        t.send(",", "> Mouse [*] yes")
+        t.send("\r", "The mouse is off.")
+        self.assertGreater(t.out.rfind(m.MOUSE_OFF), t.out.rfind(m.MOUSE_ON))
+        with open(self.file()) as f:
+            self.assertFalse(json.load(f)["mouse"])
+        t.send("\x1b", "Q quit")
+        t.send("q")
+        t.wait_exit()
+        t = self.start(None, **self.TERM)
+        self.assertNotIn(m.MOUSE_ON, t.out)
+        t.send(", ", "The mouse is on.")
+        self.assertGreater(t.out.rfind(m.MOUSE_ON), t.out.rfind(m.MOUSE_OFF))
+
+    def test_no_mouse_this_time(self):
+        t = self.start(self.HOSTS, args=["--no-mouse"], **self.TERM)
+        self.assertNotIn(m.MOUSE_ON, t.out)
+        t.send(",", "off for now, by --no-mouse")
+        self.assertFalse(os.path.exists(self.file()))
+        t.send("\r", "The mouse is on.")
+        self.assertIn(m.MOUSE_ON, t.out)
+
+    def test_what_a_double_click_does(self):
+        for says, check in (("Opens its settings", "> Alias"), ("Only selects it", "Q quit")):
+            t = self.start(self.HOSTS, **self.TERM)
+            t.send(",", "Double click on host")
+            self.pick(t, "Double click on host")
+            t.wait_for("Connects")
+            t.click(says, times=2)
+            t.wait_for("A double click on a host")
+            t.send("\x1b", "Q quit")
+            t.click("a ", times=2) if "a " in "".join(t.lines()[:6]) else t.mouse(4, 4, "0M 0m 0M 0m")
+            t.wait_for(check)
+            self.assertEqual(t.connects(), [])
+
+    def test_wheel_off(self):
+        write(self.file(), '{"wheel": false}')
+        t = self.start(self.HOSTS, **self.TERM)
+        t.mouse(4, 4, "65M")
+        self.assertIn("> b", t.redraw())
+
+    def test_order_and_history(self):
+        t = self.start(self.HOSTS, **self.TERM)
+        t.send(",", "Order of the list")
+        self.pick(t, "Order of the list")
+        t.wait_for("( ) By name")
+        t.click("By name", "Sorted by name.", times=2)
+        self.pick(t, "Remember recent hosts")
+        t.wait_for("Turn history off?")
+        t.send("y", "History is off")
+        t.wait_for("Remember recent hosts [ ] no")
+        t.send("\x1b", "Sorted by name")
+
+    def test_it_says_so_if_the_file_is_broken(self):
+        write(self.file(), "{oops")
+        t = self.start(self.HOSTS, **self.TERM)
+        t.wait_for("settings.json is damaged, so sshcfg goes on without it.")
+        t.wait_for("doesn't keep track")
+        t.send("\r")
+        t.until(lambda: len(t.connects()) == 1, "never connected")
+        with open(self.file()) as f:
+            self.assertEqual(f.read(), "{oops")
+        t.until(lambda: t.answered, "no question")
+        time.sleep(0.6)  # it ignores what comes right behind ssh
+        t.send(",")
+        t.wait_for("Remember recent hosts [ ] no")
+        t.send(" ", "The mouse is off.")
+        with open(self.file() + ".broken") as f:
+            self.assertEqual(f.read(), "{oops")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -354,31 +354,6 @@ class OutsideTests(EditCase):
         with mock.patch.object(m.subprocess, "run", return_value=done):
             self.assertEqual(m.host_key_lines("a", "/k"), [])
 
-    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
-    def test_a_history_we_cant_read_stays(self):
-        with mock.patch.dict(os.environ, XDG_STATE_HOME=self.home + "/st"):
-            text = '{"order": "name", "history": false, "hosts": {}}'
-            path = write(self.home + "/st/sshcfg/state.json", text, 0)
-            history = m.History(self.config)
-            self.assertTrue(history.sort("recent"))
-            self.assertTrue(history.sort("recent"))
-            os.chmod(path, 0o600)
-            with open(path) as f:
-                self.assertEqual(f.read(), text)
-            self.assertEqual(history.sort("recent"), "")
-            self.assertFalse(history.on)
-
-    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
-    def test_turning_history_off_sticks(self):
-        with mock.patch.dict(os.environ, XDG_STATE_HOME=self.home + "/st"):
-            path = write(self.home + "/st/sshcfg/state.json", '{"order": "name", "history": true, "hosts": {}}', 0)
-            history = m.History(self.config)
-            self.assertTrue(history.turn(False))
-            os.chmod(path, 0o600)
-            self.assertEqual(history.sort("recent"), "")
-            self.assertFalse(history.on)
-            self.assertFalse(m.History(self.config).on)
-
     def test_ssh_crashes_only_once(self):
         ran = os.path.join(self.home, "ran")
         fake_ssh(self.bin, f"""\

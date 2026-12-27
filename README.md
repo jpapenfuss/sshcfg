@@ -46,12 +46,12 @@ Each host is one form. Pickers open next to the setting they change, and the bot
 
 ## Contents
 
-- Start here: [Install](#install), [Your first server](#your-first-server), [Keyboard](#keyboard), [Reading the form](#reading-the-form)
+- Start here: [Install](#install), [Your first server](#your-first-server), [Keyboard](#keyboard), [Mouse](#mouse), [Settings of sshcfg itself](#settings-of-sshcfg-itself), [Reading the form](#reading-the-form)
 - Hosts: [Hosts from commands you already use](#hosts-from-commands-you-already-use), [Finding a host](#finding-a-host), [Order and groups](#order-and-groups), [Included files](#included-files), [Notes](#notes), [Changing several hosts](#changing-several-hosts), [Settings several hosts share](#settings-several-hosts-share)
 - Settings: [Options without a row](#options-without-a-row), [Port forwards](#port-forwards), [Problems](#problems)
 - Keys: [Your keys](#your-keys), [Making a key](#making-a-key), [Logging in without a password](#logging-in-without-a-password)
 - Connecting: [Testing hosts](#testing-hosts), [Connecting another way](#connecting-another-way), [When it doesn't connect](#when-it-doesnt-connect), [What ssh will really do](#what-ssh-will-really-do)
-- Your file: [Undo and changes](#undo-and-changes), [Backups](#backups), [What it does to your file](#what-it-does-to-your-file)
+- Your file: [Undo and changes](#undo-and-changes), [Backups](#backups), [What it does to your file](#what-it-does-to-your-file), [Where sshcfg keeps its files](#where-sshcfg-keeps-its-files)
 - The rest: [Command line](#command-line), [Limits](#limits), [Tests](#tests), [License](#license)
 
 ## Install
@@ -124,6 +124,7 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 | `Ctrl-R` | Redo |
 | `H` | Changes since the last save |
 | `S` | Save |
+| `,` | Settings of sshcfg itself: the mouse, the order, recent hosts |
 | `?` | Help |
 | `Q` | Quit |
 
@@ -145,6 +146,27 @@ The footer shows the main ones, `?` shows all of them and what the marks mean. L
 The form has rows for the settings people use most. `Add an option...` at the end has all the others: type a name or what you want it to do, like `old server` or `source address`, and the bottom of the screen explains the highlighted one.
 
 Until you save, the next host you edit opens at the setting you changed last. Handy for making the same change to several.
+
+## Mouse
+
+Click a row to select it, double-click it for what `Enter` does, and scroll with the wheel. The hints at the bottom work too: click `E edit` instead of pressing `E`. In a text field a click puts the cursor there. A single click on a row never connects or changes anything.
+
+> [!IMPORTANT]
+> **Selecting text works differently while the mouse is on.** The terminal hands clicks to sshcfg, so dragging doesn't select. Hold a key while you drag:
+>
+> | Terminal | Hold |
+> |---|---|
+> | iTerm2 | `Option` |
+> | Terminal (macOS) | `fn`, or turn off *View > Allow Mouse Reporting* |
+> | Nearly all others | `Shift` |
+>
+> **To turn the mouse off,** press `,` in the host list and `Enter` on `Mouse`. It stays off until you turn it on again. `sshcfg --no-mouse` does it for one session.
+
+`,` also has what a double click on a host does (connect, open its settings or only select it), and whether the wheel scrolls. In tmux the mouse needs `set -g mouse on`.
+
+## Settings of sshcfg itself
+
+`,` in the host list opens them: the mouse, the order of the list, and whether sshcfg remembers recent hosts. Changes count right away and for all your configs. They have nothing to do with your ssh config, see [Where sshcfg keeps its files](#where-sshcfg-keeps-its-files).
 
 ## Reading the form
 
@@ -180,9 +202,9 @@ With several words all of them have to match, and the first one decides the orde
 
 ### Recently used
 
-sshcfg remembers which hosts you connect to from its list, so `O` can put those on top and the preview can say when you last used one. It's in `~/.local/state/sshcfg/state.json`, or under `$XDG_STATE_HOME`, and only you can read it. It holds the alias, last use and number of uses per config, plus the order you picked. Nothing goes in your ssh config.
+sshcfg remembers which hosts you connect to from its list, so `O` can put those on top and the preview can say when you last used one. It's in `~/.local/state/sshcfg/state.json`, and only you can read it: the alias, last use and number of uses per config. Nothing goes in your ssh config.
 
-`O` also has `Forget recent hosts` and `Turn history off`, which forgets them too. Deleting the file is fine as well, but turns history back on.
+`O` also has `Forget recent hosts` and `Turn history off`, which forgets them too. The switch is under `,` as well.
 
 ## Order and groups
 
@@ -585,7 +607,34 @@ Besides the config and its backups:
 - **Your known hosts:** `Forget the old key` takes entries out, after showing them.
 - **Your shell history:** only for `I`, and it asks first.
 - **Your clipboard:** `C` under `W` sends the command to your terminal, which may put it there.
-- **`~/.local/state/sshcfg`:** which hosts you used last, how the list is sorted, and what it needs to finish a save that got cut off.
+- **Two folders of its own:** its settings and what it remembers, see below.
+
+### Where sshcfg keeps its files
+
+| File | What's in it | If you delete it |
+|---|---|---|
+| `~/.config/sshcfg/settings.json` | What you set under `,` | Everything is back to the defaults: the mouse and the history are on |
+| `~/.local/state/sshcfg/state.json` | Which hosts you connected to, when and how often | It starts counting again |
+| `~/.local/state/sshcfg/save-*.journal` | Only during a save of several files, or after one got cut off | sshcfg can't finish that save or take it back |
+| `~/.local/state/sshcfg/edits-*` | Only while several files have unsaved edits: which files those are | After a crash it can't tell you if one is missing |
+
+`$XDG_CONFIG_HOME` and `$XDG_STATE_HOME` move the two folders, as in the [XDG standard](https://specifications.freedesktop.org/basedir-spec/latest/): settings go in the first, what's only handy to have after a restart in the second. That goes for macOS too. sshcfg makes both only when it has something to put there, readable only for you.
+
+`settings.json` is fine to keep with your dotfiles. If it's a link, it stays one. Edit it by hand if you like:
+
+```json
+{
+ "mouse": true,
+ "wheel": true,
+ "double_click": "connect",
+ "order": "file",
+ "history": true
+}
+```
+
+`double_click` can be `connect`, `edit` or `select`, and `order` can be `file`, `name` or `recent`. A value that makes no sense counts as the default, and the others still work.
+
+If one of these files is damaged, sshcfg says so and goes on without it. It never touches your ssh config over that. It doesn't write over the damaged file until it has something new to put in it, and then keeps the old one as `settings.json.broken` or `state.json.broken`. If it can't tell whether you had turned the history off, it stays off until you turn it on.
 
 ### If it gets killed
 
@@ -617,6 +666,7 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 | `sshcfg --list` | Print the aliases, one per line, included files too |
 | `sshcfg --list --long` | Alias, address, user and key, separated by tabs |
 | `sshcfg --check` | Run the check that opening does and print what ssh rejects |
+| `sshcfg --no-mouse` | Leave the [mouse](#mouse) to the terminal this time |
 | `-F file` | Use another config. Works with all of these |
 | `--version`, `--help` | |
 

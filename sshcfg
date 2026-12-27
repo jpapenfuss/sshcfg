@@ -40,7 +40,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
 from itertools import chain, count, islice, permutations, takewhile
-from typing import Callable, Container, Dict, Hashable, Iterable, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, \
+from typing import Any, Callable, Container, Dict, Hashable, Iterable, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, \
     TypedDict, Union
 
 VERSION = "0.1.0"
@@ -9356,7 +9356,7 @@ class Session:
                 copies = json.loads(f.read(1 << 20))
             return [str(name) for copy, name in copies.items() if copy not in there and os.path.isfile(copy)
                     and _read_or_none(copy) != _read_or_none(Store._base(copy))]
-        except (OSError, ValueError, AttributeError):
+        except (OSError, ValueError, AttributeError, RecursionError):
             return []
 
     @classmethod
@@ -9441,6 +9441,11 @@ class Journal:
                 return True  # can't tell
         return False
 
+    @staticmethod
+    def checksum(files: object) -> str:
+        """For the files part of a journal. What's in there goes into their config, so it has to be exactly what we wrote."""
+        return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
     @classmethod
     def start(cls, store: Store, swaps: list[Swap]) -> Journal:
         """Write a new one, whole and locked. store is the main config's. From here on the save counts as decided."""
@@ -9448,7 +9453,7 @@ class Journal:
                   "new": base64.b64encode(s.new).decode(), "mode": s.mode} for s in swaps]
         path, lock = cls.name(store.target), -1
         make_dirs(os.path.dirname(path))
-        temp = store._temp(json.dumps({"version": 1, "files": files}).encode(), os.path.dirname(path))
+        temp = store._temp(json.dumps({"version": 1, "sum": cls.checksum(files), "files": files}).encode(), os.path.dirname(path))
         try:
             lock = os.open(temp, os.O_RDWR)
             with suppress(OSError):  # some network drives can't
@@ -9483,10 +9488,12 @@ class Journal:
             said = json.loads(Store._slurp(lock))
             if said["version"] != 1:
                 raise ValueError("a newer sshcfg wrote it")
+            if said.get("sum", said) not in (said, cls.checksum(said["files"])):  # versions before 0.2 had none
+                raise ValueError("it's damaged")
             swaps = [Swap(str(f["path"]), None if f["old"] is None else base64.b64decode(f["old"], validate=True),
                           base64.b64decode(f["new"], validate=True), int(f["mode"])) for f in said["files"]]
             journal = cls(path, lock, swaps)
-        except (KeyError, TypeError, AttributeError) as e:
+        except (KeyError, TypeError, AttributeError, RecursionError, MemoryError) as e:
             os.close(lock)
             raise ValueError("it's damaged") from e
         except BaseException:
@@ -10449,116 +10456,88 @@ def ago(seconds: float) -> str:
     return "just now"
 
 
-class State(TypedDict):
-    """What's in the history file."""
-    order: str  # one of History.ORDERS
-    history: bool  # off means nothing gets counted
-    hosts: dict[str, dict[str, tuple[float, int]]]  # by config, then alias: when last used and how often
+Raw = Dict[str, Any]  # what json has for an object. Anybody can edit these files, so check every value
 
 
-class History:
-    """When each host was last used and how often, plus the order of the list.
+class Kept:
+    """A small JSON file of ours. Nothing in here raises, whatever is in it or in its place.
 
-    Only a convenience, so nothing in here raises. What can't be read counts as empty, and what can't
-    be written lasts until sshcfg quits. What does return a string says why it couldn't write, "" if it could.
+    What can't be read counts as empty, and what can't be written lasts until sshcfg quits. Entries we don't know stay in
+    there, a newer version may have put them in.
     """
-    ORDERS = ("file", "name", "recent")
+    MOST = 1 << 24  # bytes, more isn't ours
 
-    def __init__(self, config: str) -> None:
-        """Read what's there for this config. A missing or broken file just means no history."""
-        self.config = os.path.realpath(config)  # all configs share one file, this is our key in it
-        self.dir = state_dir()
-        self.path = os.path.join(self.dir, "state.json")
-        self.unsaved = False  # the file is behind on what we have
-        self.blind = False  # there's a file, but we couldn't read it. Writing would wipe what's in it
-        self.pending: list[Callable[[State], None]] = []  # what changed since, for when we can
-        self.data: State  # see _read() for what's in it
+    def __init__(self, path: str) -> None:
+        """Read what's there. It doesn't have to exist."""
+        self.path = path
+        self.trouble = ""  # why there's no using what's in it
+        self.blind = False  # because we can't read it. Then there's no writing over it either
+        self.pending: list[Callable[[Raw], object]] = []  # what changed since, for when it can be written
+        self.raw = self._load()
+
+    def _load(self) -> Raw:
+        """What's in the file now. Sets trouble if that's nothing we can use."""
+        self.trouble, self.blind = "", False
         try:
-            self.data = self._read()
-        except OSError:
-            self.blind, self.data = True, {"order": "file", "history": True, "hosts": {}}
-        self.chosen = self.data["order"]  # another window's choice shouldn't shuffle this one
+            st = os.stat(self.path)
+            if not stat.S_ISREG(st.st_mode):  # a fifo would hang
+                self.trouble, self.blind = "isn't a file", True
+                return {}
+            if st.st_size > self.MOST:
+                self.trouble = "is far too big"
+                return {}
+            with open(self.path, "rb") as f:
+                data = json.loads(f.read(self.MOST + 1))
+        except (FileNotFoundError, NotADirectoryError):
+            return {}
+        except OSError as e:
+            self.trouble, self.blind = f"can't be read: {e.strerror}", True
+            return {}
+        except (ValueError, RecursionError, MemoryError):
+            data = None
+        if not isinstance(data, dict):
+            self.trouble = "is damaged"
+            return {}
+        return data
 
-    @property
-    def on(self) -> bool:
-        """False once they turned history off. Then used() does nothing."""
-        return self.data["history"]
-
-    @property
-    def order(self) -> str:
-        """The order to show, one of ORDERS. Without history there's no recent, so that falls back to file."""
-        return self.chosen if self.on or self.chosen != "recent" else "file"
-
-    @property
-    def hosts(self) -> dict[str, tuple[float, int]]:
-        """This config's hosts by alias: when last used, in epoch seconds, and how often."""
-        return self.data["hosts"].get(self.config, {})
-
-    def _read(self) -> State:
-        """What's in the file, minus anything that doesn't look right. Always has all of it. OSError if there's one we
-        can't read."""
-        data = None
-        try:
-            if os.path.isfile(self.path):  # a fifo would hang
-                with open(self.path, "rb") as f:
-                    data = json.loads(f.read())
-        except FileNotFoundError:
-            pass
-        except (ValueError, RecursionError):
-            pass
-        data = data if isinstance(data, dict) else {}
-        saved = data.get("hosts")
-        hosts = {}
-        for config, entries in saved.items() if isinstance(saved, dict) else []:
-            good = {}
-            for alias, entry in entries.items() if isinstance(entries, dict) else []:
-                if isinstance(entry, list) and len(entry) == 2 and all(type(n) in (int, float) for n in entry) \
-                        and 0 < entry[0] < 1e11 and 0 < entry[1] < 1e11:
-                    good[alias] = entry[0], int(entry[1])
-            if good:
-                hosts[config] = good
-        order = data.get("order")
-        return {"order": order if order in self.ORDERS else "file", "history": data.get("history") is not False,
-                "hosts": hosts}
-
-    def _update(self, change: Callable[[State], None]) -> str:
+    def update(self, change: Callable[[Raw], object]) -> str:
         """Apply change to what's in the file now, another sshcfg may have written it. Returns what went wrong.
 
-        change edits the dict from _read() in place. It still counts for this session if writing fails.
+        change edits what it gets in place. It still counts for this session if writing fails, and goes in with the next
+        one that doesn't.
         """
         done = False
         try:
-            above = self.dir
+            folder = os.path.dirname(self.path)
+            above = folder
             while not os.path.lexists(above):
                 above = os.path.dirname(above)
             if os.geteuid() == 0 != os.stat(above).st_uid:
                 # sudo can keep HOME, and a file of root's in there would lock them out
                 raise OSError(errno.EPERM, "the folder belongs to another user")
-            make_dirs(self.dir)
-            with self._locked():
-                if self.blind or not self.unsaved:
-                    self.blind = True
-                    self.data = self._read()
-                    self.blind = False
-                    for earlier in self.pending:
-                        earlier(self.data)
-                    self.pending = []
-                change(self.data)
-                done = True
-                self._write(json.dumps(self.data, indent=1).encode())
-            self.unsaved = False
+            make_dirs(folder)
+            with self._locked(folder):
+                now = self._load()
+                if self.blind:
+                    raise OSError(errno.EACCES, self.trouble)
+                for earlier in self.pending:
+                    earlier(now)
+                change(now)
+                self.raw, done = now, True
+                self._write(json.dumps(now, indent=1).encode() + b"\n")
+            self.pending, self.trouble = [], ""
             return ""
         except OSError as e:
             if not done:
-                change(self.data)
-                self.pending += [change] * self.blind
-            self.unsaved = True
+                change(self.raw)
+            self.pending.append(change)
             return e.strerror or str(e)
 
+    @staticmethod
     @contextmanager
-    def _locked(self) -> Iterator[None]:
+    def _locked(folder: str) -> Iterator[None]:
         """Keep other sshcfgs out while we read and write. After 0.2 seconds it goes ahead without the lock."""
-        fd = os.open(self.dir, os.O_RDONLY)
+        fd = os.open(folder, os.O_RDONLY)
         try:
             for _ in range(20):
                 try:
@@ -10571,63 +10550,173 @@ class History:
             os.close(fd)
 
     def _write(self, data: bytes) -> None:
-        """Swap the whole file at once, so nobody reads half of one. OSError if that fails, the old one stays then."""
+        """Swap the whole file at once, so nobody reads half of one. OSError if that fails, the old one stays then.
+
+        A link stays one, it can lead to their dotfiles. A damaged file is kept next to it.
+        """
+        real = os.path.realpath(self.path)
         with signals_held():
-            fd, temp = tempfile.mkstemp(prefix=".state-", dir=self.dir)  # 0600
+            fd, temp = tempfile.mkstemp(prefix=".sshcfg-", dir=os.path.dirname(real))  # 0600
             try:
                 with os.fdopen(fd, "wb") as f:
                     f.write(data)
-                os.replace(temp, self.path)
+                if self.trouble:
+                    os.replace(real, f"{real}.broken")
+                elif os.path.exists(real):
+                    os.chmod(temp, stat.S_IMODE(os.stat(real).st_mode))
+                os.replace(temp, real)
             except BaseException:
                 with suppress(OSError):
                     os.unlink(temp)
                 raise
 
+
+def config_dir() -> str:
+    """Our folder for what they set. It may not exist yet."""
+    base = os.environ.get("XDG_CONFIG_HOME", "")
+    if not os.path.isabs(base):  # the spec says to ignore those
+        base = os.path.expanduser("~/.config")
+    return os.path.join(base, "sshcfg")
+
+
+class Settings(Kept):
+    """What they chose for sshcfg itself, the same for all configs. Not to be confused with what's in those."""
+    MOST = 1 << 20
+    CHOICES: dict[str, tuple[Any, ...]] = {  # the first is the default
+        "mouse": (True, False), "wheel": (True, False), "double_click": ("connect", "edit", "select"),
+        "order": ("file", "name", "recent"), "history": (True, False)}
+
+    def __init__(self, before: Kept) -> None:
+        """before is the history file. Older versions had the order and the history switch in there."""
+        super().__init__(os.path.join(config_dir(), "settings.json"))
+        self.before = before
+
+    def get(self, key: str) -> Any:
+        """A setting, its default if there's none or one that makes no sense."""
+        choices = self.CHOICES[key]
+
+        def fine(value: object) -> bool:  # 1 == True, but it's not what we write
+            return any(value == c and type(value) is type(c) for c in choices)
+        old = self.before.raw.get(key) if key in ("order", "history") else None
+        if key == "history" and (old is not None and old is not True or key not in self.raw and (self.trouble or self.before.trouble)
+                                 or key in self.raw and not fine(self.raw[key])):
+            return False  # they may have turned it off, and it's not ours to turn on again
+        return next((v for v in (self.raw.get(key), old) if fine(v)), choices[0])
+
+    def set(self, key: str, value: object) -> str:
+        """Change one. Returns what went wrong, "" if it's in the file. It counts for this session either way."""
+        old = {k: self.get(k) for k in ("order", "history")}  # their first time in this file, or it was damaged
+
+        def change(raw: Raw) -> None:
+            for k, v in old.items():
+                raw.setdefault(k, v)
+            raw[key] = value
+        return self.update(change)
+
+
+class History(Kept):
+    """When each host was last used and how often, plus the order of the list. Only a convenience."""
+    ORDERS = Settings.CHOICES["order"]
+
+    def __init__(self, config: str) -> None:
+        """Read what's there for this config. A missing or broken file just means no history."""
+        self.config = os.path.realpath(config)  # all configs share one file, this is our key in it
+        super().__init__(os.path.join(state_dir(), "state.json"))
+        self.settings = Settings(self)
+        self.chosen: str = self.settings.get("order")  # another window's choice shouldn't shuffle this one
+
+    @property
+    def on(self) -> bool:
+        """False once they turned history off. Then used() does nothing."""
+        return bool(self.settings.get("history"))
+
+    @property
+    def order(self) -> str:
+        """The order to show, one of ORDERS. Without history there's no recent, so that falls back to file."""
+        return self.chosen if self.on or self.chosen != "recent" else "file"
+
+    @property
+    def hosts(self) -> dict[str, tuple[float, int]]:
+        """This config's hosts by alias: when last used, in epoch seconds, and how often."""
+        return self.all_hosts(self.raw).get(self.config, {})
+
+    @staticmethod
+    def all_hosts(raw: Raw) -> dict[str, dict[str, tuple[float, int]]]:
+        """The same by config, minus anything that doesn't look right."""
+        saved = raw.get("hosts")
+        hosts = {}
+        for config, entries in saved.items() if isinstance(saved, dict) else []:
+            good = {}
+            for alias, entry in entries.items() if isinstance(entries, dict) else []:
+                if isinstance(entry, (list, tuple)) and len(entry) == 2 and all(type(n) in (int, float) for n in entry) \
+                        and 0 < entry[0] < 1e11 and 0 < entry[1] < 1e11:
+                    good[alias] = entry[0], int(entry[1])
+            if good:
+                hosts[config] = good
+        return hosts
+
+    def _change(self, change: Callable[[dict[str, dict[str, tuple[float, int]]]], object]) -> str:
+        """update() for just the hosts."""
+        def whole(raw: Raw) -> None:
+            """Also takes out what's in the settings by now."""
+            hosts = self.all_hosts(raw)
+            change(hosts)
+            raw["hosts"] = hosts
+            for key in ("order", "history"):
+                if key in self.settings.raw and not self.settings.pending and raw.get(key) in (None, self.settings.raw[key]):
+                    raw.pop(key, None)
+        return self.update(whole)
+
     def used(self, alias: str) -> None:
         """Count a connection to alias, now."""
-        def change(data: State) -> None:
-            """Count one more, unless another window switched the history off meanwhile."""
-            if data["history"]:
-                hosts = data["hosts"].setdefault(self.config, {})
-                hosts[alias] = time.time(), hosts.get(alias, (0, 0))[1] + 1
-        if self.on:
-            self._update(change)
+        def change(every: dict[str, dict[str, tuple[float, int]]]) -> None:
+            """Count one more."""
+            hosts = every.setdefault(self.config, {})
+            hosts[alias] = time.time(), hosts.get(alias, (0, 0))[1] + 1
+        # another window may have switched it off meanwhile
+        if self.on and Settings(self).get("history") and self._load().get("history") is not False:
+            self._change(change)
 
     def move(self, names: dict[str, str | None]) -> None:
         """After a save, move what we know to the new aliases. names is old to new, None forgets it.
 
         If the new one has a history they add up.
         """
-        def change(data: State) -> None:
+        def change(every: dict[str, dict[str, tuple[float, int]]]) -> None:
             """Carry the counts over to the new names. None as a new name forgets the host."""
-            hosts = data["hosts"].get(self.config, {})
+            hosts = every.get(self.config, {})
             taken = {new: hosts.pop(old) for old, new in names.items() if old in hosts}
             for new, (last, times) in taken.items():
                 if new:
                     other = hosts.get(new, (0, 0))
                     hosts[new] = max(last, other[0]), times + other[1]
             if not hosts:
-                data["hosts"].pop(self.config, None)
+                every.pop(self.config, None)
         if any(n in self.hosts for n in names):
-            self._update(change)
+            self._change(change)
 
     def sort(self, order: str) -> str:
         """Use this order from now on, here and in the next sshcfg. One of ORDERS."""
         self.chosen = order
-        return self._update(lambda data: data.update({"order": order}))
+        return self.settings.set("order", order)
 
     def clear(self) -> str:
         """Forget every host, other configs' too."""
-        return self._update(lambda data: data["hosts"].clear())
+        return self._change(lambda hosts: hosts.clear())
 
     def turn(self, on: bool) -> str:
         """Switch it on or off. Off forgets everything too. Returns what went wrong, like sort()."""
-        def change(data: State) -> None:
-            """Off also forgets every host, for all configs."""
-            data["history"] = on
+        error = self.settings.set("history", on)
+
+        def change(raw: Raw) -> None:
+            """Off is worth writing down twice, if the settings can't be."""
+            raw.pop("history", None)
             if not on:
-                data["hosts"].clear()
-        return self._update(change)
+                raw["hosts"] = {}
+                raw.update({"history": False} if error else {})
+        if on and not error and "history" not in self.raw:
+            return ""
+        return error or self.update(change) if on else self.update(change) or error
 
 
 # --- installing a key ---
@@ -10941,7 +11030,7 @@ class Bind(NamedTuple):
 
 # Every key of the screens that have ?, in footer order. Prompts, pickers and the rest name theirs at the bottom.
 # Screens: list, filter (typing one), marked (the list with hosts marked), move, form, edit (a form that isn't
-# read-only), find (typing in one), keys, failure, any
+# read-only), find (typing in one), keys, failure, settings, mouse and any (those are on all of them)
 KEYS = [
     Bind("list", "Hosts", "Enter", "Connect. Logging out brings you back here", "connect"),
     Bind("list", "Hosts", "W", "Connect another way: other user or key, one command, sftp, a forward"),
@@ -11036,6 +11125,13 @@ KEYS = [
     Bind("any", "Move around", "Ctrl-U, Ctrl-D", "Half a page up, down"),
     Bind("any", "Move around", "Home, End", "First, last"),
     Bind("list", "Move around", "Tab, Shift-Tab", "Next section, previous one"),
+    Bind("list", "sshcfg itself", ",", "Its settings: the mouse, the order of the list, recent hosts"),
+    Bind("settings", "Settings", "Enter, Space", "Change it"),
+    Bind("settings", "Settings", "Esc", "Back to the list"),
+    Bind("mouse", "With the mouse", "Click", "Select a row, press a hint at the bottom, put the cursor in a text"),
+    Bind("mouse", "With the mouse", "Double click", "The same as Enter"),
+    Bind("mouse", "With the mouse", "Wheel", "Scroll"),
+    Bind("mouse", "With the mouse", "Select text", "Hold Option in iTerm2, fn in Terminal, Shift nearly everywhere else"),
     Bind("any", "Anywhere", "?", "This help"),
     Bind("any", "Anywhere", "Ctrl-C", "Leave sshcfg, asks about unsaved changes"),
     Bind("any", "Anywhere", "Ctrl-L", "Redraw a garbled screen"),
@@ -11126,6 +11222,7 @@ class App:
     held: Press | None = None  # a key that came while the list got read again, menu() takes it next
     pulse: Callable[[], bool] | None = None  # key() runs it while it waits. True makes that return "", to draw again
     due = False  # pulse wanted that, but a key came first
+    no_mouse = False  # from the command line, whatever the settings say
     mouse = False  # whether we asked the terminal for clicks
     moused = 0.0  # when it last sent one
     event: tuple[str | int, int, int] | None = None  # down, up or a wheel, and where. key() leaves it for ask()
@@ -11153,6 +11250,10 @@ class App:
         self.note, self.note_good, self.note_bad = "", False, False  # set by message(), gone with the next key
         self.filter = "".join(c for c in filter if c.isprintable())  # as if they'd typed it after /
         self.recent = History(store.path)
+        odd = [f"{tilde(file.path)} {file.trouble}, so sshcfg goes on without it." for file in (self.recent.settings, self.recent)
+               if file.trouble]
+        if odd:
+            self.message(" ".join(odd + ["It doesn't keep track of which hosts you use until you turn that on under a comma."] * (not self.recent.on)))
         # each file at the last save by id(), to tell what got renamed or deleted since
         self.as_saved = {id(self.doc): list(self.doc.lines)}
         self.errors = 0  # reads in a row without a key, too many mean the terminal is gone
@@ -11805,9 +11906,13 @@ class App:
             curses.flushinp()
         self.mouse = wanted
 
+    def setting(self, key: str) -> Any:
+        """One of theirs for sshcfg itself, see Settings."""
+        return self.recent.settings.get(key) if self.recent else Settings.CHOICES[key][0]
+
     def wants_mouse(self) -> bool:
         """Whether they want clicks to come to us."""
-        return True
+        return not self.no_mouse and bool(self.setting("mouse"))
 
     @contextmanager
     def unfinished(self) -> Iterator[None]:
@@ -11877,7 +11982,7 @@ class App:
         the button: that's when the terminal is done talking, and ssh may be next.
         """
         if isinstance(what, int):
-            return what
+            return what if self.setting("wheel") else None
         if what == "up":
             armed, self.armed = self.armed, None
             if armed and armed[1] == y and armed[2] <= x < armed[3]:
@@ -12397,7 +12502,7 @@ class App:
 
     def show_help(self, *screens: str) -> None:
         """What works on these screens, named as in KEYS, and what the marks mean."""
-        screens += "any",
+        screens += "any", "mouse"
         groups: dict[str, list[tuple[str, str]]] = {}
         for b in KEYS:
             if b.screen in screens and (b.keys, b.does) not in groups.setdefault(b.group, []):
@@ -18584,7 +18689,7 @@ class App:
         history = self.recent
         assert history
         orders = [("file", "As in the file"), ("name", "By name")] + [("recent", "Recently used first")] * history.on
-        other = [("clear", "Forget recent hosts...")] * any(history.data["hosts"].values()) + \
+        other = [("clear", "Forget recent hosts...")] * any(history.all_hosts(history.raw).values()) + \
             ([("off", "Turn history off...")] if history.on else [("on", "Turn history on...")])
         keep = f"sshcfg keeps which hosts you connect to from here, when and how often, in {tilde(history.path)}. " \
             "Nothing else, and it never leaves this machine." if history.on else \
@@ -18594,23 +18699,101 @@ class App:
         if picked is None:
             return
         what = (orders + other)[picked][0]
-        if what in ("clear", "off"):
+        if what in ("clear", "off", "on"):
+            self.switch_history(what)
+        else:
+            self.sort_by(what)
+
+    def sort_by(self, order: str) -> None:
+        """Change the order of the list, and say so."""
+        assert self.recent
+        self.settled({"file": "Sorted as in the file.", "name": "Sorted by name.",
+                      "recent": "Recently used hosts go first." if self.recent.hosts else
+                      "Nothing used yet. Hosts you connect to from now on go first."}[order], self.recent.sort(order))
+
+    def switch_history(self, what: str) -> None:
+        """Turn the history on or off, or clear it. Asks before anything gets lost."""
+        assert self.recent
+        if what != "on":
             title = "Forget recent hosts?" if what == "clear" else "Turn history off?"
             lines: list[Text] = ["Forgets when and how often you used each host, for every config."]
             yes = "forget them" if what == "clear" else "turn off"
             if self.confirm(title, lines, {"y": yes, "n": "cancel"}) == "n":
                 return
-        error = history.clear() if what == "clear" else history.turn(what == "on") if what in ("on", "off") else \
-            history.sort(what)
-        done = {"file": "Sorted as in the file.", "name": "Sorted by name.",
-                "recent": "Recently used hosts go first." if history.hosts else
-                "Nothing used yet. Hosts you connect to from now on go first.",
-                "clear": "Forgot them.", "off": "History is off and forgotten. O turns it back on.",
-                "on": "History is on. Hosts you connect to from now on are remembered."}[what]
+        if what == "clear":
+            self.settled("Forgot them.", self.recent.clear(), self.recent.path)
+        else:
+            error = self.recent.turn(what == "on")
+            self.settled("History is on. Hosts you connect to from now on are remembered." if what == "on" else
+                         "History is off and forgotten. O turns it back on.", error)
+
+    def settled(self, done: str, error: str, path: str = "") -> None:
+        """Say what a change to our own settings did, and if it won't last. path is the file, if it isn't the settings."""
+        assert self.recent
         if error:
-            self.message(f"{done} But only until you quit, can't write {tilde(history.path)}: {error}")
+            self.message(f"{done} But only until you quit, can't write {tilde(path or self.recent.settings.path)}: {error}")
         else:
             self.message(done, good=True)
+
+    def show_settings(self) -> None:
+        """What a comma opens: the settings of sshcfg itself."""
+        assert self.recent
+        history, own = self.recent, self.recent.settings
+        clicks = {"connect": "connects", "edit": "opens its settings", "select": "only selects it"}
+        orders = {"file": "as in the file", "name": "by name", "recent": "recently used first"}
+        at = 0
+        with self.layer():
+            while True:
+                def switch(key: str) -> Text:
+                    """Yes or no, like in the forms."""
+                    return [("[*] yes" if own.get(key) else "[ ] no", curses.A_BOLD)]
+                rows: list[tuple[str, str, Text, str]] = [
+                    ("mouse", "Mouse", switch("mouse"),
+                     "Click to select, double click for what Enter does, and the wheel scrolls. While it's on, hold a key to select text "
+                     "with the mouse: Option in iTerm2, fn in Terminal, Shift nearly everywhere else. Off gives you that back without a key."),
+                    ("double_click", "Double click on host", [(clicks[own.get("double_click")], curses.A_BOLD)],
+                     "What it does in the host list. Everywhere else it's the same as Enter."),
+                    ("wheel", "Wheel scrolls", switch("wheel"), "Whether the wheel moves through lists and long texts."),
+                    ("order", "Order of the list", [(orders[history.order], curses.A_BOLD)],
+                     "How the host list is sorted. It never changes the file. O in the list does the same."),
+                    ("history", "Remember recent hosts", [("[*] yes" if history.on else "[ ] no", curses.A_BOLD)],
+                     f"Which hosts you connect to from here, when and how often. It's in {tilde(history.path)} and never leaves this "
+                     "machine. No also forgets what's there.")]
+                items = [Item([(pad(label, LABEL - 1) + " ", 0), *([(value, 0)] if isinstance(value, str) else value)], "", label, help,
+                              tail=[("  off for now, by --no-mouse", self.warn)] if key == "mouse" and self.no_mouse else "")
+                         for key, label, value, help in rows]
+
+                def paint(item: Item | None) -> tuple[int, int, int, int]:
+                    """The screen around the list."""
+                    y, height = self.frame("Settings of sshcfg itself", "Enter change  Esc back" + HELP, f"Saved in {tilde(own.path)}",
+                                           item.caption if item else "", item.help if item else "", 3)
+                    return y, 1, height, self.scr.getmaxyx()[1] - 2
+
+                at, pressed = self.menu(items, paint, at)
+                if pressed == ESC:
+                    return
+                if pressed == "?":
+                    self.show_help("settings")
+                if pressed not in ENTER and pressed != " ":
+                    continue
+                key = rows[at][0]
+                if key == "history":
+                    self.switch_history("off" if history.on else "on")
+                elif key in ("mouse", "wheel"):
+                    on = not own.get(key) or key == "mouse" and self.no_mouse
+                    self.no_mouse = self.no_mouse and key != "mouse"
+                    self.settled(f"{'The mouse' if key == 'mouse' else 'The wheel'} is {'on' if on else 'off'}.", own.set(key, on))
+                    self.reports(True)
+                else:
+                    names = clicks if key == "double_click" else {k: v for k, v in orders.items() if k != "recent" or history.on}
+                    now = own.get(key) if key == "double_click" else history.order
+                    picked = self.choose(rows[at][1], [v[0].upper() + v[1:] for v in names.values()], list(names).index(now), rows[at][1], rows[at][3])
+                    if picked is None:
+                        continue
+                    if key == "order":
+                        self.sort_by(list(names)[picked])
+                    else:
+                        self.settled(f"A double click on a host {list(names.values())[picked]} now.", own.set(key, list(names)[picked]))
 
     def section(self, row: Row) -> str:
         """The title a row goes under when nothing is ranked. Empty for the config's own hosts."""
@@ -18753,7 +18936,11 @@ class App:
                                  else f"{tilde(row.source or self.config.target)} changed on disk, so that key did nothing.")
                 continue
             self.focus = row
-            if key in ENTER:
+            if key in ENTER and self.doubled and row and self.setting("double_click") != "connect":
+                typing = False
+                if self.setting("double_click") == "edit":
+                    self.open_row(row)
+            elif key in ENTER:
                 typing = False
                 if row:
                     self.connect(row)
@@ -18836,6 +19023,8 @@ class App:
             self.in_file(row.doc, partial(self.delete, row))
         elif key == "o":
             self.pick_order()
+        elif key == ",":
+            self.show_settings()
         elif key == "r" and self.marked():
             self.with_marked(self.share_marked)
         elif key == "r":
@@ -20124,7 +20313,8 @@ examples:
   sshcfg --check                look for mistakes, for a git hook say
 
 --check exits with 0 if ssh accepts the config, 1 if it doesn't, and 2 if it
-couldn't be checked. Inside sshcfg, ? shows the keys.
+couldn't be checked. Inside sshcfg, ? shows the keys and a comma its settings.
+Those are in ~/.config/sshcfg/settings.json, or under $XDG_CONFIG_HOME.
 """
 
 
@@ -20139,6 +20329,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--long", action="store_true",
                         help="with --list: alias, address, user and key, separated by tabs")
     parser.add_argument("--check", action="store_true", help="print what ssh rejects in the config")
+    parser.add_argument("--no-mouse", action="store_true", help="leave the mouse to the terminal this time")
     parser.add_argument("--version", action="version", version=f"sshcfg {VERSION}")
     args = parser.parse_args(argv)
     if args.list and args.check:
@@ -20220,7 +20411,7 @@ def main(argv: list[str] | None = None) -> int:
             """The interface, once curses is up."""
             nonlocal app
             app = App(scr, store, config, agreed, vetted=vetted)
-            app.checked = app.checked and checked
+            app.checked, app.no_mouse = app.checked and checked, args.no_mouse
             app.run(" ".join(args.filter))
         curses.setupterm()
         if not curses.tigetstr("cup"):  # it would take keys and show nothing

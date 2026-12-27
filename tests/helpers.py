@@ -313,7 +313,7 @@ class Tui:
         self.log = os.path.join(home, "ssh.log")
         ours = {k: v for k, v in os.environ.items() if k not in ("NO_COLOR", "COLORFGBG", "COLORTERM")}
         env = {**ours, "HOME": home, "TERM": "vt100", "FAKE_LOG": self.log, "LC_ALL": UTF8,
-               "XDG_STATE_HOME": os.path.join(home, "state"),
+               "XDG_STATE_HOME": os.path.join(home, "state"), "XDG_CONFIG_HOME": os.path.join(home, "config"),
                "PATH": path_dir + ":/usr/bin:/bin:/usr/sbin:/sbin",
                # these lead to the real shell history
                "HISTFILE": "", "ZDOTDIR": "", "XDG_DATA_HOME": "", "SSH_AUTH_SOCK": "",

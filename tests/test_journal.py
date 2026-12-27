@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import errno
 import itertools
+import json
 import os
 import random
 import signal
@@ -334,6 +335,49 @@ class KilledTests(JournalCase):
             os.rename(self.journal, f"{self.dir}/{name}")
             self.assertIsNone(self.find())
             os.rename(f"{self.dir}/{name}", self.journal)
+
+    def test_damaged_ones_never_get_to_the_config(self):
+        rng = random.Random(8)
+        stores = self.stores()
+        m.Journal.start(stores[-1][0], [m.Swap(s.target, OLD[n].encode(), NEW[n].encode(), 0o600) for n, (s, _) in zip(ORDER, stores)]).release()
+        write(f"{self.dir}/{ORDER[0]}", NEW[ORDER[0]])  # it died after the first
+        good, files = read(self.journal), self.now()
+        found = self.find()
+        self.assertTrue(found)
+        found.release()
+        for n in range(600):
+            data = bytearray(good.encode())
+            at = rng.randrange(len(data))
+            how = rng.randrange(5)
+            if how == 0:
+                del data[at:]
+            elif how == 1:
+                data[at] ^= 1 << rng.randrange(8)
+            elif how == 2:
+                del data[at:at + rng.randint(1, 40)]
+            elif how == 3:
+                data[at:at] = rng.choice([b"[" * 99999, b"\xff", b"null", b'"', b"}"])
+            else:
+                data[at:at + 4] = b"QUJD"
+            if json.loads(good) == self.parsed(bytes(data)):
+                continue
+            write(self.journal, bytes(data))
+            try:
+                found = self.find()
+            except (ValueError, OSError):
+                continue
+            if found:
+                found.release()
+            self.fail(f"took it: {bytes(data)[:300]!r}")
+        self.assertEqual(self.now(), files)
+
+    @staticmethod
+    def parsed(data: bytes) -> object:
+        """None if it isn't JSON."""
+        try:
+            return json.loads(data)
+        except (ValueError, RecursionError):
+            return None
 
     def test_not_ours_or_broken(self):
         path = self.journal
