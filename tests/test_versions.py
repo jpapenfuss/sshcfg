@@ -33,7 +33,7 @@ class ConfigTests(unittest.TestCase):
                     "fine": [], "unknown option": [(2, "Bad configuration option: bogus")],
                     "bad number": [(2, "Bad number." if version == "7.6" else "Bad port 'x'.")],
                     "bad choice": [(2, 'unsupported option "maybe".')],
-                    "loop": [] if old else [(None, "jumphost loop via a")],
+                    "loop": [],  # P has that, and only this one host is out of reach
                     "bad include": [(None, "/d/inc: line 2: Bad configuration option: bogus")]}.items():
                 with self.subTest(version, name=name):
                     self.assertEqual(self.judge(version, name), want)

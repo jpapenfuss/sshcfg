@@ -224,7 +224,7 @@ class ReadTests(unittest.TestCase):
         f = read(hello() + AUTH + "Permissions 0644 for '/k/my id' are too open.\n"
                  'Load key "/k/my id": bad permissions\n' + denied())
         self.assertEqual(f.kind, "permissions")
-        self.assertIn(r"chmod 600 /k/my\ id", words(f)[1][0].help)
+        self.assertIn(r"chmod 600 /k/my\ id", words(f, identityfile="/k/my id")[1][0].help)
 
     def test_algorithms(self):
         for what, option in (("key exchange method", "KexAlgorithms"), ("host key type", "HostKeyAlgorithms"),

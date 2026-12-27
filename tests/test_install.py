@@ -92,7 +92,8 @@ class OptionTests(unittest.TestCase):
 
     def test_passwords_switched_off(self):
         on = {"passwordauthentication": ["yes"], "kbdinteractiveauthentication": ["no"]}
-        self.assertEqual(m.allow_password(on), [])
+        self.assertEqual(m.allow_password(on), ["-o", "KbdInteractiveAuthentication=yes"])
+        self.assertEqual(m.allow_password({k: ["yes"] for k in on}), [])
         off = {"passwordauthentication": ["no"], "kbdinteractiveauthentication": ["no"]}
         self.assertIn("PasswordAuthentication=yes", m.allow_password(off))
         self.assertIn("PreferredAuthentications=publickey,keyboard-interactive,password",
@@ -296,6 +297,12 @@ class DirectTests(InstallCase):
         t.send("y", "too old")
         t.send("i", "id_work is on web1 now")
         self.assertEqual((self.copies(), self.installed()), ([], self.pub))
+
+    def test_one_kind_of_password_off_is_enough(self):
+        self.assertEqual(m.allow_password({"passwordauthentication": ["no"], "kbdinteractiveauthentication": ["yes"]}),
+                         ["-o", "PasswordAuthentication=yes"])
+        self.assertIn("PreferredAuthentications=publickey,keyboard-interactive,password",
+                      m.allow_password({"preferredauthentications": ["publickey,keyboard-interactive"]}))
 
     def test_a_certificate_could_fool_it(self):
         self.copier()

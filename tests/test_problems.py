@@ -697,20 +697,17 @@ class ScreenTests(EditCase):
             t.send(key, "ssh refuses to connect to a name with & in it. Rename R&D")
             t.send("\x1b", "Q quit")
 
-    @since(8, 6)
-    def test_rejected_without_a_line(self):
+    def test_jumping_through_itself(self):
         t = self.edit("a", "Host a\n  User x\n")
         self.pick(t, "Jump through")
         t.wait_for("Somewhere else...")
         t.send("\r", "Enter accept")
         self.type(t, "a")
-        t.wait_for("ssh doesn't accept this")
-        t.send("a", "> Jump through a")
-        t.send("\x1b", "2 problems. Press P")
-        t.send("p", "ssh rejects this")
-        self.pick(t, "a jumphost loop")
-        t.wait_for("> Alias a")
-        t.send("\x1b", "Enter go to it")
+        t.wait_for("ssh can't connect like that: a jumps through itself")
+        t.send("\x1b", "1 problem. Press P")
+        t.send("s", "Save these changes?")  # only that host is out of reach, that's no reason to block the rest
+        t.send("n", "Q quit")
+        t.send("p", "a jumps through itself")
         self.pick(t, "a jumps through itself")
         t.wait_for("> Jump through a")
         t.send("x", "U brings it back")

@@ -140,6 +140,54 @@ class SaysTests(unittest.TestCase):
         self.assertEqual((f.kind, f.said), ("variable", "vdollar_percent_expand: env var ${NOPE} has no value"))
         self.assertIn("isn't set", title)
 
+    def test_things_a_server_can_say(self):
+        # any of these used to end the program
+        met = "debug1: Remote protocol version 2.0, remote software version x\ndebug1: Authenticating to h:22 as 'u'\n"
+        f = read(met + "u@h: Permission denied ().\n")
+        self.assertTrue(f.shut)
+        self.assertIn("lets nobody in", m.advise(f, lambda key: "", "")[0])
+        for text in ("Unable to negotiate with 1.1.1.1 port 22: no matching cipher found. Their offer: \n",
+                     "ssh: connect to host a port 22: \n", "ssh: Could not resolve hostname a: \n"):
+            f = read(text)
+            self.assertTrue(m.advise(f, lambda key: "", "")[0], text)
+
+    def test_revoked_by_a_file(self):
+        met = "debug1: Authenticating to h:22 as 'u'\n"
+        f = read(met + "Host key ED25519 SHA256:abc revoked by file /r\nHost key verification failed.\n")
+        self.assertEqual(f.kind, "revoked")
+        f = read(met + "Error checking host key ED25519 SHA256:abc in revoked keys file /r: No such file or directory\n"
+                 "Host key verification failed.\n")
+        self.assertEqual((f.kind, m.advise(f, lambda key: "", "")[2][0].key), ("revokes", "revokedhostkeys"))
+
+    def test_only_our_own_keys_get_a_command(self):
+        f = read("debug1: Authenticating to h:22 as 'u'\nPermissions 0644 for '/etc/passwd' are too open.\nu@h: Permission denied (publickey).\n")
+        said = " ".join(t.help for t in m.advise(f, lambda key: "", "")[2])
+        self.assertNotIn("passwd", said + " ".join(m.advise(f, lambda key: "", "")[1][:1]))
+        self.assertIn("chmod 600 /etc/passwd", m.advise(f, lambda key: "/etc/passwd" * (key == "identityfile"), "")[2][0].help)
+
+    def test_rsa_that_never_works(self):
+        no = "Skipping"
+        log = ("debug1: Authenticating to h:22 as 'u'\ndebug1: kex_ext_info_client_parse: server-sig-algs=<ssh-ed25519>\n"
+               "debug1: send_pubkey_test: no mutual signature algorithm\nu@h: Permission denied (publickey).\n")
+        f = read(log)
+        self.assertEqual((f.old_rsa, f.no_rsa), (False, True), no)
+        self.assertNotIn("ssh-rsa", " ".join(t.help for t in m.advise(f, lambda key: "", "")[2]))
+        f = read(log.replace("<ssh-ed25519>", "<ssh-ed25519,ssh-rsa>"))
+        self.assertEqual((f.old_rsa, f.no_rsa), (True, False))
+        f = read('debug1: Authenticating to h:22 as \'u\'\nload pubkey "/k": Invalid key length\ndebug1: Trying private key: /k\n'
+                 "debug1: No more authentication methods to try.\nu@h: Permission denied (publickey).\n")
+        self.assertEqual((f.short, f.locked), (("/k",), ()))
+
+    def test_a_certificate_without_its_key(self):
+        f = read('debug1: Authenticating to h:22 as \'u\'\nLoad key "/k-cert.pub": invalid format\nu@h: Permission denied (publickey).\n')
+        title, why, _ = m.advise(f, lambda key: "", "")
+        self.assertNotIn("wrong half", title)
+        self.assertIn("no key that goes with it", " ".join(why))
+
+    def test_a_socket_path_ssh_cant_even_look_for(self):
+        self.assertIn("ssh gives up", m.socket_trouble({"controlpath": ["/tmp/" + "x" * 110]}))
+        self.assertEqual(m.socket_trouble({"controlpath": ["/tmp/" + "x" * 90]}), "")
+
     def test_git_servers(self):
         f = read("debug1: Authenticating to github.com:22 as 'git'\ndebug1: Offering public key: /k ED25519 SHA256:x explicit\n"
                  "git@github.com: Permission denied (publickey).\n")
@@ -319,6 +367,47 @@ exec {shutil.which("ssh")} "$@"
         self.type(t, "6")
         t.wait_for("> Port 6")
         self.assertNotIn("Not checked by ssh", t.redraw())
+
+
+class AroundTests(EditCase):
+    """What an edit does to everything around it."""
+
+    def test_a_loop_doesnt_lock_the_config(self):
+        t = self.edit("gw", "Host gw\n  ControlPath ~/.ssh/s-%C\nHost web\n  HostName 10.0.0.1\nHost *\n  ProxyJump gw\n")
+        self.pick(t, "User")
+        t.wait_for("Enter")
+        self.type(t, "admin")
+        t.wait_for("> User admin")
+        self.save(t)
+
+    def test_restoring_everything_keeps_the_marks(self):
+        t = self.start("Host a\n  Port 1\nHost b\n  Port 2\nHost c\n  Port 3\n")
+        self.pick(t, "c", "d")
+        t.send("y", "eleted")
+        self.save(t)
+        t.send("*", "2 marked")
+        t.send("b", "backups")
+        t.send("\r", "Y restore")
+        t.send("y", "2 marked")
+        t.wait_for("c")
+
+    def test_v_names_the_real_reason(self):
+        t = self.edit("a", "Host a\n  Port 1\n")
+        self.pick(t, "Address")
+        self.type(t, "x-%z")
+        t.wait_for("ssh doesn't accept this")
+        t.send("a", "> Address x-%z")
+        t.send("v", "unknown key %z")
+        self.assertNotIn("Pseudo-terminal", t.redraw())
+
+    def test_redo_selects_what_came_back(self):
+        t = self.start("Host a\n  User x\nHost b")
+        t.send("a", "Enter accept")
+        self.type(t, "n")
+        t.send("\x1b", "Q quit")
+        t.send("u", "Undid")
+        t.send("\x12", "Redid")
+        self.assertIn("> n", t.redraw())
 
 
 class RightAlreadyTests(EditCase):
