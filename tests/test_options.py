@@ -6,7 +6,7 @@ import shutil
 import tempfile
 import unittest
 
-from helpers import Tui, fake_ssh, load, since
+from helpers import Tui, fake_ssh, load, since, ssh_has
 from test_edit import EditCase
 
 m = load()
@@ -73,6 +73,8 @@ class RealSshTests(unittest.TestCase):
                 m.means(widget, value)  # raises if we'd question it
                 lines.append(f"{m.MORE[key].name} {m.App.spelled(value, widget)}")
         self.assertGreater(len(lines), 200)
+        if not ssh_has("IPQoS=le"):  # the form says so too
+            lines.remove("IPQoS le")
         said = judge(lines)
         unknown = {ln.split()[0] for ln, s in zip(lines, said) if s == m.UNKNOWN}
         self.assertLess(len(unknown), 30)  # unverified here, not wrong. But most have to be checked
@@ -96,7 +98,7 @@ class RealSshTests(unittest.TestCase):
             if not known:
                 continue  # this ssh can't list them, then it's a text field
             self.assertTrue(own, key)
-            lines = [f"{name} {sign}{n}" for sign in ("+", "-", "^", "") for n in known]
+            lines = [f"{name} {sign}{n}" for sign in ("+", "-", "") + ("^",) * m.puts_first() for n in known]
             self.assertEqual([(ln, s) for ln, s in zip(lines, judge(lines)) if s and s != m.UNKNOWN], [])
 
     def test_a_fatal_line_hides_nothing_behind_it(self):
@@ -111,7 +113,7 @@ class RealSshTests(unittest.TestCase):
         known, own = m.ssh_algorithms("ciphers")
         if not known:
             self.skipTest("ssh -Q doesn't work")
-        for value in ("", "+aes128-cbc", "-aes*", "^aes256-ctr", "aes256-ctr,aes128-ctr"):
+        for value in ("", "+aes128-cbc", "-aes*", "aes256-ctr,aes128-ctr") + ("^aes256-ctr",) * m.puts_first():
             run = m._ssh_g(["-F", "/dev/null"] + ["-o", f"Ciphers={value}"] * bool(value) + ["--", "127.0.0.1"])
             real = next(ln.split()[1].split(",") for ln in run.stdout.splitlines() if ln.startswith("ciphers "))
             self.assertEqual(m.algorithms_used(value, own, known), real, value)

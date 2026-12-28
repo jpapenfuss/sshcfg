@@ -105,7 +105,7 @@ class AddOptionTests(EditCase):
         self.type(t, name)
         t.wait_for(expect)
         self.type(t, value)
-        t.wait_for(value)
+        t.wait_for(value.partition(" #")[0])  # the row leaves a comment out
 
     @since(8, 6)
     def test_edits_the_line_that_counts(self):
@@ -384,7 +384,8 @@ class Fuzz:
             r = subprocess.run(["ssh", "-G", "-F", path, "--", alias], stdin=subprocess.DEVNULL,
                                capture_output=True)
             assert r.returncode == 0, r.stderr.decode()
-            return r.stdout.decode("utf-8", "surrogateescape").splitlines()
+            # the ssh in macOS 15 has no name for yes
+            return r.stdout.replace(b"\ncompression UNKNOWN\n", b"\ncompression yes\n").decode("utf-8", "surrogateescape").splitlines()
 
         d, block, alias, want = self.check
         # hosts we didn't touch get what they always got

@@ -326,7 +326,7 @@ class StandInTests(unittest.TestCase):
         with self.assertRaises(m._BadInclude):
             self.stand_in("Include a\n", {a: "Include a\nHost x\n"})
 
-    @since(9, 2)
+    @since(9, 4)  # Tag
     def test_ssh_says_the_same_as_after_saving(self):
         for seed in range(25):
             rnd = random.Random(seed)

@@ -279,7 +279,8 @@ class RealTests(unittest.TestCase):
               + f"changed {pub['bad']}\n")
         for name, passwords in (("sshd", "no"), ("pw", "yes")):
             write(f"{d}/{name}.conf", f"HostKey {d}/host\nAuthorizedKeysFile {d}/allowed\nStrictModes no\nUsePAM no\n"
-                  f"PasswordAuthentication {passwords}\nKbdInteractiveAuthentication no\nPidFile none\n")
+                  f"PasswordAuthentication {passwords}\nKbdInteractiveAuthentication no\n"
+                  "ChallengeResponseAuthentication no\nPidFile none\n")  # before 8.7 that's one of its own
 
     def host(self, name: str, key: str = "good", conf: str = "sshd", more: str = "") -> str:
         """Config for a host that starts a real sshd. key is the one to log in with, conf the sshd's config."""

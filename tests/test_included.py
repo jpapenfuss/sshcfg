@@ -911,7 +911,9 @@ class CutOffTests(IncludedCase):
         self.cut(third=True)
         write(os.path.join(self.home, "more"), "Host by-hand\n")
         t = self.start(None, "Finish the save, or take it back?")
-        t.send("f\r", "Done, everything is saved, except for ~/more.")
+        t.send("f\r")
+        # the list is right behind it
+        t.until(lambda: b"Done, everything is saved, except for ~/more." in t.out, "doesn't say")
 
     @no_root
     def test_one_file_cant_be_read_now(self):

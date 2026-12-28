@@ -9,7 +9,7 @@ import time
 import unittest
 from unittest import mock
 
-from helpers import SCRIPT, Tui, doc, load, write
+from helpers import SCRIPT, Tui, doc, load, since, write
 from test_edit import EditCase
 from test_failed import HELLO, HUNG_UP, JUMP, START, hello, read, words
 from test_problems import Case
@@ -39,6 +39,7 @@ class SeveralValuesTests(unittest.TestCase):
 
 class LoopTests(Case):
     @unittest.skipUnless(loops("Host b\n  ProxyJump b\n", "b"), "this ssh doesn't look for loops")
+    @since(8, 7)  # 8.0 doesn't care whether the user is another
     def test_agrees_with_ssh(self):
         gw = "Host gw\n  HostName 203.0.113.1\n"
         for text, name in (
