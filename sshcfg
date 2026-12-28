@@ -3579,6 +3579,38 @@ def key_head(path: str) -> bytes:
     return more[late.start():][:100] if late else head
 
 
+def public_inside(path: str) -> PublicKey | None:
+    """The public half of a private key, from the key itself. Works for locked ones too.
+
+    A .pub can be a copy of the wrong one, this can't. None if it's in one of the old formats, those don't have it.
+    """
+    if not os.path.isfile(path):  # opening a fifo would hang
+        return None
+    try:
+        with open(path, "rb", buffering=0) as f:
+            text = f.read(1 << 14)
+    except OSError:
+        return None
+    found = re.search(rb"^-----BEGIN OPENSSH PRIVATE KEY-----\s+([\w+/=\s]+)", text, re.M | re.A)
+    body = re.sub(rb"\s", b"", found[1]) if found else b""
+    try:
+        data = base64.b64decode(body[:len(body) // 4 * 4])
+    except (binascii.Error, ValueError):
+        return None
+    if not data.startswith(b"openssh-key-v1\0"):
+        return None
+    at, parts = 15, []
+    for n in range(4):  # cipher, kdf, its options, then how many keys there are and the first one
+        at += 4 * (n == 3)
+        size = int.from_bytes(data[at:at + 4], "big")
+        parts.append(data[at + 4:at + 4 + size])
+        at += 4 + size
+    if at > len(data):
+        return None
+    name = (key_parts(parts[3]) or [b""])[0].decode("ascii", "replace")
+    return read_public(f"{name} {base64.b64encode(parts[3]).decode()}")
+
+
 def key_damage(path: str, head: bytes) -> str:
     """What copying did to a private key that keeps ssh from reading it. Empty if we see nothing. head is key_head()'s.
 
@@ -3668,7 +3700,9 @@ class KeyFile:
     path: str | None  # the real one. None if it isn't a whole path or only ssh knows
     uses: dict[tuple[bool, str], KeyUse]  # by whether it's a single host, and name
     head: bytes = b""  # see key_head()
-    public: PublicKey | None = None
+    public: PublicKey | None = None  # from the key itself if it says, or else its .pub
+    sure: bool = False  # it's from the key itself
+    swapped: bool = False  # and its .pub belongs to another key
     standard: bool = False  # ssh tries it for hosts without a key
     maybe: bool = False  # something only ssh can follow may give those hosts one after all
     half: bool = False  # the config names its .pub
@@ -3690,6 +3724,16 @@ class KeyFile:
     def serious(self) -> bool:
         """Whether its state means ssh can't use it, and not only that it's odd."""
         return self.state not in ("", "can't tell", "only the .pub")
+
+    def look(self) -> None:
+        """Fill in public, sure and swapped."""
+        path = self.path or ""
+        self.public = load_public(path if path.endswith(".pub") else path + ".pub")
+        own = public_inside(path)
+        self.sure = own is not None
+        self.swapped = bool(own and self.public and own.text != self.public.text)
+        if own and (self.swapped or not self.public):
+            self.public = own  # the .pub's is better if they agree, it has the comment
 
     def judge(self) -> None:
         """Fill in state, why and fixable from what the file is like. Never opens it."""
@@ -3739,7 +3783,9 @@ class KeyFile:
 def _key_file(path: str) -> KeyFile:
     """The row for a private key, nobody uses it yet."""
     # % means something to ssh
-    return KeyFile(tilde(path).replace("%", "%%"), path, {}, key_head(path), load_public(path + ".pub"))
+    key = KeyFile(tilde(path).replace("%", "%%"), path, {}, key_head(path))
+    key.look()
+    return key
 
 
 def private_files(ssh_dir: str) -> dict[str, KeyFile]:
@@ -3793,7 +3839,7 @@ def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row
             key = keys[whole or value] = KeyFile(spelled, whole, {})
             if whole:
                 key.head = key_head(whole)
-                key.public = load_public(whole if whole.endswith(".pub") else whole + ".pub")
+                key.look()
         if not each:
             known[value] = key
         return key
@@ -12470,6 +12516,7 @@ class App:
         size = max(cells(clean(i.text)) for i in items if isinstance(i.text, str)) + 4, len(items)
         at, find, typing = current or 0, "", False
         was = at  # before the search
+        lead = ""  # a j or k that starts find, or it only moved
 
         def starts(option: str, text: str) -> bool:
             """Whether text looks like the start of that option. An address has to match from its beginning, or
@@ -12478,10 +12525,19 @@ class App:
             return name.lower().startswith(text.lower()) or not re.search("[.:@,]", text) and bool(
                 re.search(r"(?<![^\W_])" + re.escape(text), name, re.I))
 
+        def having(text: str) -> list[int]:
+            """The options with all the words in it."""
+            words = text.lower().split()
+            return [i for i, o in enumerate(options) if all(w in o.lower() for w in words)]
+
         with self.layer(caption, help):
             while True:
-                words = find.lower().split()
-                shown = [i for i, o in enumerate(options) if all(w in o.lower() for w in words)]
+                shown = having(find)
+                rest = find[len(lead):] if lead and find.startswith(lead) else ""
+                if rest and not shown and having(rest):  # so it did only move
+                    shown = having(rest)
+                    if free is None:  # with free it can still be the start of something new
+                        find = rest
                 own = free is not None and typing and bool(find.strip()) and find.strip() not in options
                 footer = "Enter select  Esc show all" if typing else \
                     "Enter select  " + ("/ find  " if len(items) > 8 else "") + "Esc cancel"
@@ -12506,14 +12562,14 @@ class App:
                     if self.typed(find, key) != find:  # a resize ends up here too
                         find, at = self.typed(find, key), 0
                 elif key == "/":
-                    was, at, typing = at, 0, True
+                    was, at, typing, lead = at, 0, True, ""
                 elif isinstance(key, str) and self.typed("", key):  # they expect it to find that
-                    was, at, find, typing = at, 0, self.typed("", key), True
+                    was, at, find, typing, lead = at, 0, self.typed("", key), True, ""
                     # a j or k right before it was meant as the first letter, and moved instead
                     first_ones, when = self.steps
                     if 0 < len(first_ones) < 3 and time.monotonic() - when < 1 or len(first_ones) == 1 and any(
                             starts(o, first_ones + find) for o in options):
-                        was, find = before, first_ones + find
+                        was, lead, find = before, first_ones, first_ones + find
 
     @staticmethod
     def typed(text: str, key: Press) -> str:
@@ -17945,6 +18001,11 @@ class App:
                         self.message(f"{silent} {self.agent_hint(socket, off)}".strip())
                         continue
                     before = inside
+                    twin = next((k for k in keys if k.public and now.public and k.public.text == now.public.text and k.head != now.head), None)
+                    if twin and not now.sure:
+                        self.message(f"{now.name}.pub and {twin.name}.pub are the same, so there's no telling which of the two your agent has. "
+                                     f"Delete the one for {now.name}, or make a new one with ssh-keygen -y.")
+                        continue
                     if now.public and now.public.text in inside:
                         said = self.agent_drop(now, now.public, socket)
                     else:
@@ -17953,8 +18014,10 @@ class App:
                         continue
                     held, silent = agent_keys(socket)
                     came = [h for h in held if h.text not in before and not h.certificate]
-                    if now.path and now.public and len(came) == 1 and came[0].text != now.public.text:
-                        other[now.path] = came[0]
+                    strange = now.path and now.public and len(came) == 1 and came[0].text != now.public.text
+                    if strange or now.swapped and said[1] and "out of" not in said[0]:
+                        if strange and now.path:
+                            other[now.path] = came[0]
                         self.message(f"Added {now.name}, but {now.name}.pub belongs to another key. ssh goes by the .pub, so "
                                      f"without the agent logins with it fail. Delete the .pub, or make a new one with ssh-keygen -y.")
                         continue
@@ -18045,7 +18108,9 @@ class App:
         if key.public:
             help += fold(key.public.print)
             help += fold(key.public.comment and f"Comment: {key.public.comment}")[:2]
-        elif self.key_loads(key):
+        if key.swapped:
+            help += fold(f"{key.name}.pub belongs to another key. ssh goes by the .pub, so without the agent logins with it fail.", self.warn)
+        elif not key.public and self.key_loads(key):
             help += fold("There's no .pub file next to it, so its fingerprint isn't known.")
         locked = has_passphrase(key.head)
         facts = [] if locked is None else ["Has a passphrase."] if locked else [

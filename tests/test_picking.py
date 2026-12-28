@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import unittest
+from unittest import mock
 
 from helpers import load
 from test_edit import EditCase
@@ -35,6 +36,26 @@ class PickerTests(EditCase):
         t.send("j")
         t.until(lambda: t.screen() != before, "didn't move")
         self.assertNotIn("Jump through: j", t.screen())
+
+    def choosing(self, typed: str, options: list[str], free: list[str] | None) -> int | None:
+        """What choose() returns for some keys that come in all at once."""
+        app, keys = m.App.__new__(m.App), iter(typed)
+        app.layers = [mock.Mock(top=0), mock.Mock(top=0)]
+        app.held, app.spots, app.accent, app.dim = None, [], 0, 0
+        with mock.patch.multiple(app, create=True, layer=mock.MagicMock(), box=lambda *_: (0, 0, 20, 40), bar=mock.Mock(), put=mock.Mock(),
+                                 news=lambda _: False, let_go=mock.Mock(), ask=lambda _: next(keys), picked=(0, 0)):
+            return app.choose("Pick", options, free=free)
+
+    def test_j_and_then_a_name(self):
+        for typed, options, free, want in (
+                ("jweb", ["db", "web", "mail"], False, 1), ("jjmail", ["db", "web", "mail"], False, 2),
+                ("jump1", ["web", "jump1"], False, 1), ("kweb", ["web", "k8s"], False, 0),
+                ("jweb", ["db", "web"], True, "jweb"), ("jroot", ["ops", "root"], True, "jroot"),
+                ("joe", ["oracle", "root"], True, "joe"), ("jo", ["oracle", "root"], True, "jo")):
+            with self.subTest(typed=typed, free=free):
+                own: list[str] = []
+                picked = self.choosing(typed + "\r", options, own if free else None)
+                self.assertEqual(own[0] if own else picked, want)
 
 
 class FilterTests(EditCase):

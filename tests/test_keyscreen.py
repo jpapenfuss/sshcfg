@@ -58,6 +58,19 @@ class ReadingTests(Case):
             key = m.load_public(path + ".pub")
             self.assertEqual((key.kind, key.print, key.comment), (f"{name.strip('()')} {bits}", print_, comment))
 
+    def test_public_half_inside_a_private_key(self):
+        for kind, secret, *more in (("ed25519", ""), ("ed25519", "hunter22"), ("rsa", "", "-b", "4096"), ("ecdsa", "hunter22", "-b", "521")):
+            with self.subTest(kind=kind, secret=secret):
+                path = keygen(f"{self.ssh}/{kind}{len(secret)}", kind, secret, *more)
+                self.assertEqual(m.public_inside(path).text, m.load_public(path + ".pub").text)
+        old = keygen(f"{self.ssh}/old", "rsa", "", "-m", "PEM")
+        with open(path, "rb") as f:
+            whole = f.read()
+        for bad in (whole[:120], whole[:60] + b"!!" + whole[62:], b"", self.fake("x").encode()):
+            self.assertIsNone(m.public_inside(write(f"{self.ssh}/bad", bad)))
+        for none in (old, path + ".pub", self.fake("x"), self.ssh, self.ssh + "/gone"):
+            self.assertIsNone(m.public_inside(none))
+
     def test_garbage_is_no_public_key(self):
         for text in ("", "x", "ssh-rsa", "ssh-rsa !!!", "ssh-rsa AAAA", "ssh-ed25519 AAAAB3NzaC1yc2E=", b"\xff\xfe \0"):
             self.assertIsNone(m.load_public(write(self.ssh + "/x.pub", text)), text)
@@ -414,9 +427,12 @@ class ScreenTests(EditCase):
 
     def test_in_the_agent_without_a_pub(self):
         sock = self.agent()
-        os.remove(self.ssh_dir + "/spare.pub")
-        subprocess.run(["ssh-add", "-q", self.ssh_dir + "/spare"], env={**os.environ, "SSH_AUTH_SOCK": sock}, check=True,
-                       capture_output=True)
+        for end in ("", ".pub"):
+            os.remove(self.ssh_dir + "/spare" + end)
+        os.remove(keygen(self.ssh_dir + "/spare", "rsa", "", "-m", "PEM") + ".pub")  # this format doesn't have it inside
+        # in there it goes by the path it was added with, and this isn't a whole one
+        subprocess.run(["ssh-add", "-q", "spare"], env={**os.environ, "SSH_AUTH_SOCK": sock}, check=True,
+                       capture_output=True, cwd=self.ssh_dir)
         t = self.keys(SSH_AUTH_SOCK=sock)
         self.pick(t, "spare", "a")
         t.wait_for("can't take it out again")
@@ -493,6 +509,34 @@ class ScreenTests(EditCase):
         t.wait_for("id_a.pub belongs to another key")
         t.send("a", "Took id_a out")
         self.assertIn("no identities", self.held(sock))
+
+    def two_in_the_agent(self, *more: str) -> tuple[Tui, str, str, str]:
+        """id_a and id_b, both in the agent, and id_a.pub is a copy of id_b.pub. With the agent's socket and what it has for each."""
+        sock, texts = self.agent(), []
+        for name in ("id_a", "id_b"):
+            path = keygen(f"{self.ssh_dir}/{name}", *more)
+            with open(path + ".pub") as f:
+                texts.append(f.read().split()[1])
+            subprocess.run(["ssh-add", "-q", path], env={**os.environ, "SSH_AUTH_SOCK": sock}, check=True, capture_output=True)
+        shutil.copy(self.ssh_dir + "/id_b.pub", self.ssh_dir + "/id_a.pub")
+        return self.keys("Host a\n  IdentityFile ~/.ssh/id_a\n", SSH_AUTH_SOCK=sock), sock, texts[0], texts[1]
+
+    def test_a_copied_pub_doesnt_take_the_other_key_out(self):
+        t, sock, a, b = self.two_in_the_agent()
+        self.pick(t, "id_a", "a")
+        t.wait_for("Took id_a out")
+        self.assertNotIn(a, self.held(sock))
+        self.assertIn(b, self.held(sock))
+        t.wait_for("id_a.pub belongs to another key")  # the help at the bottom
+        t.send("a", "Added id_a, but id_a.pub belongs to another key")
+        self.assertIn(a, self.held(sock))
+
+    def test_a_copied_pub_for_an_old_kind_of_key(self):
+        t, sock, a, b = self.two_in_the_agent("rsa", "", "-m", "PEM")
+        self.pick(t, "id_a", "a")
+        t.wait_for("id_a.pub and id_b.pub are the same")
+        for key in (a, b):
+            self.assertIn(key, self.held(sock))
 
     def test_what_copying_does_to_a_key(self):
         path = keygen(self.ssh_dir + "/id_a")
