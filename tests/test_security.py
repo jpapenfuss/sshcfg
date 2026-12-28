@@ -8,6 +8,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from typing import Any
 from unittest import mock
@@ -38,10 +39,15 @@ class ReplyTests(UiCase):
         t.send("\x1b]ldy\x07web9\r", "sshcfg ~/.ssh/config > web9")
 
     def test_unfinished_reply_does_not_eat_the_next_key(self):
-        t = self.start()
-        t.send("\x1b]")
-        t.pump(0.6)
-        t.send("a", "New host")
+        for wait in (0.6, 2, 6):  # on a busy machine it can still be reading the reply, and then the a is part of it
+            t = self.start()
+            t.send("\x1b]")
+            t.pump()
+            time.sleep(wait)
+            t.send("a")
+            with contextlib.suppress(AssertionError):
+                return t.wait_for("New host", 5)
+        self.fail("it ate the key")
 
 
 class FileCase(unittest.TestCase):

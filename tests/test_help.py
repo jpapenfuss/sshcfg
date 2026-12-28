@@ -558,8 +558,7 @@ class CheckArgTests(CliCase):
         self.assertEqual(t.wait_exit(), 0)
         self.assertTrue(os.path.exists(self.marker))
         t = self.start(text, "[y/N]", args=["--check"])
-        t.send("\x03")
-        self.assertEqual(t.wait_exit(), 2)
+        self.assertEqual(t.interrupt(), 2)
         self.assertEqual(self.temps(), [])
 
     def test_writable_by_others(self):

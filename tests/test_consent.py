@@ -133,8 +133,7 @@ class SessionTests(EditCase):
 
     def test_no_copy_left_when_quitting_at_the_question(self):
         t = self.start(self.trap, "[y/N]")
-        t.send("\x03")
-        self.assertEqual(t.wait_exit(), 1)
+        self.assertEqual(t.interrupt(), 1)
         self.assertEqual(self.temps(), [])
 
 

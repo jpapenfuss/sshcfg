@@ -306,7 +306,7 @@ class SequenceTests(EditCase):
 
     def test_undo_for_several_hosts_names_no_single_value(self):
         t = self.start(self.TEXT)
-        t.send("*e", "3 hosts")
+        t.send("*e", "3 marked hosts")
         self.pick(t, "User", "\r")
         t.wait_for("Someone else")
         self.pick(t, "Someone else...")

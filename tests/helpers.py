@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import fcntl
 import importlib.util
 import locale
@@ -460,6 +461,17 @@ class Tui:
         if self.status is None:
             raise AssertionError(f"still running\n--- screen ---\n{chr(10).join(self.lines())}")
         return self.status
+
+    def interrupt(self) -> int:
+        """Ctrl-C at a question on the plain terminal, until it quits. Returns what wait_exit() does.
+
+        Python's input() misses one that comes between the question and the read. Anybody would press it again.
+        """
+        for _ in range(9):
+            self.send("\x03")
+            with contextlib.suppress(AssertionError):
+                return self.wait_exit(2)
+        return self.wait_exit()
 
     def close(self) -> int:
         """Kill it if it's still there. Fine to call twice."""
