@@ -4366,11 +4366,18 @@ def history_entries(path: str, data: bytes) -> list[tuple[int, str]]:
         data = re.sub(rb"\x83(.)", lambda m: bytes([m[1][0] ^ 32]), data, flags=re.S)
     out: list[tuple[int, list[str]]] = []
     when, stamped, joined = 0, False, False
+    loose = False  # these are from a session that wrote no stamps, so every line is a command
     for line in data.decode(errors="replace").split("\n"):
         stamp = re.fullmatch(r"#(\d{9,})", line) if bash else None
         if stamp:
-            when, stamped, joined = int(stamp[1]), True, False
+            when, stamped, joined, loose = int(stamp[1]), True, False, False
             continue
+        if joined and stamped and not loose and _HISTORY_LINE.match(line) and not line[:1].isspace():
+            before = "\n".join(out[-1][1])
+            # part of a longer command it would be in quotes, in a here document or in a loop
+            loose = not re.search(r"<<|\\$|^\s*(?:for|while|until|if|case|function)\b|[({]\s*$|\b(?:do|then|else)\s*$", before, re.M) and \
+                not any(before.count(q) % 2 for q in "'\"")
+            joined = not loose
         if joined:
             out[-1][1].append(line)
         else:
@@ -4382,7 +4389,7 @@ def history_entries(path: str, data: bytes) -> list[tuple[int, str]]:
         joined = line.endswith("\\")
         if joined and not bash:  # zsh put that there for the line break
             out[-1][1][-1] = out[-1][1][-1][:-1]
-        joined = joined or stamped  # up to the next stamp it's all one command
+        joined = joined or stamped and not loose  # up to the next stamp it's all one command
     return [(when, "\n".join(lines)) for when, lines in out]
 
 
@@ -19271,10 +19278,12 @@ class App:
         self.recent.used(row.alias)  # now, a session can last for days
         explain, patience = False, self.may_flash(row.alias)
         try:
-            with self.outside():
+            with self.outside() as hit:
                 start = time.monotonic()
                 status = run_here(ssh_command(row.alias, self.config_arg))
-                if status == 255:  # ssh's own failure, not the remote command's
+                if status == 255 and hit and self.only_forwards(row.alias):
+                    pass  # that's how those end
+                elif status == 255:  # ssh's own failure, not the remote command's
                     explain = self.any_key("\nPress any key to go back, or W to find out why.") in ("w", "W")
                 elif status not in (-signal.SIGINT, 128 + signal.SIGINT) and time.monotonic() - start < patience:
                     self.any_key("\nssh is done. Press any key to go back.")
@@ -19282,6 +19291,11 @@ class App:
             self.message(f"can't run ssh: {e.strerror}")
         if explain:
             self.explain_failure(row)
+
+    def only_forwards(self, alias: str) -> bool:
+        """Whether a host has Session type none, like ssh -N."""
+        types = (split_args(origin.line.value)[:1] for origin, _ in reach(self.main, self.sources, alias) if origin.line.key == "sessiontype")
+        return [t.lower() for t in next(types, [])] == ["none"]
 
     def may_flash(self, alias: str) -> int:
         """A session shorter than this many seconds likely said something and hung up. Going back would wipe that.

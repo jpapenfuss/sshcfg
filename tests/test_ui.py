@@ -119,6 +119,19 @@ class ListTests(UiCase):
         self.assertIn("kaboom", t.screen())
         t.send("x", "bastion")
 
+    def test_ctrl_c_ends_a_tunnel(self):
+        for more, asks in (("  SessionType none\n", False), ("", True)):  # a connection that hangs is worth explaining
+            t = self.start("Host bastion\n  HostName h\n" + more, FAKE_DO="trap 'exit 255' INT; echo tunnel up; while :; do sleep 0.1; done")
+            t.send("\r")
+            t.until(lambda: b"tunnel up" in t.out, "ssh didn't start")
+            before = len(t.out)
+            t.send("\x03")
+            if asks:
+                t.wait_for("Press any key")
+                t.send("x")
+            t.until(lambda: b"bastion" in t.out[before:], "didn't come back")
+            self.assertEqual(b"Press any key" in t.out, asks)
+
     def test_ssh_suspends_itself(self):
         # ~^Z in a session. No shell to go back to here, so it just goes on
         t = self.start(FAKE_DO="kill -STOP $$; echo resumed")

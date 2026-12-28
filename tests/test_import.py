@@ -238,6 +238,16 @@ class HistoryTests(unittest.TestCase):
         self.put(".bash_history", "ssh a@one\nssh -p 23 \\\na@two\n#1700000000\nssh a@three\n#1700000001\ncat <<X\nssh a@no\n")
         self.assertEqual(set(self.texts()), {"a@one", "a@two:23", "a@three"})
 
+    def test_bash_that_stopped_writing_the_time(self):
+        self.put(".bash_history", "#1700000000\nls\nssh a@one\nssh b@two\ncd /\nssh -p 23 \\\nc@three\n")
+        self.assertEqual(set(self.texts()), {"a@one", "b@two", "c@three:23"})
+
+    def test_bash_commands_with_ssh_inside(self):
+        for text in ("cat <<X\nssh a@no\nX", "echo 'one\nssh a@no\n'", "for i in 1 2; do\nssh a@no\ndone", "go() {\nssh a@no\n}"):
+            with self.subTest(text):
+                self.put(".bash_history", f"#1700000000\n{text}\n#1700000001\nssh a@yes\n")
+                self.assertEqual(self.texts(), ["a@yes"])
+
     def test_fish(self):
         self.put(".local/share/fish/fish_history", "- cmd: ssh a@one\n  when: 1700000000\n  paths:\n    - ssh a@no\n"
                                                    "- cmd: ssh -p 23 \\\\\\n a@two\n  when: 1700000001\n- cmd: ls\n")
