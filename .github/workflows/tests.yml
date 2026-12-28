@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      image:
+        description: a Linux from .github/distros.json, or all
+        default: all
 
 permissions:
   contents: read
@@ -16,56 +20,48 @@ concurrency:
 
 # no artifacts and no caches: there's nothing to build or install, and what fails is in the log
 jobs:
-  linux:
-    runs-on: ${{ matrix.on }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {python: "3.9", on: ubuntu-24.04}  # the oldest we support. Newer Ubuntus don't have it
-          - {python: "3.x", on: ubuntu-latest}
+  # one Linux a push, drawn at random. Run it by hand for all of them, or for the one that failed
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      picked: ${{ steps.pick.outputs.picked }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python }}
-      # some tests log in to an sshd of their own, without one they get skipped
-      - run: test -x /usr/sbin/sshd || { sudo apt-get update -q && sudo apt-get install -qy openssh-server; }
-      - run: ssh -V && python tests/run.py 8
+      - id: pick
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          python3 - <<'END' >> "$GITHUB_OUTPUT"
+          import json, os, random
+          every, image = json.load(open(".github/distros.json")), os.environ["IMAGE"]
+          picked = every if image == "all" else [d for d in every if d["image"] == image] if image else [random.choice(every)]
+          assert picked, f"no {image} in .github/distros.json"
+          print("picked=" + json.dumps(picked))
+          END
 
   # GitHub only has Ubuntu, the others run in Docker there. Not with container:, that makes us root and skips tests
-  distros:
+  linux:
+    needs: pick
     name: ${{ matrix.image }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {image: "debian:11", get: &apt "apt-get update -q && apt-get install -qy python3 openssh-client openssh-server procps"}
-          - {image: "debian:12", get: *apt}
-          - {image: "debian:13", get: *apt}
-          - {image: "ubuntu:22.04", get: *apt}
-          - {image: "almalinux:8", get: "dnf -qy install python39 openssh-clients openssh-server procps-ng", python: python3.9}
-          - {image: "rockylinux/rockylinux:9", get: &dnf "dnf -qy install python3 openssh-clients openssh-server procps-ng"}
-          - {image: "rockylinux/rockylinux:10", get: *dnf}
-          - {image: "amazonlinux:2023", get: *dnf}
-          - {image: "fedora:latest", get: *dnf}
-          - {image: "opensuse/leap:16.1", get: &zypper "zypper -qn install python3 python3-curses openssh procps"}
-          - {image: "opensuse/tumbleweed", get: *zypper}
-          - {image: "archlinux:latest", get: "pacman -Syu --noconfirm --needed python openssh procps-ng"}
-          - {image: "alpine:latest", get: "apk add -q python3 openssh ncurses-terminfo procps bash"}
+        include: ${{ fromJSON(needs.pick.outputs.picked) }}
     env:
-      PYTHON: ${{ matrix.python || 'python3' }}
+      IMAGE: ${{ matrix.image }}
+      PYTHON: ${{ matrix.python }}
+      GET: ${{ matrix.get }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: docker run -d --init --name box -v "$PWD:/src:ro" -w /src ${{ matrix.image }} sleep 3600
-      - run: docker exec -e DEBIAN_FRONTEND=noninteractive box sh -c '${{ matrix.get }}'
+      - run: docker run -d --init --name box -v "$PWD:/src:ro" -w /src "$IMAGE" sleep 3600
+      - run: docker exec -e DEBIAN_FRONTEND=noninteractive box sh -c "$GET"
       # useradd isn't everywhere
       - run: |
           docker exec box sh -ec 'echo "me:x:1000:1000::/home/me:/bin/sh" >> /etc/passwd; echo "me:x:1000:" >> /etc/group

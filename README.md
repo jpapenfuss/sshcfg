@@ -731,7 +731,7 @@ They drive the real program in a pseudo-terminal, with a fake `ssh` for connecti
 
 Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy==2.5.0`, the settings are in `mypy.ini`.
 
-GitHub runs both on every push to `main` and every pull request, on Linux with the oldest and the newest Python and on macOS. Nothing gets uploaded or cached.
+GitHub runs both on every push to `main` and every pull request, on macOS and on one Linux drawn at random from `.github/distros.json`. The job is named after the one it got. `gh workflow run tests.yml` runs all of them, and `-f image=debian:12` just that one. Nothing gets uploaded or cached.
 
 `tests/ssh_said.json` has what OpenSSH 7.6 to 10.6 really print about broken configs and failed logins, so a change in how sshcfg reads that shows up without having them all installed.
 

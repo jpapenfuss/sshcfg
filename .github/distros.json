@@ -1,0 +1,16 @@
+[
+  {"image": "debian:12", "python": "python3", "get": "apt-get update -q && apt-get install -qy python3 openssh-client openssh-server procps netbase"},
+  {"image": "debian:13", "python": "python3", "get": "apt-get update -q && apt-get install -qy python3 openssh-client openssh-server procps netbase"},
+  {"image": "ubuntu:22.04", "python": "python3", "get": "apt-get update -q && apt-get install -qy python3 openssh-client openssh-server procps netbase"},
+  {"image": "ubuntu:24.04", "python": "python3", "get": "apt-get update -q && apt-get install -qy python3 openssh-client openssh-server procps netbase"},
+  {"image": "ubuntu:26.04", "python": "python3", "get": "apt-get update -q && apt-get install -qy python3 openssh-client openssh-server procps netbase"},
+  {"image": "almalinux:8", "python": "python3.9", "get": "dnf -qy install python39 openssh-clients openssh-server procps-ng"},
+  {"image": "rockylinux/rockylinux:9", "python": "python3", "get": "dnf -qy install python3 openssh-clients openssh-server procps-ng"},
+  {"image": "rockylinux/rockylinux:10", "python": "python3", "get": "dnf -qy install python3 openssh-clients openssh-server procps-ng"},
+  {"image": "amazonlinux:2023", "python": "python3", "get": "dnf -qy install python3 openssh-clients openssh-server procps-ng"},
+  {"image": "fedora:latest", "python": "python3", "get": "dnf -qy install python3 openssh-clients openssh-server procps-ng"},
+  {"image": "opensuse/leap:16.1", "python": "python3", "get": "zypper -qn install python3 python3-curses openssh procps"},
+  {"image": "opensuse/tumbleweed", "python": "python3", "get": "zypper -qn install python3 python3-curses openssh procps"},
+  {"image": "archlinux:latest", "python": "python3", "get": "pacman -Syu --noconfirm --needed python openssh procps-ng"},
+  {"image": "alpine:latest", "python": "python3", "get": "apk add -q python3 openssh ncurses-terminfo procps bash"}
+]
