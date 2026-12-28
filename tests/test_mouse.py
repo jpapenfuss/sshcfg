@@ -94,6 +94,40 @@ class HalfwayTests(MouseCase):
         self.assertIn("Q quit", t.redraw())
 
 
+class TestingTests(MouseCase):
+    """The test screen paints itself again all the time while it's busy."""
+
+    def busy(self) -> Tui:
+        """The first host is done, the second one never gets there."""
+        fake_ssh(self.bin, '''case " $* " in *" -G "*) exec /usr/bin/ssh "$@";; *" slow "*|*" slow") exec sleep 20;; esac
+echo "$@" >> "$FAKE_LOG"
+exit 255
+''')
+        t = self.start("Host quick\n  HostName h\nHost slow\n  HostName h\n")
+        t.send("*", "marked")
+        t.send("t")
+        t.wait_for("1 to go. 1 doesn't work")
+        return t
+
+    def test_slow_click_on_a_hint(self):
+        t = self.busy()
+        y, x = t.spot("Esc stop")
+        t.mouse(y, x, "0M")
+        t.pump(0.7)  # at least two repaints
+        t.mouse(y, x, "0m")
+        t.wait_for("Stopped")
+
+    def test_double_click_with_a_repaint_in_between(self):
+        t = self.busy()
+        for _ in range(5):  # one of them has a repaint right in the middle
+            y, x = t.spot("quick  ")
+            t.mouse(y, x)
+            t.pump(0.3)
+            t.mouse(y, x)
+            t.wait_for("> Alias", timeout=3)
+            t.send("\x1b", "Esc stop")
+
+
 class ListTests(MouseCase):
     def test_click_selects_and_nothing_else(self):
         t = self.start(HOSTS)

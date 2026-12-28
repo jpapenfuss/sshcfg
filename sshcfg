@@ -11052,11 +11052,16 @@ def scroll_top(selected: int, top: int, height: int) -> int:
     return max(top, selected - height + 1)
 
 
+def spaced(text: str) -> str:
+    """Text with plain spaces for all the other kinds. Web pages are full of no-break ones, and Option-Space types one."""
+    return text if text.isascii() else "".join(" " if unicodedata.category(c) == "Zs" else c for c in text)
+
+
 def clean(text: str) -> str:
     """Config text can hold anything, don't let it near the terminal raw."""
     if text.isprintable():
         return text
-    return "".join(c if c.isprintable() else " " if c == "\t" else "?" for c in text)
+    return "".join(c if c.isprintable() else " " if c == "\t" else "?" for c in spaced(text))
 
 
 def cells(text: str) -> int:
@@ -11861,7 +11866,7 @@ class App:
                 except UnicodeDecodeError:
                     curses.ungetch(key)  # the start of something else
                     return ""
-            return text
+            return spaced(text)
         except UnicodeDecodeError:
             return ""
         finally:
@@ -12042,7 +12047,7 @@ class App:
         text = data[:-len(end)].decode(self.charset(), "ignore")
         text = re.sub(r"\\(\r\n?|\n)", " ", text)  # a command over several lines
         line = next((ln for ln in text.splitlines() if ln.strip()), "")
-        return "".join(c for c in line.replace("\t", " ").strip() if c.isprintable())
+        return "".join(c for c in spaced(line.replace("\t", " ")).strip() if c.isprintable())
 
     def reports(self, on: bool) -> None:
         """Ask the terminal to mark pastes, so paste() can tell them from typing, and to send clicks. Off again before ssh
@@ -12372,13 +12377,13 @@ class App:
         return y + 1, x + 2, rows, width
 
     def menu(self, items: list[Item], paint: Paint, selected: int = 0, typing: bool = False,
-             helps: bool = False) -> tuple[int, Press]:
+             helps: bool = False, same: bool = False) -> tuple[int, Press]:
         """Move around until some other key is pressed. Returns the selection and that key.
 
         Uses the current layer. paint(item) draws what's around the list and says where the list goes.
         KEY_RESIZE as the key means the size or the config changed, so build the items again and come back.
         typing leaves letters to the caller instead of moving with them. helps is in popup(). Without items
-        the selection is 0 and paint gets None.
+        the selection is 0 and paint gets None. same means the rows are where they were, so a click can be halfway done.
         """
         lines: list[tuple[int | None, Item | str]] = []  # what's on screen: items with their index, section titles
         where: list[int] = []  # the line each item is on
@@ -12421,7 +12426,8 @@ class App:
         layer = self.layers[-1]
         layer.paint = draw
         selected = max(0, min(selected, len(items) - 1))
-        self.let_go()  # these can be other rows than last time
+        if not same:
+            self.let_go()  # these can be other rows than last time
         while True:
             if helps:  # the screen below shows it, and that gets painted first
                 layer.caption, layer.help = (items[selected].caption, items[selected].help) if items else ("", "")
@@ -19828,6 +19834,7 @@ class App:
             text, attr = (v.text, colors[v.kind]) if v else ("testing" if t.started else "waiting", self.dim)
             return Item([(name, 0), (clock.rjust(6) + "  ", self.dim), (text, attr)], "", t.alias, v.why if v else "")
 
+        key: Press | None = None
         while True:
             items = [item(t, name) for t, name in zip(tests, names)]
             left = tester.left()
@@ -19850,7 +19857,7 @@ class App:
                 return y, 1, height, self.scr.getmaxyx()[1] - 2
 
             said = self.note, self.note_good, self.note_bad
-            at, key = self.menu(items, paint, at)
+            at, key = self.menu(items, paint, at, same=key == "")
             t = tests[at]
             v = t.verdict
             if key == "":

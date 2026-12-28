@@ -33,6 +33,14 @@ class PasteCase(EditCase):
 
 
 class ListPasteTests(PasteCase):
+    def test_other_kinds_of_spaces(self):
+        t = self.start("Host a\n")
+        t.send("a", "New host")
+        t.send(START + "ssh\u00a0-p\u00a02222\u2003deploy@10.0.0.5" + END, "ssh -p 2222 deploy@10.0.0.5")
+        t.send("\x15")
+        t.send("x\u00a0y\u3000z", "x y z")
+        self.assertEqual(m.clean("\u8acb\u3000\u6c42\x07"), "\u8acb \u6c42?")
+
     def test_stalled_paste(self):
         t = self.start()
         self.pieces(t, START + "foo\n", "dy" + END, wait=0.8)
