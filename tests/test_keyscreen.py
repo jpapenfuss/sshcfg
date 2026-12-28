@@ -511,7 +511,7 @@ class ScreenTests(EditCase):
         sock = self.agent()
         t = self.keys("Host a\n  IdentityFile ~/.ssh/id_a\n", SSH_AUTH_SOCK=sock)
         self.pick(t, "id_a", "a")
-        t.wait_for("id_a.pub belongs to another key")
+        t.wait_for("Added id_a, but id_a.pub belongs to another key")
         t.send("a", "Took id_a out")
         self.assertIn("no identities", self.held(sock))
 
