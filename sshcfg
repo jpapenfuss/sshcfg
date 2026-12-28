@@ -56,6 +56,7 @@ RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand"
 
 # what ssh takes for whitespace depends on where: around the keyword, between arguments, and at the end of a line
 _WS, _GAP, _TAIL = " \t\r", " \t", " \t\r\f"
+_SPECIAL, _PLAIN = re.compile(r"[\\'\"#]"), re.compile(r"[^ \t]+")  # what _scan() has to go through letter by letter, and what not
 # ssh skips one stray = or "" before the keyword, and all of a line whose keyword has a quote that never closes
 _LINE = re.compile(r'([ \t\r]*(?:(?:=|"")[ \t\r]*)?)("[^"\n]*"|[^ \t\r\n="]+(?:"[^"\n]*"|(?=[ \t\r=]|\Z)))([ \t\r]*=?[ \t\r]*)(.*)', re.S)
 
@@ -96,6 +97,8 @@ class Line:
 
 def _scan(text: str) -> tuple[list[str], int]:
     """Tokenize like OpenSSH's argv_split. Returns args and where the last one ends."""
+    if not _SPECIAL.search(text):  # nearly every line, and a big config has them by the million
+        return _PLAIN.findall(text), len(text.rstrip(_GAP))
     args, i, end = [], 0, 0
     while i < len(text):
         if text[i] in _GAP:
@@ -5611,15 +5614,18 @@ class Reach:
                 elif not p.startswith("!"):
                     first, *_, last = re.split(r"[*?]", p)
                     (self.ends if last and not first else self.starts).setdefault(first or last, []).append((n, b))
+        # only these can hit, and there are few, however long the names and the list
+        self.start_sizes, self.end_sizes = {len(p) for p in self.starts}, {len(p) for p in self.ends}
 
     def blocks(self, name: str) -> list[Block]:
         """The ones that apply to a name, in file order, so the first to set something wins."""
         maybe = dict(self.exact.get(name, []))
         # a long list of aliases takes a while to go through, and without exclusions we know already
         found = {n: b for n, b in maybe.items() if n not in self.picky}
-        for i in range(len(name) + 1):
-            maybe.update(self.starts.get(name[:i], []))
-            maybe.update(self.ends.get(name[i:], []))
+        for size in self.start_sizes:
+            maybe.update(self.starts.get(name[:size], []))
+        for size in self.end_sizes:
+            maybe.update(self.ends.get(name[-size:], []))
         found.update((n, b) for n, b in maybe.items()
                      if n not in found and (b.kind == "preamble" or host_matches(b.patterns, name)))
         return [found[n] for n in sorted(found)]
