@@ -45,10 +45,15 @@ def secrets(data: bytes) -> Iterator[tuple[int, str]]:
     found: dict[int, str] = {}
     lines = data.split(b"\n")
     for what, rx in LOOKS_LIKE:
-        for hit in rx.finditer(data):
+        hit = rx.search(data)
+        while hit:
             line = data.count(b"\n", 0, hit.start()) + 1
+            end = hit.end()
             if MARK not in lines[line - 1]:
                 found.setdefault(line, what)
+            else:  # the mark is for its own line, and the match may have run into a real one further down
+                end = data.find(b"\n", hit.start()) + 1
+            hit = rx.search(data, end) if end else None
     yield from sorted(found.items())
 
 
@@ -74,6 +79,8 @@ def pushed(remote: str, updates: str) -> Iterator[tuple[str, bytes]]:
     for (sha, _, path), kind in zip(listed, kinds):
         if kind == b"blob":
             yield path.decode(errors="surrogateescape"), git("cat-file", "blob", sha.decode())
+        elif kind == b"tag":
+            yield f"message of tag {sha[:9].decode()}", git("cat-file", "tag", sha.decode())
 
 
 def main() -> int:

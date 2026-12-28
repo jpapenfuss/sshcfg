@@ -111,6 +111,25 @@ class SecretHookTests(unittest.TestCase):
         self.put(f"{BODY.strip()}  # not-a-secret\n{BODY}")
         self.assertIn("file:2: ", self.git("commit", "-qm", "x", fails=True))
 
+    def test_mark_only_covers_its_own_line(self):
+        for real in (BAD["an old key with a passphrase"], BODY, BAD["a PuTTY key"]):
+            for fake in (f'KEY = "{HEAD}"', '"PuTTY-User-Key-File-3: x"'):
+                with self.subTest(real[:20], fake=fake[:20]):
+                    self.put(f"{fake}  # not-a-secret\n{real}")
+                    self.assertIn("file:2: ", self.git("commit", "-qm", "x", fails=True))
+
+    def test_push_looks_at_tag_messages(self):
+        self.put("a\n")
+        self.git("commit", "-qm", "x")
+        self.git("push", "-q", "origin", "HEAD:refs/heads/main")
+        self.git("tag", "fine")
+        self.git("tag", "-am", "version 1", "fine-too")
+        self.git("push", "-q", "origin", "fine", "fine-too")
+        self.git("tag", "-am", BAD["GitHub"], "v1")
+        self.git("tag", "-am", "around it", "v2", "v1")
+        for name in ("v1", "v2"):
+            self.assertIn("message of tag", self.git("push", "-q", "origin", name, fails=True))
+
     def test_push_looks_at_every_commit(self):
         self.put("a\n")
         self.git("commit", "-qm", "x")
