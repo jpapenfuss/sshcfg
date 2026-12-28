@@ -36,6 +36,42 @@ jobs:
       - run: test -x /usr/sbin/sshd || { sudo apt-get update -q && sudo apt-get install -qy openssh-server; }
       - run: ssh -V && python tests/run.py 8
 
+  # GitHub only has Ubuntu, the others run in Docker there. Not with container:, that makes us root and skips tests
+  distros:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {image: "debian:11", get: &apt "apt-get update -q && apt-get install -qy python3 openssh-client openssh-server procps"}
+          - {image: "debian:12", get: *apt}
+          - {image: "debian:13", get: *apt}
+          - {image: "ubuntu:22.04", get: *apt}
+          - {image: "almalinux:8", get: "dnf -qy install python39 openssh-clients openssh-server procps-ng", python: python3.9}
+          - {image: "rockylinux/rockylinux:9", get: &dnf "dnf -qy install python3 openssh-clients openssh-server procps-ng"}
+          - {image: "rockylinux/rockylinux:10", get: *dnf}
+          - {image: "amazonlinux:2023", get: *dnf}
+          - {image: "fedora:latest", get: *dnf}
+          - {image: "opensuse/leap:16.1", get: &zypper "zypper -qn install python3 python3-curses openssh procps"}
+          - {image: "opensuse/tumbleweed", get: *zypper}
+          - {image: "archlinux:latest", get: "pacman -Syu --noconfirm --needed python openssh procps-ng"}
+          - {image: "alpine:latest", get: "apk add -q python3 openssh ncurses-terminfo procps bash"}
+    env:
+      PYTHON: ${{ matrix.python || 'python3' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: docker run -d --init --name box -v "$PWD:/src:ro" -w /src ${{ matrix.image }} sleep 3600
+      - run: docker exec -e DEBIAN_FRONTEND=noninteractive box sh -c '${{ matrix.get }}'
+      # useradd isn't everywhere
+      - run: |
+          docker exec box sh -ec 'echo "me:x:1000:1000::/home/me:/bin/sh" >> /etc/passwd; echo "me:x:1000:" >> /etc/group
+            mkdir -p /home/me; chown 1000:1000 /home/me'
+      - run: docker exec -u 1000:1000 -e HOME=/home/me -e USER=me box sh -c "ssh -V && $PYTHON -V && $PYTHON -B tests/run.py 8"
+
   types:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -46,8 +82,12 @@ jobs:
       - run: pipx run mypy==2.5.0
 
   macos:
-    runs-on: macos-latest
+    runs-on: ${{ matrix.on }}
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [macos-latest, macos-15]
     steps:
       - uses: actions/checkout@v7
         with:
