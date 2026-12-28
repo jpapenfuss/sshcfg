@@ -733,6 +733,14 @@ Functions have docstrings and full type hints, and a test keeps it that way. To 
 
 GitHub runs both on every push to `main` and every pull request, on macOS and on one Linux drawn at random from `.github/distros.json`. The job is named after the one it got. `gh workflow run tests.yml` runs all of them, and `-f image=debian:12` just that one. Nothing gets uploaded or cached.
 
+To keep credentials out of the repository, turn on the git hooks once per clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+They stop a commit or a push with anything in it that looks like an SSH key (public ones too), a token or a password. A push gets checked commit by commit, since what you took out again is still in the history. If it only looks like a secret, write `not-a-secret` on that line. git's own `--no-verify` skips them.
+
 `tests/ssh_said.json` has what OpenSSH 7.6 to 10.6 really print about broken configs and failed logins, so a change in how sshcfg reads that shows up without having them all installed.
 
 The reasoning behind most decisions is in [the design doc](docs/superpowers/specs/2026-12-24-sshcfg-design.md).
