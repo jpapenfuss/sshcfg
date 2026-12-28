@@ -16090,11 +16090,10 @@ class App:
                     self.doc, self.doc.blocks()[index], names), moves)
                 if stay:
                     set_values(self.doc, self.doc.blocks()[index], "hostname", [old[0]])
-                blocks = self.doc.blocks()  # each one only changes its own line, so these stay good
-                for d, b in [(self.doc, blocks[b.index]) for b in behind] + [
-                        (d, d.blocks()[b.index]) for d, b in far] if follow else []:
-                    for was, now in pairs:
-                        point_jump(d, d.blocks()[b.index], was, now)
+                for was, now in pairs if follow else []:
+                    blocks = {id(d): d.blocks() for d in [self.doc] + [d for d, _ in far]}  # each one only changes its own line, so these stay good
+                    for d, b in [(self.doc, b) for b in behind] + far:
+                        point_jump(d, blocks[id(d)][b.index], was, now)
             if self.apply(change, alias, f"renaming {' '.join(block.patterns)}"):
                 notes = []
                 if follow:
