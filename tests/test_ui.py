@@ -225,6 +225,18 @@ class ListTests(UiCase):
         t.wait_for("web1")
         self.assertNotIn("unsaved changes", t.redraw())
 
+    def test_resize_nobody_told_us_about(self):
+        """The signal can come right before we wait for a key, and then curses keeps it to itself."""
+        old = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGWINCH})  # that gets inherited, so it never hears of any
+        try:
+            t = self.start()
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, old)
+        t.resize(5, 40)
+        t.wait_for("Terminal too small", 5)
+        t.resize(24, 80)
+        t.wait_for("web1", 5)
+
     def test_no_config_yet(self):
         t = self.start(None, "No hosts yet")
         t.send("q")

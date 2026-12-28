@@ -10956,6 +10956,7 @@ REDO = "\x12"  # ctrl-r
 CODES = {"H": curses.KEY_HOME, "F": curses.KEY_END, "1~": curses.KEY_HOME, "4~": curses.KEY_END, "7~": curses.KEY_HOME,
          "8~": curses.KEY_END, "5~": curses.KEY_PPAGE, "6~": curses.KEY_NPAGE, "3~": curses.KEY_DC}
 ARROWS = {"A": curses.KEY_UP, "B": curses.KEY_DOWN, "C": curses.KEY_RIGHT, "D": curses.KEY_LEFT}
+SIZE_TICK = 500  # ms between looks at the window's size. A resize right before we wait for a key never gets reported
 PASTE_WAIT = 30  # seconds of silence before we stop waiting for the rest of a paste
 
 
@@ -11791,25 +11792,26 @@ class App:
         Ctrl-C ends up in quit(), so this can raise SystemExit.
         """
         try:
-            if self.pulse:
-                while True:
+            tick = TEST_TICK if self.pulse else SIZE_TICK
+            while True:
+                if self.pulse:
                     self.due = self.pulse() or self.due
-                    # keys go first, or a busy pulse would never let one through
-                    self.scr.timeout(0 if self.due else TEST_TICK)
-                    asked = time.monotonic()
-                    try:
-                        key = self.char()
-                        break
-                    except curses.error:
-                        if self.due:
-                            self.due = False
-                            return ""
-                        if time.monotonic() - asked < TEST_TICK / 2000:  # too soon, so that's no timeout
-                            raise
-                    finally:
-                        self.scr.timeout(-1)
-            else:
-                key = self.char()
+                # keys go first, or a busy pulse would never let one through
+                self.scr.timeout(0 if self.due else tick)
+                asked = time.monotonic()
+                try:
+                    key = self.char()
+                    break
+                except curses.error:
+                    if self.due:
+                        self.due = False
+                        return ""
+                    if time.monotonic() - asked < tick / 2000:  # too soon, so that's no timeout
+                        raise
+                    if self.outgrown():
+                        return curses.KEY_RESIZE
+                finally:
+                    self.scr.timeout(-1)
         except curses.error:
             # interrupted, or the terminal is gone for good
             self.errors += 1
