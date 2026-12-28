@@ -462,6 +462,29 @@ class FollowTests(SharedCase):
         self.assertNotIn("doesn't get the same", t.redraw())
         self.assertIn("Host * !jump\n  ProxyJump jump\n", self.saved(t))
 
+    def test_two_names_at_once(self):
+        t = self.rename("Host web1 web1.lan\n  Port 2222\n\nHost web*\n  User www\n", "web1", "app1 app1.lan")
+        t.wait_for("app1, app1.lan have no address")
+        t.wait_for("app1, app1.lan no longer get the shared settings of web*")
+        said = " ".join(t.redraw().split())
+        self.assertIn("User unset, was www", said)
+        self.assertIn("Same for app1.lan.", said)
+
+    def test_two_names_stay_out_each_on_its_own(self):
+        for left_out, want in (("!a1", "!a2"), ("!b1", "!b2"), ("!a1 !b1", "!a2 !b2")):
+            with self.subTest(left_out):
+                t = self.rename(f"Host a1 b1\n  HostName h\n\nHost * {left_out}\n  User www\n", "a1", "a2 b2")
+                t.wait_for("> Alias a2 b2")
+                self.assertNotIn("doesn't get the same", t.redraw())
+                self.assertIn(f"Host a2 b2\n  HostName h\n\nHost * {want}\n", self.saved(t))
+
+    def test_two_names_with_hosts_behind_them(self):
+        t = self.rename("Host a1 b1\n  HostName h\n\nHost x\n  ProxyJump a1\n\nHost y\n  ProxyJump me@b1\n\n"
+                        "Host z\n  ProxyJump a1,b1\n", "a1", "a2 b2")
+        t.wait_for("jump through a1, b1. Point them to a2, b2 too?")
+        t.send("y", "updated 3 hosts")
+        self.assertRegex(self.saved(t), r"(?s)x\n  ProxyJump a2\n.*y\n  ProxyJump me@b2\n.*z\n  ProxyJump a2,b2\n")
+
     def test_copy_of_one_left_out(self):
         t = self.start("Host hop\n  HostName h\n\nHost * !hop\n  ProxyJump hop\n")
         self.pick(t, "hop", "c")

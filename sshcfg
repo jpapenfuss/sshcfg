@@ -16029,28 +16029,32 @@ class App:
             if any(self.included(n) for n in names if n not in self.block(self.doc, index).patterns):
                 continue
             block = self.block(self.doc, index)
-            old = [n for n in block.patterns if is_concrete(n) and n not in names]
-            new = [n for n in names if is_concrete(n) and n not in block.patterns]
+            old = list(dict.fromkeys(n for n in block.patterns if is_concrete(n) and n not in names))
+            new = list(dict.fromkeys(n for n in names if is_concrete(n) and n not in block.patterns))
+            pairs = list(zip(old, new)) if len(old) == len(new) else []  # what became what. Else there's no telling
             behind = self.dependents(old, block)
-            far = self.far_jumpers(old[0]) if len(old) == len(new) == 1 else []
-            # a block's first name stands for the ones that are new to it
+            far = list({(id(d), b.index): (d, b) for was, _ in pairs for d, b in self.far_jumpers(was)}.values())
+            # unless there's one for each, a block's first name stands for the ones that are new to it
             moves = dict(self.leaving(old, {index}))
             stays = next((n for n in block.patterns if is_concrete(n) and n in names), None)
-            if new and (old or stays):
+            for was, now in pairs:
+                moves[was] = ([] if was in moves else [was]) + [now]
+            if new and not pairs and (old or stays):
                 was = old[0] if old else stays or ""
                 moves[was] = ([] if was in moves else [was]) + new
             wide = [b for b in self.doc.blocks() if b.options and b.patterns not in (["*"], block.patterns)
-                    and len(old) == len(new) == 1 and not all(map(is_concrete, b.patterns))
-                    and host_matches(b.patterns, old[0]) and not host_matches(b.patterns, new[0])]
+                    and not all(map(is_concrete, b.patterns))
+                    and any(host_matches(b.patterns, was) and not host_matches(b.patterns, now) for was, now in pairs)]
             stuck = [b for b in behind if b.kind == "match"] + [b for d, b in far if b.kind == "match" or self.locked(d)]
             far = [(d, b) for d, b in far if b not in stuck]
-            behind = [b for b in behind if b.kind != "match"]
+            behind = sorted((b for b in behind if b.kind != "match"), key=lambda b: b.index)
             follow = False
             # without an address the alias is the address, so a new one connects somewhere else
-            bare = len(old) == len(new) == 1 and not any(ln.kind == "option" and ln.key == "hostname" and not when
-                                                         for _, ln, when in self.ledger().lines(old[0]))
+            before = self.ledger()
+            bare = [(was, now) for was, now in pairs if not any(ln.kind == "option" and ln.key == "hostname" and not when
+                                                                for _, ln, when in before.lines(was))]
             # with other names on the line it'd be their address too
-            stay = bare and block.patterns == old and names == new and bool(re.search(r"[.:]", old[0]))
+            stay = len(pairs) == len(bare) == 1 and block.patterns == old and names == new and bool(re.search(r"[.:]", old[0]))
             if stay:
                 answer = self.confirm(f"Keep connecting to {old[0]}?", [
                     f"It has no address of its own, so ssh connects to its alias. As {new[0]} it would look for {new[0]}."],
@@ -16060,12 +16064,15 @@ class App:
                 stay = answer == "y"
             fixed = "Match blocks are read-only" if all(b.kind == "match" for b in stuck) else "those are read-only here"
             every = behind + [b for _, b in far]
-            if len(old) == len(new) == 1 and every:
+            behind_pairs = [(was, now) for was, now in pairs if any(
+                b.kind != "match" for b in self.dependents([was], block) + [b for _, b in self.far_jumpers(was)])]
+            if pairs and every:
                 them = "it" if len(every) == 1 else "them"
-                lines: list[Text] = [f"{self.who_jumps(every)} {old[0]}. Point {them} to {new[0]} too?"]
+                lines: list[Text] = [f"{self.who_jumps(every)} {few([w for w, _ in behind_pairs])}. "
+                                     f"Point {them} to {few([n for _, n in behind_pairs])} too?"]
                 if stuck:
                     lines.append(f"{self.block_names(stuck)} won't be updated, {fixed}.")
-                answer = self.confirm(f"Rename {old[0]}?", lines, {"y": "update", "n": "leave as is", "c": "cancel"})
+                answer = self.confirm(f"Rename {few([w for w, _ in behind_pairs])}?", lines, {"y": "update", "n": "leave as is", "c": "cancel"})
                 if answer == "c":
                     continue
                 follow = answer == "y"
@@ -16074,8 +16081,8 @@ class App:
                 return
 
             was_by = self.ledger()
-            if len(old) == len(new) == 1:
-                was_by.gets(old[0])  # it reads the blocks only once, so have it do that now
+            for was, _ in pairs:
+                was_by.gets(was)  # it reads the blocks only once, so have it do that now
 
             def change() -> None:
                 """Rename the host, and in the Jump through of the ones behind it if they said so."""
@@ -16086,14 +16093,15 @@ class App:
                 blocks = self.doc.blocks()  # each one only changes its own line, so these stay good
                 for d, b in [(self.doc, blocks[b.index]) for b in behind] + [
                         (d, d.blocks()[b.index]) for d, b in far] if follow else []:
-                    point_jump(d, b, old[0], new[0])
+                    for was, now in pairs:
+                        point_jump(d, d.blocks()[b.index], was, now)
             if self.apply(change, alias, f"renaming {' '.join(block.patterns)}"):
                 notes = []
                 if follow:
                     hosts = sum(b.kind == "host" for b in every)
                     what = ["the top of the file"] * (hosts < len(every)) + \
                         [f"{hosts} host{'s' * (hosts > 1)}"] * bool(hosts)
-                    notes.append(f"Renamed {old[0]} to {new[0]} and updated {' and '.join(what)}. U undoes it.")
+                    notes.append(f"Renamed {few([w for w, _ in behind_pairs])} to {few([n for _, n in behind_pairs])} and updated {' and '.join(what)}. U undoes it.")
                 for name in old:
                     left = self.dependents([name], block, names) + ([] if follow or name in names else [
                         b for _, b in self.far_jumpers(name)])
@@ -16105,15 +16113,23 @@ class App:
                     notes.append(f"{new[0]} still connects to {old[0]}.")
                 elif to:
                     notes.append(f"{_spot(to[0])} sets another address for {new[0]} though, {to[1].value}.")
-                elif bare and not self.ledger().winner(new[0], "hostname") and not any(
-                        ln.key == "hostname" for _, ln, when in self.ledger().lines(new[0]) if when):
-                    notes.append(f"{new[0]} has no address, so ssh looks for {new[0]} now and not {old[0]}.")
-                other = self.by_name(was_by, old[0], new[0], bool(stay)) if len(old) == len(new) == 1 else ""
+                after = self.ledger()
+                gone = [] if to else [(was, now) for was, now in bare if not after.winner(now, "hostname") and not any(
+                    ln.key == "hostname" for _, ln, when in after.lines(now) if when)]
+                if gone:
+                    notes.append(f"{few([n for _, n in gone])} {'has no address' if len(gone) == 1 else 'have no address'}, so ssh looks for "
+                                 f"{few([n for _, n in gone])} now and not {few([w for w, _ in gone])}.")
                 if wide:
-                    notes.append(f"{new[0]} no longer gets the shared settings of {self.block_names(wide)}, "
-                                 "its new name doesn't match.")
-                if other:
-                    notes.append(other)
+                    lost = [now for was, now in pairs if any(host_matches(b.patterns, was) and not host_matches(b.patterns, now) for b in wide)]
+                    notes.append(f"{few(lost)} no longer get{'s' * (len(lost) == 1)} the shared settings of {self.block_names(wide)}, " +
+                                 ("its new name doesn't match." if len(lost) == 1 else "the new names don't match."))
+                other: dict[str, str] = {}  # what's different by who it's about, without saying the same twice
+                for was, now in pairs:
+                    said = self.by_name(was_by, was, now, bool(stay))
+                    same = next((n for n, text in other.items() if text.replace(n, now).replace(dict((b, a) for a, b in pairs)[n], was) == said), "")
+                    if said:
+                        other[now] = "" if same else said
+                        notes.append(f"Same for {now}." if same else said)
                 if stuck and notes:
                     were = "wasn't" if len(stuck) == 1 else "weren't"
                     notes.append(f"{self.block_names(stuck)} {were} updated, {fixed}.")
