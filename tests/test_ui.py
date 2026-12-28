@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 from typing import Any
 
-from helpers import Tui, doc, fake_ssh, load, write
+from helpers import Tui, doc, fake_ssh, load, since, write
 
 m = load()
 
@@ -119,6 +119,7 @@ class ListTests(UiCase):
         self.assertIn("kaboom", t.screen())
         t.send("x", "bastion")
 
+    @since(8, 7)  # SessionType is from then
     def test_ctrl_c_ends_a_tunnel(self):
         for more, asks in (("  SessionType none\n", False), ("", True)):  # a connection that hangs is worth explaining
             t = self.start("Host bastion\n  HostName h\n" + more, FAKE_DO="trap 'exit 255' INT; echo tunnel up; while :; do sleep 0.1; done")
