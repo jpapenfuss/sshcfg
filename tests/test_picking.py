@@ -41,6 +41,7 @@ class PickerTests(EditCase):
         """What choose() returns for some keys that come in all at once."""
         app, keys = m.App.__new__(m.App), iter(typed)
         app.layers = [mock.Mock(top=0), mock.Mock(top=0)]
+        app.message = mock.Mock()
         app.held, app.spots, app.accent, app.dim = None, [], 0, 0
         with mock.patch.multiple(app, create=True, layer=mock.MagicMock(), box=lambda *_: (0, 0, 20, 40), bar=mock.Mock(), put=mock.Mock(),
                                  news=lambda _: False, let_go=mock.Mock(), ask=lambda _: next(keys), picked=(0, 0)):
@@ -48,8 +49,8 @@ class PickerTests(EditCase):
 
     def test_j_and_then_a_name(self):
         for typed, options, free, want in (
-                ("jweb", ["db", "web", "mail"], False, 1), ("jjmail", ["db", "web", "mail"], False, 2),
-                ("jump1", ["web", "jump1"], False, 1), ("kweb", ["web", "k8s"], False, 0),
+                ("jweb\r", ["db", "web", "mail"], False, 1), ("jjmail\r", ["db", "web", "mail"], False, 2),
+                ("jump1", ["web", "jump1"], False, 1), ("kweb\r", ["web", "k8s"], False, 0), ("kprod\x1b\x1b", ["web", "prod"], False, None),
                 ("jweb", ["db", "web"], True, "jweb"), ("jroot", ["ops", "root"], True, "jroot"),
                 ("joe", ["oracle", "root"], True, "joe"), ("jo", ["oracle", "root"], True, "jo")):
             with self.subTest(typed=typed, free=free):

@@ -81,7 +81,7 @@ class PublicKeyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = os.path.join(tmp, "k")
             text = make_key(path)
-            self.assertIn(m.parse_public_key(text.encode()).fingerprint, m._key_info(path + ".pub"))
+            self.assertIn(m.parse_public_key(text.encode()).fingerprint, m._key_info(path))
 
 
 class OptionTests(unittest.TestCase):
@@ -276,6 +276,15 @@ class DirectTests(InstallCase):
     def begin(self, text: str = HOSTS, do: str = ADDED, **env: str) -> Tui:
         """Without an ssh-copy-id."""
         return super().begin(text, do, PATH=self.bin, **env)
+
+    def test_somebody_elses_pub(self):
+        other = make_key(self.home + "/other", "other@x")
+        write(self.key + ".pub", other)
+        t = self.begin()
+        t.send("y", "id_work.pub belongs to another key")
+        t.send("r", "Install a key on web1")
+        t.send("i", "id_work is on web1 now")
+        self.assertEqual(self.installed().split()[:2], self.pub.split()[:2])
 
     def test_no_ssh_copy_id(self):
         t = self.begin()

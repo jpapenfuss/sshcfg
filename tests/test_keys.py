@@ -37,7 +37,7 @@ class KeyTests(unittest.TestCase):
 
     def test_no_public_half(self):
         os.remove(self.path + ".pub")
-        self.assertEqual([k.info for k in m.find_keys(self.dir)], [""])
+        self.assertEqual([k.info for k in m.find_keys(self.dir)], [f"ED25519 {m.public_inside(self.dir + '/' + m.find_keys(self.dir)[0].name).print}"])
 
     def test_no_directory(self):
         self.assertEqual(m.find_keys(self.dir + "/nope"), [])

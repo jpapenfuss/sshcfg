@@ -429,12 +429,17 @@ class ScreenTests(EditCase):
         sock = self.agent()
         for end in ("", ".pub"):
             os.remove(self.ssh_dir + "/spare" + end)
-        os.remove(keygen(self.ssh_dir + "/spare", "rsa", "", "-m", "PEM") + ".pub")  # this format doesn't have it inside
+        # this format doesn't have it inside, and ssh-keygen can't work it out either while it's locked
+        os.remove(keygen(self.ssh_dir + "/spare", "rsa", "hunter22", "-m", "PEM") + ".pub")
         # in there it goes by the path it was added with, and this isn't a whole one
-        subprocess.run(["ssh-add", "-q", "spare"], env={**os.environ, "SSH_AUTH_SOCK": sock}, check=True,
-                       capture_output=True, cwd=self.ssh_dir)
+        ask = write(self.home + "/ask", "#!/bin/sh\necho hunter22\n", 0o700)
+        subprocess.run(["ssh-add", "-q", "spare"], check=True, capture_output=True, cwd=self.ssh_dir, stdin=subprocess.DEVNULL,
+                       env={**os.environ, "SSH_AUTH_SOCK": sock, "SSH_ASKPASS": ask, "SSH_ASKPASS_REQUIRE": "force", "DISPLAY": "x"},
+                       start_new_session=True)
         t = self.keys(SSH_AUTH_SOCK=sock)
         self.pick(t, "spare", "a")
+        t.wait_for("Enter passphrase")
+        t.send("hunter22\r")
         t.wait_for("can't take it out again")
 
     def test_new_key_outside_of_ssh(self):
@@ -510,33 +515,127 @@ class ScreenTests(EditCase):
         t.send("a", "Took id_a out")
         self.assertIn("no identities", self.held(sock))
 
+    def add(self, sock: str, path: str) -> str:
+        """Put a key without a passphrase in the agent. Returns what it lists for it, from the .pub."""
+        with open(path + ".pub") as f:
+            text = f.read().split()[1]
+        subprocess.run(["ssh-add", "-q", path], env={**os.environ, "SSH_AUTH_SOCK": sock}, check=True, capture_output=True)
+        return text
+
     def two_in_the_agent(self, *more: str) -> tuple[Tui, str, str, str]:
-        """id_a and id_b, both in the agent, and id_a.pub is a copy of id_b.pub. With the agent's socket and what it has for each."""
-        sock, texts = self.agent(), []
-        for name in ("id_a", "id_b"):
-            path = keygen(f"{self.ssh_dir}/{name}", *more)
-            with open(path + ".pub") as f:
-                texts.append(f.read().split()[1])
-            subprocess.run(["ssh-add", "-q", path], env={**os.environ, "SSH_AUTH_SOCK": sock}, check=True, capture_output=True)
+        """id_a and id_b, both in the agent, and id_a.pub is a copy of id_b.pub. With the socket and what it has for each."""
+        sock = self.agent()
+        a, b = (self.add(sock, keygen(f"{self.ssh_dir}/{name}", *more)) for name in ("id_a", "id_b"))
         shutil.copy(self.ssh_dir + "/id_b.pub", self.ssh_dir + "/id_a.pub")
-        return self.keys("Host a\n  IdentityFile ~/.ssh/id_a\n", SSH_AUTH_SOCK=sock), sock, texts[0], texts[1]
+        return self.keys("Host a\n  IdentityFile ~/.ssh/id_a\n", SSH_AUTH_SOCK=sock), sock, a, b
 
     def test_a_copied_pub_doesnt_take_the_other_key_out(self):
-        t, sock, a, b = self.two_in_the_agent()
-        self.pick(t, "id_a", "a")
-        t.wait_for("Took id_a out")
-        self.assertNotIn(a, self.held(sock))
-        self.assertIn(b, self.held(sock))
-        t.wait_for("id_a.pub belongs to another key")  # the help at the bottom
-        t.send("a", "Added id_a, but id_a.pub belongs to another key")
-        self.assertIn(a, self.held(sock))
+        for more in ((), ("rsa", "", "-m", "PEM")):
+            with self.subTest(more=more):
+                t, sock, a, b = self.two_in_the_agent(*more)
+                self.pick(t, "id_a", "a")
+                t.wait_for("Took id_a out")
+                self.assertNotIn(a, self.held(sock))
+                self.assertIn(b, self.held(sock))
+                t.wait_for("id_a.pub belongs to another key")  # the help at the bottom
+                t.send("a", "Added id_a, but id_a.pub belongs to another key")
+                self.assertIn(a, self.held(sock))
+                self.pick(t, "id_b", "a")
+                t.wait_for("Took id_b out")
+                self.assertNotIn(b, self.held(sock))
+                for name in ("id_a", "id_a.pub", "id_b", "id_b.pub"):
+                    os.remove(f"{self.ssh_dir}/{name}")
 
-    def test_a_copied_pub_for_an_old_kind_of_key(self):
-        t, sock, a, b = self.two_in_the_agent("rsa", "", "-m", "PEM")
+    def test_a_locked_key_with_a_copied_pub(self):
+        sock = self.agent()
+        keygen(self.ssh_dir + "/id_a", "rsa", "hunter22", "-m", "PEM")
+        b = self.add(sock, keygen(self.ssh_dir + "/id_b"))
+        shutil.copy(self.ssh_dir + "/id_b.pub", self.ssh_dir + "/id_a.pub")
+        t = self.keys(SSH_AUTH_SOCK=sock)
         self.pick(t, "id_a", "a")
         t.wait_for("id_a.pub and id_b.pub are the same")
-        for key in (a, b):
-            self.assertIn(key, self.held(sock))
+        self.assertIn(b, self.held(sock))
+
+    def test_a_copied_pub_when_only_the_other_is_in(self):
+        sock = self.agent()
+        keygen(self.ssh_dir + "/id_a", "rsa", "", "-m", "PEM")
+        b = self.add(sock, keygen(self.ssh_dir + "/id_b"))
+        shutil.copy(self.ssh_dir + "/id_b.pub", self.ssh_dir + "/id_a.pub")
+        t = self.keys(SSH_AUTH_SOCK=sock)
+        self.pick(t, "id_a", "a")
+        t.wait_for("id_a isn't, A adds it")
+        self.assertIn(b, self.held(sock))
+
+    def test_one_key_in_two_formats(self):
+        for pub in (False, True):
+            with self.subTest(pub=pub):
+                path = keygen(self.ssh_dir + "/id_rsa", "rsa")
+                shutil.copy(path, path + ".pem")
+                shutil.copy(path + ".pub", path + ".pem.pub")
+                subprocess.run(["ssh-keygen", "-q", "-p", "-m", "PEM", "-P", "", "-N", "", "-f", path + ".pem"], check=True, capture_output=True)
+                sock = self.agent()
+                text = self.add(sock, path + ".pem")
+                if not pub:
+                    os.remove(path + ".pem.pub")
+                t = self.keys(SSH_AUTH_SOCK=sock)
+                self.pick(t, "id_rsa.pem", "a")
+                t.wait_for("Took id_rsa.pem out")
+                self.assertNotIn(text, self.held(sock))
+                for end in ("", ".pub", ".pem") + (".pem.pub",) * pub:
+                    os.remove(path + end)
+
+    def test_a_copy_of_the_pub_in_the_config(self):
+        path = keygen(self.ssh_dir + "/id_old", "rsa", "", "-m", "PEM")
+        os.mkdir(self.ssh_dir + "/pub")
+        shutil.copy(path + ".pub", self.ssh_dir + "/pub/work.pub")
+        sock = self.agent()
+        t = self.keys("Host a\n  IdentityFile ~/.ssh/pub/work.pub\n", SSH_AUTH_SOCK=sock)
+        self.pick(t, "id_old", "a")
+        t.wait_for("Added id_old")
+        self.pick(t, "work.pub", "a")
+        t.wait_for("Took work.pub out")
+        self.assertIn("no identities", self.held(sock))
+
+    def test_a_certificate_saved_as_the_pub(self):
+        ca = keygen(self.home + "/ca")
+        for kind, *more in (("ed25519",), ("rsa", "", "-m", "PEM"), ("ecdsa", "hunter22", "-m", "PEM")):
+            with self.subTest(kind=kind):
+                path = keygen(self.ssh_dir + "/id_c", kind, *more)
+                subprocess.run(["ssh-keygen", "-q", "-s", ca, "-I", "x", "-n", "me", path + ".pub"], check=True, stdin=subprocess.DEVNULL)
+                os.replace(path + "-cert.pub", path + ".pub")
+                sock = self.agent()
+                t = self.keys(SSH_AUTH_SOCK=sock)
+                self.pick(t, "id_c", "a")
+                if "hunter22" in more:
+                    t.wait_for("Enter passphrase")
+                    t.send("hunter22\r")
+                t.wait_for("Added id_c")
+                self.assertNotIn("belongs to another", t.redraw())
+                t.send("a", "Took id_c out")
+                self.assertIn("no identities", self.held(sock))
+                os.remove(path)
+                os.remove(path + ".pub")
+
+    def test_the_picker_shows_the_keys_own_fingerprint(self):
+        shutil.copy(self.ssh_dir + "/spare.pub", self.ssh_dir + "/id_work.pub")
+        own = m.public_inside(self.ssh_dir + "/id_work").print
+        self.assertEqual(next(k.info for k in m.find_keys(self.ssh_dir) if k.name == "id_work"), f"ED25519 {own}")
+
+    def test_picker_j_and_then_a_name(self):
+        t = self.start("Host a\n")
+        t.send("e", "Esc back")
+        self.pick(t, "Private keys")
+        t.wait_for("New key")
+        t.send("jspare", "Private keys: spare")
+        self.assertIn("> [ ] spare", t.redraw())
+
+    def test_a_pub_outside_of_ssh_in_the_config(self):
+        os.mkdir(self.home + "/keys")
+        keygen(self.home + "/keys/work")
+        t = self.keys("Host a\n  IdentityFile ~/keys/work.pub\n")
+        self.pick(t, "work", "")
+        t.wait_for("Where the config names its .pub")
+        self.assertNotIn("private half isn't here", t.redraw())
 
     def test_what_copying_does_to_a_key(self):
         path = keygen(self.ssh_dir + "/id_a")
