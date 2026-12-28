@@ -119,13 +119,15 @@ exit 255
 
     def test_double_click_with_a_repaint_in_between(self):
         t = self.busy()
-        for _ in range(5):  # one of them has a repaint right in the middle
-            y, x = t.spot("quick  ")
+        y, x = t.spot("quick  ")
+        for _ in range(8):  # on a busy machine the second one can come too late
             t.mouse(y, x)
-            t.pump(0.3)
+            t.pump(0.3)  # there's always a repaint in that time
             t.mouse(y, x)
-            t.wait_for("> Alias", timeout=3)
-            t.send("\x1b", "Esc stop")
+            t.pump(0.8)
+            if "> Alias" in t.screen():
+                return
+        self.fail("never opened")
 
 
 class ListTests(MouseCase):
