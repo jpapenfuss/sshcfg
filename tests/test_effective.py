@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import tempfile
 import unittest
 from typing import Any
@@ -307,6 +308,15 @@ class ViewTests(EditCase):
         self.assertEqual(self.row(t, "Compress"), "Compress traffic yes from Defaults, line 16")
         self.assertIsNone(self.row(t, "Keys in your agent"))
         self.assertEqual(t.connects(), [])
+
+    def test_ssh_that_cannot_name_its_compression(self):
+        """The one in macOS 15 says UNKNOWN for yes."""
+        fake_ssh(self.bin, f'{shutil.which("ssh")} "$@" > "$HOME/said"; got=$?\n'
+                 "sed 's/^compression yes$/compression UNKNOWN/' \"$HOME/said\"; exit $got\n")
+        t = self.start(BASE)
+        t.resize(40, 110)
+        t.send("V", self.SEEN)
+        self.assertEqual(self.row(t, "Compress"), "Compress traffic yes from Defaults, line 16")
 
     def test_whole_command(self):
         t = self.open()

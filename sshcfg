@@ -4427,6 +4427,8 @@ def _ssh_g(args: list[str], commands: bool = False, tty: bool = False) -> subpro
         if isinstance(e, subprocess.TimeoutExpired):
             raise NotChecked("ssh took too long to check the config") from None
         raise
+    # the 9.9 in macOS 15 has no name for yes there. It does for no, so that's what it means
+    out = re.sub("^compression UNKNOWN$", "compression yes", out, flags=re.M)
     return subprocess.CompletedProcess(ssh.args, ssh.returncode, out, err)
 
 
