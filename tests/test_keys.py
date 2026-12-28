@@ -36,8 +36,10 @@ class KeyTests(unittest.TestCase):
             self.assertEqual(len(m.find_keys(self.dir)), 1, kind)
 
     def test_no_public_half(self):
+        before = [k.info for k in m.find_keys(self.dir)]
         os.remove(self.path + ".pub")
-        self.assertEqual([k.info for k in m.find_keys(self.dir)], [f"ED25519 {m.public_inside(self.dir + '/' + m.find_keys(self.dir)[0].name).print}"])
+        self.assertEqual([k.info for k in m.find_keys(self.dir)], before)  # the key has it inside
+        self.assertIn("SHA256:", before[0])
 
     def test_no_directory(self):
         self.assertEqual(m.find_keys(self.dir + "/nope"), [])

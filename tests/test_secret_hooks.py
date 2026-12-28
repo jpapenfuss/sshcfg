@@ -1,6 +1,7 @@
 """The git hooks that keep credentials out. Every secret here is made up, and put together so the hooks don't mind."""
 from __future__ import annotations
 
+import base64
 import os
 import shutil
 import subprocess
@@ -28,9 +29,18 @@ BAD = {
     "a password in a URL": "https://me:" + "hunter22@example.com/\n",
     "a password in code": "db_password = " + '"s3cretpass99"\n',
     "a token in JSON": '{"api_key": ' + '"0a1b2c3d4e5f"}\n',
+    "a password in YAML": "  password: " + "hunter22xyz\n",
+    "a password in an ini file": "db_password = " + "s3cr3t/pass99\n",
+    "an AWS secret": "aws_secret_access" + "_key = " + "wJalrXUtnFEMI/K7MDENG/" + "bPxRfiCY1234567890\n",
+    "a header": "curl -H 'Authorization: " + "Bearer " + "0a1b2c3d4e5f6a7b8c9d' https://example.com\n",
+    "sshpass": "sshpass -p " + "hunter22 ssh a@b\n",
     "an env line": "export API_TOKEN=" + "0a1b2c3d4e5f\n",
 }
+BAD.update({f"{kind}, all of it in base64": "KEY: " + base64.b64encode(f"-----BEGIN {kind}PRIVATE KEY-----\n{MIXED}\n".encode()).decode() + "\n"
+            for kind in ("", "RSA ", "EC ", "OPENSSH ", "ENCRYPTED ")})
 FINE = {
+    "names in code": "token = next_token2\npassword = config.db.password1\nsecret: str\napi_key = load_key(1234)\n",
+    "a certificate in base64": base64.b64encode(f"-----BEGIN CERTIFICATE-----\n{MIXED}\n".encode()).decode() + "\n",
     "a header with no key": f'KEY = "{HEAD}\\n"\nxx\n',
     "a cut off public key": "ssh-ed25519 AAAAnew me@here\n",
     "an algorithm": "sk-ssh-ed25519-cert-v01@openssh.com\n",
@@ -103,6 +113,12 @@ class SecretHookTests(unittest.TestCase):
         with open(self.repo + "/file", "w") as f:
             f.write(BODY)
         self.git("commit", "-qm", "x")
+
+    def test_a_key_in_utf_16(self):
+        with open(self.repo + "/key.txt", "wb") as f:
+            f.write(f"first\r\n{HEAD}\r\n{BODY}".encode("utf-16"))
+        self.git("add", "key.txt")
+        self.assertIn("key.txt:2: private key", self.git("commit", "-qm", "x", fails=True))
 
     def test_line_that_says_it_is_none(self):
         self.put(f"{BODY.strip()}  # not-a-secret\n")

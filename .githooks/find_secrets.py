@@ -4,6 +4,7 @@ find_secrets.py commit, or find_secrets.py push REMOTE with what git tells a pre
 """
 from __future__ import annotations
 
+import base64
 import re
 import subprocess
 import sys
@@ -15,6 +16,9 @@ DATA = rb"[A-Za-z0-9+/]{40}"
 LOOKS_LIKE = [(what, re.compile(rx)) for what, rx in (
     ("private key", rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?s:.{0,300}?)" + DATA),
     ("private key", rb"b3BlbnNzaC1rZXktdjE[A-Za-z0-9+/]{20}"),  # any OpenSSH one starts like that
+    # a whole key file in base64, that's how they get into CI settings
+    ("private key", b"|".join(re.escape(base64.b64encode(b"-----BEGIN " + kind + b"PRIVATE KEY")[:28 if kind else 24])
+                              for kind in (b"", b"RSA ", b"EC ", b"DSA ", b"OPENSSH ", b"ENCRYPTED "))),
     ("PuTTY private key", rb"PuTTY-User-Key-File-\d(?s:.{0,3000}?)Private-Lines: \d+\s+" + DATA),
     ("public key", rb"\b(?:ssh-|ecdsa-sha2-|sk-)[\w@.-]+ +AAAA" + DATA),
     ("AWS key", rb"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
@@ -29,6 +33,11 @@ LOOKS_LIKE = [(what, re.compile(rx)) for what, rx in (
     ("password in a URL", rb"://[^\s/:@\"'{}$<>]+:(?=[^\s/@]*\d)[^\s/@\"'{}$<>]{6,}@"),
     ("credential", rb"(?i)(?:password|passwd|passphrase|secret|token|api_?key|access_?key)\w*[\"']?\s*[:=]\s*[\"']"
                    rb"(?=[^\"'\s]*\d)(?=[^\"'\s]*[a-z])[^\"'\s{}$<>]{8,}[\"']"),
+    # without quotes, like in YAML and ini files. Not a name from the code
+    ("credential", rb"(?im)^[ \t]*(?:- )?[\w.-]*(?:password|passwd|passphrase|secret|token|api[_-]?key|access[_-]?key)[ \t]*[:=][ \t]*"
+                   rb"(?![a-z_]+\d{0,2}[ \t\r]*$|[a-z_]\w*(?:\.\w+)+[ \t\r]*$)(?=\S*\d)(?=\S*[a-z])[^\s\"'{}$<>()\[\],]{8,}[ \t\r]*$"),
+    ("credential", rb"(?i)\bAuthorization[\"']?\s*[:=]\s*[\"']?(?:Bearer|Basic|token)\s+(?=[\w.~+/=-]*\d)[\w.~+/=-]{16,}"),
+    ("password", rb"\bsshpass\s+-p\s*[\"']?(?=[^\s\"']*\d)(?=[^\s\"']*[A-Za-z])[^\s\"'{}$<>]{6,}"),
     ("credential", rb"(?m)^\s*(?:export )?[A-Z_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY)[A-Z_]*="
                    rb"(?=\S*\d)(?=\S*[A-Za-z])[^\s\"'{}$<>()]{8,}"))]
 NAMES = re.compile(r"(?:^|/)(?:id_(?:rsa|dsa|ecdsa|ed25519|xmss)(?:_sk)?|\.env(?!\.example$|\.sample$)(?:\..+)?|\.netrc|\.pgpass"
@@ -43,6 +52,8 @@ def git(*args: str, given: bytes | None = None) -> bytes:
 def secrets(data: bytes) -> Iterator[tuple[int, str]]:
     """The line numbers that look bad and what's there, but not the secret. That would end up in some log."""
     found: dict[int, str] = {}
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):  # Windows likes to save text like that
+        data = data.decode("utf-16", "replace").encode()
     lines = data.split(b"\n")
     for what, rx in LOOKS_LIKE:
         hit = rx.search(data)
