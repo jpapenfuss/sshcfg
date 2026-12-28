@@ -733,6 +733,8 @@ Functions have docstrings and full type hints, and a test keeps it that way. To 
 
 GitHub runs both on every push to `main` and every pull request, on macOS and on one Linux drawn at random from `.github/distros.json`. The job is named after the one it got. `gh workflow run tests.yml` runs all of them, and `-f image=debian:12` just that one. Nothing gets uploaded or cached.
 
+`tests/scale` builds a Docker image of a client with 20,000 hosts and 10,000 keys, to see where sshcfg gets slow. The keys get made during the build. How to run it is at the top of its `Dockerfile`.
+
 To keep credentials out of the repository, turn on the git hooks once per clone:
 
 ```sh
