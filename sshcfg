@@ -10833,14 +10833,15 @@ class History(Kept):
         def change(every: dict[str, dict[str, tuple[float, int]]]) -> None:
             """Carry the counts over to the new names. None as a new name forgets the host."""
             hosts = every.get(self.config, {})
-            taken = {new: hosts.pop(old) for old, new in names.items() if old in hosts}
-            for new, (last, times) in taken.items():
+            taken = [(new, hosts.pop(old)) for old, new in names.items() if old in hosts]
+            for new, (last, times) in taken:  # all out first, two can swap names. And two can end up as one
                 if new:
                     other = hosts.get(new, (0, 0))
                     hosts[new] = max(last, other[0]), times + other[1]
             if not hosts:
                 every.pop(self.config, None)
-        if any(n in self.hosts for n in names):
+        ours = self.hosts  # reads every entry each time, so once
+        if any(n in ours for n in names):
             self._change(change)
 
     def sort(self, order: str) -> str:
@@ -11101,20 +11102,24 @@ def pad(text: str, width: int) -> str:
     """Exactly width cells, cleaned. Ends in a ~ if it had to be cut."""
     text = clean(text)
     if cells(text) > width:
-        text = fit(text, width - 1) + "~"
+        text = fit(text, width - 1) + "~" * (width > 0)
     return text + " " * (width - cells(text))
 
 
 def wrap(text: str, width: int) -> list[str]:
     """Cleaned and split into lines of at most width cells, at spaces if it can. At least one line, even if empty.
 
-    All spaces stay, so a config line reads as it is. With wide characters it breaks anywhere.
+    All spaces stay, so a config line reads as it is. The one it breaks at hangs off the end, a cell past width.
+    With wide characters it breaks anywhere.
     """
-    text = clean(text)
+    text, width = clean(text), max(width, 1)
     if text.isascii() or all(cells(c) < 2 for c in text):
         out = [""]
         for line in textwrap.wrap(text, width, drop_whitespace=False):
-            if out[-1] and line[0] == " " != line[1:2]:  # the space we broke at, hang it off the end
+            while out[-1] and line and not cells(line[0]):  # textwrap counts characters, a mark belongs to its letter
+                out[-1] += line[0]
+                line = line[1:]
+            if out[-1] and line[:1] == " " != line[1:2]:  # the space we broke at, hang it off the end
                 out[-1] += " "
                 line = line[1:]
             out += [line] if line else []
@@ -11164,7 +11169,9 @@ def cut_start(text: str, width: int) -> str:
     text = clean(text)
     if cells(text) <= width:
         return text
-    while cells(text) >= width:
+    if width < 1:
+        return ""
+    while cells(text) >= width or text and not cells(text[0]):  # no mark without its letter either
         text = text[1:]
     return "~" + text
 
@@ -11377,6 +11384,7 @@ class App:
     session: Session | None = None  # which files have unsaved edits, written down once there are any
     kept = False  # after run(): whether an included file has edits left for the next session
     stamps: dict[str, tuple[int, int, int]] = {}  # of the included files when we last read them, see reread()
+    as_read: dict[str, bytes] = {}  # what was in them then, for read_file() only
     steps: tuple[str, float] = ("", 0.0)  # the last j and k that moved, and when. See choose()
     linked: float = 0.0  # when we last looked where the links go
     led_away: bool = False  # one of them went elsewhere, so the rows are new
@@ -11434,6 +11442,7 @@ class App:
         self.warned: set[str] = set()  # paths of generated files they want to edit anyway
         self.locks, self.files = {}, {}
         self.stamps = {}
+        self.as_read = {}
         self.rows: list[Row] = []  # every host of ours and the included files, in file order and unfiltered
         self.focus: Row | None = None  # selected in the list, refresh_rows keeps it current
         self.painting: Callable[[], None] | None = None  # paint of the layer whose menu is drawing right now
@@ -11565,11 +11574,12 @@ class App:
         if not os.access(path, os.W_OK) or not os.access(folder, os.W_OK | os.X_OK):
             return "you can't write there"
         # our own files next to it start with a dot, and those would turn into live config
-        ours = os.path.join(folder, f".{name}.sshcfg-x")
+        # what they're called, see Store. The x's stand for mkstemp's eight letters
+        ours = [f".{name}.sshcfg-x", f".{name}.sshcfg-xxxxxxxx.tmp", f".{name}.sshcfg.base-xxxxxxxx.tmp"]
         for arg in self.reading().args:
             pattern = os.path.join(ssh_home(), ".ssh", os.path.expanduser(arg))
             where, last = os.path.split(pattern)
-            if last[:1] == "." and set(last) & set("*?[") and fnmatch.fnmatchcase(os.path.basename(ours), last) \
+            if last[:1] == "." and set(last) & set("*?[") and any(fnmatch.fnmatchcase(o, last) for o in ours) \
                     and fnmatch.fnmatchcase(folder, os.path.realpath(where)):
                 return f"ssh would read sshcfg's own files there, through Include {arg}"
         return ""
@@ -11604,7 +11614,7 @@ class App:
         return [d for d in docs.values() if d is not self.doc]
 
     def far_jumpers(self, alias: str) -> list[tuple[Document, Block]]:
-        """Blocks in other files that jump through a host of this one. None if another file has a host by that name."""
+        """Blocks in other files that jump through a host of this one. Empty if another file has a host by that name."""
         if alias in self.other_names():
             return []
         return [(d, b) for d in self.other_files() for b in jumpers(d, alias)]
@@ -11781,12 +11791,19 @@ class App:
     def read_file(self, path: str) -> Document:
         """An included file for load_includes(). The same Document as last time unless it changed on disk.
 
-        Forms hold on to theirs, and an edit in one file reads all the others again.
+        Forms hold on to theirs, and an edit in one file reads all the others again. Only what's new gets parsed.
         """
         if path in self.stores:
+            self.as_read.pop(path, None)  # ours to change now, so not what we read anymore
             return self.files[path]
         self.stamps[path] = self.stamp_of(path)
-        new, old = read_document(path), self.files.get(path)
+        with open(path, "rb") as f:
+            data = f.read()
+        old = self.files.get(path)
+        # the stamp can't spare us the read, two writes within a tick of the clock look the same. Parsing is the slow part
+        if old and self.as_read.get(path) == data:
+            return old
+        new, self.as_read[path] = Document.from_bytes(data), data
         if not old or [ln.raw for ln in old.lines] != [ln.raw for ln in new.lines]:
             self.files[path] = old = new
         return old
@@ -11820,6 +11837,13 @@ class App:
         for r in named:
             if r.block.index == row.block.index:
                 return r
+        # a line that wasn't there and has our name, while ours is gone: the file changed on disk, or a name went to
+        # another block. The index says nothing then, go by the name and the place among the new ones of that name
+        was, now = ({id(r.block.header) for r in rows if r.source == row.source} for rows in (old, self.rows))
+        fresh = [r for r in named if id(r.block.header) not in was]
+        if fresh:
+            lost = [r.block.index for r in old if r.source == row.source and r.label == row.label and id(r.block.header) not in now]
+            return fresh[min(lost.index(row.block.index) if row.block.index in lost else 0, len(fresh) - 1)]
         if named and row.source:  # it changed on disk, so nothing in it is the same line
             return named[0]
 

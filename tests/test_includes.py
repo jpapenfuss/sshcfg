@@ -173,6 +173,62 @@ class SeveralFilesTests(unittest.TestCase):
         self.assertEqual(len(wins["localforward"]), 2)
 
 
+class ReadFileTests(unittest.TestCase):
+    """App.read_file() hands out the same Document while the file says the same, and never an old one."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = write(os.path.join(os.path.realpath(tmp.name), "work"), "Host a\n  Port 1\n")
+        self.app = m.App.__new__(m.App)
+        self.app.files, self.app.stores, self.app.stamps, self.app.as_read = {}, {}, {}, {}
+
+    def parses(self) -> tuple[m.Document, int]:
+        """What read_file() returns, and how many files it parsed for that."""
+        with mock.patch.object(m.Document, "from_bytes", side_effect=m.Document.from_bytes) as parsed:
+            return self.app.read_file(self.path), parsed.call_count
+
+    def test_same_content_isnt_parsed_again(self):
+        first, n = self.parses()
+        self.assertEqual((first.to_bytes(), n), (b"Host a\n  Port 1\n", 1))
+        self.assertEqual(self.parses(), (first, 0))
+
+    def test_new_content_under_the_old_stamp_shows(self):
+        first = self.app.read_file(self.path)
+        st = os.stat(self.path)
+        with open(self.path, "r+") as f:  # same inode, same size
+            f.write("Host b\n  Port 2\n")
+        os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(m.App.stamp_of(self.path), self.app.stamps[self.path])
+        second = self.app.read_file(self.path)
+        self.assertEqual(second.to_bytes(), b"Host b\n  Port 2\n")
+        self.assertIsNot(second, first)
+        self.assertEqual(self.parses(), (second, 0))
+
+    def test_changed_and_changed_back_keeps_the_document(self):
+        first = self.app.read_file(self.path)
+        write(self.path, "Host b\n")
+        self.assertEqual(self.app.read_file(self.path).to_bytes(), b"Host b\n")
+        write(self.path, "Host a\n  Port 1\n")
+        self.assertEqual(self.app.read_file(self.path).to_bytes(), b"Host a\n  Port 1\n")
+        self.assertEqual(first.to_bytes(), b"Host a\n  Port 1\n")
+
+    def test_a_file_that_went_away_raises(self):
+        self.app.read_file(self.path)
+        os.unlink(self.path)
+        with self.assertRaises(OSError):
+            self.app.read_file(self.path)
+
+    def test_edited_file_is_ours_and_gets_parsed_after(self):
+        first = self.app.read_file(self.path)
+        self.app.stores[self.path] = object()  # open for editing
+        first.lines[1:] = []
+        self.assertEqual(self.parses(), (first, 0))
+        del self.app.stores[self.path]  # as after an undo, but say the lines aren't what the file has
+        second, n = self.parses()
+        self.assertEqual((second.to_bytes(), n), (b"Host a\n  Port 1\n", 1))
+
+
 class OrderTests(unittest.TestCase):
     """What a host inherits, and what beats it, with the included files where ssh reads them."""
 
