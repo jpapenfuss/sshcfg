@@ -193,6 +193,15 @@ class EscTests(PasteCase):
         t.send("\x03")
         self.assertEqual(t.wait_exit(), 0)
 
+    def test_linux_console_function_keys(self):
+        # F1 to F5 there are ESC [ [ A to E, and vt100 doesn't list them. D would ask to delete, A add a host
+        t = self.start()
+        for letter in "ADE":
+            with self.subTest(letter):
+                t.send("\x1b[[" + letter)
+                t.settle()
+                self.untouched(t)
+
 
 class LimitTests(unittest.TestCase):
     def app(self, *keys: str | int) -> m.App:
@@ -224,6 +233,25 @@ class LimitTests(unittest.TestCase):
         app.char = mock.Mock(side_effect=curses.error)
         self.assertEqual(app.escape(), m.ESC)
         self.assertEqual(app.waits[-1], -1)
+
+    def test_code_with_a_second_bracket(self):
+        for rest in (b"[A", b"[E"):
+            app = self.app(*rest)
+            self.assertEqual(app.code(), "")
+            self.assertEqual(app.scr.getch(), -1, "the letter is still waiting, it would run as a command")
+
+    def test_second_bracket_and_then_nothing(self):
+        app = self.app(*b"[")
+        start = time.monotonic()
+        self.assertEqual(app.code(), "")
+        self.assertLess(time.monotonic() - start, 5)
+        self.assertEqual(app.waits[-1], -1)
+
+    def test_second_bracket_before_an_esc(self):
+        app = self.app(*b"[\x1b")
+        with mock.patch.object(curses, "ungetch") as back:
+            self.assertEqual(app.code(), "")
+        back.assert_called_once_with(27)
 
     def test_limit_is_generous(self):
         self.assertGreaterEqual(m.PASTE_WAIT, 10)

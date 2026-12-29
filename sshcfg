@@ -12190,9 +12190,12 @@ class App:
         return ""
 
     def noticed(self, button: int, x: int, y: int, up: bool) -> None:
-        """Note down what the mouse did, if it's something we use. That's the left button and the wheel, with no key held."""
+        """Note down what the mouse did, if it's something we use. That's the left button and the wheel, with no key held.
+
+        The old way doesn't say which button they let go of, it sends 3 for any.
+        """
         self.moused = time.monotonic()
-        what: str | int | None = {64: WHEEL_UP, 65: WHEEL_DOWN}.get(button) or ("up" if up else "down" if button == 0 else None)
+        what: str | int | None = {64: WHEEL_UP, 65: WHEEL_DOWN}.get(button) or ("up" if up and button in (0, 3) else "down" if button == 0 else None)
         self.event = (what, y, x) if what and self.mouse else None
 
     def code(self, code: str = "") -> Press:
@@ -12205,6 +12208,12 @@ class App:
                 curses.ungetch(byte)
                 return ""
             code += chr(byte)
+        if code == "[":
+            # F1 to F5 on the Linux console are ESC [ [ A to E, the letter belongs to it
+            last = self.byte(0.5)
+            if last is not None and last < 32:
+                curses.ungetch(last)
+            return ""
         click = re.fullmatch(r"<(\d{1,5});(\d{1,5});(\d{1,5})([Mm])", code)
         if click:
             self.noticed(int(click[1]), int(click[2]) - 1, int(click[3]) - 1, click[4] == "m")
@@ -12474,6 +12483,34 @@ class App:
                 self.spots.append((y, x, end, press))
             x += cells(key) + cells(what)
 
+    def flags(self, room: int, keep: int = 0) -> str:
+        """What's up with the config, for the title row, in at most room cells. keep of those are for the title.
+
+        A long file name gets cut for the title, down to a few letters. If it's still too much the first ones go: the last
+        say whether it can be saved, and that's the one not to miss.
+        """
+        errors = len(self.problems)
+        name = clean(os.path.basename(self.unread[0].rpartition(": ")[0])) if self.unread else ""
+
+        def said(name: str) -> list[str]:
+            """Each thing to say, with name for the file we can't read."""
+            return [t for t, on in (
+                (NOT_CHECKED, not self.checked),
+                ("changed on disk", self.outdated()),
+                (f"can't read {name}", self.unread),
+                (f"{errors} error{'s' * (errors > 1)}, can't save", errors),
+                ("unsaved changes", self.modified() and not errors)) if on]
+
+        parts = said(name)
+        over = cells(", ".join(parts)) - max(room - keep, 0)
+        if over > 0 and cells(name) > 8:
+            parts = said(fit(name, max(7, cells(name) - over - 1)) + "~")
+        text = ", ".join(parts)
+        while len(parts) > 1 and cells(text) > room:
+            del parts[0]
+            text = "~ " + ", ".join(parts)
+        return text
+
     def frame(self, title: str, footer: str, sub: str = "", caption: str = "", help: str | Sequence[Text] = "",
               help_rows: int = 0) -> tuple[int, int]:
         """Draw the chrome around a full screen. Returns the body's first row and height.
@@ -12484,18 +12521,13 @@ class App:
         self.scr.erase()
         h, w = self.scr.getmaxyx()
         x = self.put(0, " sshcfg", self.accent)
-        errors = len(self.problems)
-        flags = ", ".join(t for t, on in (
-            (NOT_CHECKED, not self.checked),
-            ("changed on disk", self.outdated()),
-            (f"can't read {os.path.basename(self.unread[0].rpartition(': ')[0])}" if self.unread else "", self.unread),
-            (f"{errors} error{'s' * (errors > 1)}, can't save", errors),
-            ("unsaved changes", self.modified() and not errors)) if on)
         # ? sits up here, so it never costs a line or falls off a full footer
         corner = len(HELP) if footer.endswith(HELP) else 0
         footer = footer[:len(footer) - corner]
-        self.put(0, cut(title, w - x - len(flags) - corner - 6), 0, x + 2)
-        self.put(0, flags, self.bad if errors else self.warn, w - len(flags) - corner - 2)
+        flags = self.flags(w - x - corner - 4, min(cells(clean(title)), 20) + 2)
+        wide = cells(flags)
+        self.put(0, cut(title, w - x - wide - corner - 6), 0, x + 2)
+        self.put(0, flags, self.bad if self.problems else self.warn, max(x + 1, w - wide - corner - 2))
         if corner and self.layers[-1].paint == self.painting:
             self.put_hints(0, self.hints(HELP.strip(), w)[0], w - len(HELP))
         self.put(1, cut(sub, w - 3), self.dim, 1)
@@ -12846,6 +12878,7 @@ class App:
         footer = "  ".join(f"{key.upper()} {what}" for key, what in actions.items())
         top: int | None = None  # not known before the first draw
         page = 1
+        laid: tuple[int, int, list[tuple[str, int]]] | None = None  # the rows, and the widths they're for
 
         def folded(width: int) -> Iterator[tuple[str, int]]:
             """The lines wrapped to width, each part with its attribute."""
@@ -12855,10 +12888,13 @@ class App:
 
         def draw() -> None:
             """The box and the part of the text that fits, with a count if there's more."""
-            nonlocal top, page
+            nonlocal top, page, laid
             w = self.scr.getmaxyx()[1] - 6
-            wide = min(w, max([40, len(footer)] + [cells(part) for part, _ in folded(w)]))
-            rows = list(folded(wide))
+            if not laid or laid[0] != w:  # wrapping a long diff takes a while, and this runs for every key
+                rows = list(folded(w))
+                wide = min(w, max([40, len(footer)] + [cells(part) for part, _ in rows]))
+                laid = w, wide, rows if wide == w else list(folded(wide))
+            _, wide, rows = laid
             if len(rows) + 4 > self.region[1]:  # rather cover what's below than show it three lines at a time
                 self.region, self.anchor = (1, self.scr.getmaxyx()[0] - 1), 0
             y, x, page, width = self.box(title, len(rows), wide, footer, near=False)
@@ -13102,8 +13138,8 @@ class App:
         was are the lines before undo.
         """
         values = [_decode(ln, _rules(ln.key)[0]) for ln in line_diff(was, self.doc.lines)[0] if ln.key == "identityfile"]
-        files = {v for v in values if os.path.expanduser(v) in self.made}
-        return f" The key file{'s stay' if files - {values[0]} else ' stays'}." if files else ""
+        files = {os.path.expanduser(v) for v in values} & self.made
+        return f" The key file{'s are' if len(files) > 1 else ' is'} still on disk." if files else ""
 
     def step_forward(self, steps: int = 1) -> None:
         """step_back() the other way."""
@@ -13202,6 +13238,7 @@ class App:
     def show_changes(self) -> None:
         """Every change since the last save, and a way back to before any of them."""
         at = None
+        known: dict[tuple[object, ...], tuple[Item, object]] = {}  # rows from the last pass, a diff of a big file takes a while
         while True:
             entries = [(u.change, [(u.change.doc, u.change.before, u.after)] + [
                 (d, was, after) for (d, was), (_, after) in zip(u.change.others, u.others)]) for u in self.redos]
@@ -13215,8 +13252,14 @@ class App:
                 older = " U still undoes older changes." if self.undos else ""
                 self.message(f"Nothing changed since the last save.{older}")
                 return
-            items = []
+            items, last, known = [], known, {}
             for n, (change, edits) in enumerate(entries):
+                # the lists are in there too, so the ids stay theirs. The newest ends in lines that change under us
+                same = (id(change), n < undone, *(i for d, was, after in edits for i in (id(d), id(was), id(after))))
+                if same in last and not any(after is d.lines for d, _, after in edits):
+                    known[same] = last[same]
+                    items.append(last[same][0])
+                    continue
                 diff: list[Text] = []
                 for d, was, after in edits[::-1]:  # the one it's about last, that one names it
                     went, came = line_diff(was, after)
@@ -13226,6 +13269,7 @@ class App:
                 items.append(Item(in_words(change.what, went, came),
                                   "Undone, Ctrl-R redoes them" if n < undone else "Not saved yet",
                                   "What it changed", diff))
+                known[same] = items[-1], (change, edits)
             # they went back past a save and then changed something else, so that save isn't on the way anymore
             astray = self.saved <= len(self.undos) and any(
                 Document(now.get(id(d), d.lines)).to_bytes() != s.original for s, d in self.open_files())

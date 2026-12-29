@@ -211,6 +211,20 @@ class ListTests(MouseCase):
         t.mouse(2, 40, "0m")
         self.assertIn("Q quit", t.redraw())
 
+    def test_another_button_let_go_is_not_the_left_one(self):
+        t = self.start("Host a\n  Port 5\n")
+        y, x = t.spot("E edit")
+        for code in ("2m", "1m", "4m", "16m"):  # right, middle, left with shift or ctrl held
+            with self.subTest(code):
+                t.mouse(y, x, "0M")
+                t.mouse(y, x, code)
+                t.settle()
+                self.assertIn("Q quit", t.screen())
+                t.send("j")  # forgets the button that's down
+        t.mouse(y, x, "0M")
+        t.mouse(y, x, "0m")
+        t.wait_for("> Alias")
+
 
 class OldListTests(ListTests):
     """The same on a terminal whose description knows no mouse."""
