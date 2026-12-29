@@ -10189,7 +10189,7 @@ def changes(old: Document, new: Document) -> list[str]:
         n = bisect_left(spans[side], (at,)) - 1
         return n >= 0 and at < spans[side][n][1]
 
-    for op, i, i2, j, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes() if a != b else []:
+    for op, i, i2, j, j2 in compared(a, b).get_opcodes() if a != b else []:
         if op == "equal":
             head = next((ln.raw.strip() for ln in reversed(old.lines[i:i2]) if ln.kind == "header"), head)
             continue

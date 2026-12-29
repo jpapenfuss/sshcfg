@@ -67,6 +67,15 @@ class WordsTests(unittest.TestCase):
         self.assertEqual(m.changes(doc(old), doc(gone)),
                          [" Host a", "-  Compression yes", "-", "-# about b", "-", "-Host b", "+  Compression no"])
 
+    def test_diff_of_thousands_of_changes(self):
+        """The screen that confirms a restore took seconds to come up."""
+        text = "".join(f"Host h{n}\n  HostName h{n}.x\n  User a\n\n" for n in range(4000))
+        start = time.process_time()
+        said = m.changes(doc(text), doc(text.replace("User a", "User b")))
+        self.assertLess(time.process_time() - start, 2)
+        self.assertEqual(said[:6], [" Host h0", "-  User a", "+  User b", " Host h1", "-  User a", "+  User b"])
+        self.assertEqual(len(said), 12000)
+
     def test_age(self):
         for seconds, want in ((-999, "future"), (5, "now"), (150, "2 min"), (3600, "1 hour"), (7300, "2 hours"),
                               (3 * 86400, "3 days"), (20 * 86400, "2 weeks"), (100 * 86400, "3 months"),
