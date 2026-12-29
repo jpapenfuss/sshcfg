@@ -9753,6 +9753,12 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
         root_check(Journal.name(config.target))
         # only two saves in the same instant could both get past this
         if os.path.lexists(Journal.name(config.target)):
+            stale: Journal | None = None
+            with suppress(OSError, ValueError, SaveCutOff):
+                stale = Journal.find(config.target)  # one that's all done but wouldn't go last time goes now
+            if stale:
+                stale.release()
+        if os.path.lexists(Journal.name(config.target)):
             raise SaveCutOff("an earlier save isn't finished. Restart sshcfg to sort it out. If that doesn't help and your "
                              f"files look right, delete {tilde(Journal.name(config.target))}")
         swaps: list[Swap] = []
