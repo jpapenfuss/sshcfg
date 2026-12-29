@@ -245,6 +245,15 @@ class CommandTests(WaysCase):
                 self.assertEqual(got["identityfile"], [way.key or "~/.ssh/id_work"])
                 self.assertNotIn("remotecommand", got)
 
+    def test_sftp_with_one_key_on_a_host_that_wants_a_terminal(self):
+        for tty in ("yes", "force"):
+            ways = self.ways(f"Host web1\n  User deploy\n  IdentityFile ~/.ssh/id_work\n  RequestTTY {tty}\n")
+            plan = ways.plan(m.Way(do="browse", key=self.new))
+            self.assertEqual((plan.args[0], plan.error, plan.notes), ("sftp", "", []), tty)
+            got = self.said(self.sftp(plan.args))
+            self.assertEqual((got["identityfile"], got["user"]), ([self.new], ["deploy"]))
+            self.assertNotIn(got["requesttty"][0], ("yes", "true", "force"))
+
     def test_quick_with_many_hosts(self):
         text = "".join(f"Host h{i}\n  HostName 10.0.0.{i % 250}\n  User u{i}\n" for i in range(1000)) + CONFIG
         ways, asked = self.ways(text), []

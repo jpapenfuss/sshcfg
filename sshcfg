@@ -5583,7 +5583,9 @@ class Ways:
             return None
         # what's meant to differ
         fine = {"identityfile", "certificatefile", "controlmaster", "controlpersist", "proxyjump",
-                "preferredauthentications", *(["proxycommand"] if "proxyjump" in got else [])}
+                "preferredauthentications", *(["proxycommand"] if "proxyjump" in got else []),
+                # got has our RequestTTY=no, alone ssh's own auto. With a subsystem to run, auto is no
+                *(["requesttty"] if way.do == "browse" and alone.get("requesttty", ["auto"]) == ["auto"] else [])}
         if set(self.offered(alone)) != {way.key, *(os.path.expanduser(c.replace("%%", "%")) for c in certs)} or any(got.get(k) != alone.get(k) for k in {*got, *alone} - fine):
             return None
         return options
