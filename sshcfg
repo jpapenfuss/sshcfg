@@ -3494,8 +3494,8 @@ _LATE_HEADER = re.compile(rb"^-----BEGIN (?!OPENSSH )(?:[A-Z0-9]+ )*PRIVATE KEY-
 
 class PublicKey(NamedTuple):
     """The public half of a key, from a .pub file or the agent."""
-    kind: str  # ED25519 256
-    print: str  # SHA256:... like ssh-keygen shows it
+    kind: str  # ED25519 256, or ED25519-CERT 256
+    print: str  # SHA256:... like ssh-keygen shows it. A certificate has the one of its key
     comment: str
     text: str  # type and base64, what two copies of a key have in common
 
@@ -3536,13 +3536,21 @@ def read_public(line: str) -> PublicKey | None:
     parts = key_parts(blob)
     if len(parts) < 2 or parts[0] != name.encode("utf-8", "replace"):
         return None
+    plain, signed = name, ""
+    if b"-cert-v0" in parts[0]:
+        # ssh-keygen shows the size and fingerprint of the key it's for. That one's parts come behind something random
+        own = re.sub(r"-cert-v\d+@openssh\.com$", "@openssh.com" if name.startswith("sk-") else "", name)
+        count = _KEY_PARTS.get(own, len(parts))
+        if count < len(parts):
+            plain, signed, parts = own, "-CERT", [own.encode()] + parts[2:count + 1]
+            blob = b"".join(len(p).to_bytes(4, "big") + p for p in parts)
     # the number that makes an RSA key is the third part, DSA has it second
-    number = parts[2] if name == "ssh-rsa" and len(parts) > 2 else parts[1] if name == "ssh-dss" else b""
-    curve = re.search(r"nistp(\d+)", name)
+    number = parts[2] if plain == "ssh-rsa" and len(parts) > 2 else parts[1] if plain == "ssh-dss" else b""
+    curve = re.search(r"nistp(\d+)", plain)
     bits = int.from_bytes(number, "big").bit_length() or int(curve[1] if curve else 256)
-    kind = KEY_NAMES.get(name) or ("ECDSA" if curve else name)
+    kind = KEY_NAMES.get(plain) or ("ECDSA" if curve else plain)
     digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
-    return PublicKey(f"{kind} {bits}", f"SHA256:{digest}", comment.strip(), f"{name} {data}")
+    return PublicKey(f"{kind}{signed} {bits}", f"SHA256:{digest}", comment.strip(), f"{name} {data}")
 
 
 def signed_for(cert: PublicKey | None, key: PublicKey | None) -> bool:
