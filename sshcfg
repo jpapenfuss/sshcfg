@@ -12008,6 +12008,12 @@ class App:
                 curses.ungetch(byte)
                 return ""
             code += chr(byte)
+        if code == "[":
+            # F1 to F5 on the Linux console are ESC [ [ A to E, the letter belongs to it
+            last = self.byte(0.5)
+            if last is not None and last < 32:
+                curses.ungetch(last)
+            return ""
         click = re.fullmatch(r"<(\d{1,5});(\d{1,5});(\d{1,5})([Mm])", code)
         if click:
             self.noticed(int(click[1]), int(click[2]) - 1, int(click[3]) - 1, click[4] == "m")
