@@ -1094,7 +1094,7 @@ def algorithms_used(value: str, own: list[str], known: list[str]) -> list[str]:
         return own
     if sign == "-":
         return [n for n in own if not host_matches(names, n)]
-    named = [n for name in names for n in ([k for k in known if host_matches([name], k)] if "*" in name else [name])]
+    named = [n for name in names for n in ([k for k in known if host_matches([name], k)] if "*" in name or "?" in name else [name])]
     return list(dict.fromkeys({"+": own + named, "^": named + own}.get(sign, named)))
 
 
