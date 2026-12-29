@@ -10717,9 +10717,9 @@ class Kept:
                     os.replace(real, f"{real}.broken")
                 elif self.KEEP_MODE and os.path.exists(real):
                     os.chmod(temp, stat.S_IMODE(os.stat(real).st_mode))
-                os.replace(temp, real)
                 if self.forget and os.path.lexists(f"{real}.broken"):
-                    os.unlink(f"{real}.broken")
+                    os.unlink(f"{real}.broken")  # first: if it fails after the swap, update() applies the change twice
+                os.replace(temp, real)
             except BaseException:
                 with suppress(OSError):
                     os.unlink(temp)

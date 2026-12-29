@@ -234,6 +234,28 @@ class HistoryTests(unittest.TestCase):
         os.mkfifo(self.file)
         self.assertEqual(self.history().hosts, {})
 
+    def test_change_counts_once_if_the_damaged_copy_wont_go(self):
+        """It went in, counted as failed, and went in again with the next one."""
+        write(self.file, "{}")
+        write(self.file + ".broken", "x")
+        kept, real = m.Kept(self.file), os.unlink
+        kept.forget = True
+
+        def unlink(path: str) -> None:
+            if path.endswith(".broken"):
+                raise PermissionError(13, "Permission denied")
+            real(path)
+
+        def more(raw: dict[str, Any]) -> None:
+            raw["n"] = raw.get("n", 0) + 1
+        with mock.patch.object(m.os, "unlink", unlink):
+            self.assertEqual(kept.update(more), "Permission denied")
+        self.assertEqual(kept.raw, {"n": 1})
+        self.assertEqual(kept.update(more), "")
+        with open(self.file) as f:
+            self.assertEqual(json.load(f), {"n": 2})
+        self.assertEqual(os.listdir(os.path.dirname(self.file)), ["state.json"])
+
     @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
     def test_unwritable_lasts_for_the_session(self):
         write(self.dir + "/state", "a file")
