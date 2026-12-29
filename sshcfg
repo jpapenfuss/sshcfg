@@ -2684,19 +2684,49 @@ class MovePlan:
         return parts, new
 
 
-def join_group(doc: Document, alias: str, group: int) -> bool:
-    """Move a host that was just added to the end of a group, -1 for above all groups.
+def join_group(doc: Document, aliases: Sequence[str], group: int, closed: bool = False) -> list[str]:
+    """Move hosts that were just added to the end of a group, -1 for above all groups. They keep the order they're in.
 
-    False if it had to stay where it is, because something above that group would beat it.
+    closed is for the hosts in no group below that group's "end of" heading instead.
+    Returns the ones that had to stay outside, because something above that group would beat them.
     """
-    plan = MovePlan(doc, {next(b.index for b in doc.blocks() if alias in b.patterns)})
-    at = plan.end_of(group)
-    if at > plan.start:  # it's as far down as it can be
-        at = max((n for n in range(plan.start + 1) if plan.group_at(n) == group), default=-1)
-    if at < 0:
-        return False
-    doc.lines[:] = plan.take(at)
-    return True
+    def end(plan: MovePlan) -> tuple[int, Callable[[int], bool]]:
+        """The place below its last host, and whether a place is in there at all."""
+        if not closed:
+            return plan.end_of(group), lambda n: plan.group_at(n) == group
+        low = next(i + 1 for i, p in enumerate(plan.anchors) if p.kind == "close" and p.group == group)
+        high = next((i for i in range(low, len(plan.anchors)) if plan.anchors[i].kind == "heading"), len(plan.anchors))
+        return max((i + 1 for i in range(low, high) if plan._is_host(plan.anchors[i])), default=low), \
+            lambda n: low <= n <= high
+
+    found: dict[str, int] = {}
+    for block in doc.blocks():
+        for p in block.patterns:
+            found.setdefault(p, block.index)
+    new = {found[a]: a for a in aliases}
+    if not new:
+        return []
+    # one plan for all of them, each takes a pass over the file
+    plan = MovePlan(doc, set(new))
+    at, inside = end(plan)
+    out, go, above = [], set(), 0
+    for part in plan.parts:
+        if part.kind in ("top", "loose"):
+            continue
+        if not part.block or part.block.index not in new:
+            above += 1
+        elif above >= at:
+            go.add(part.block.index)
+        elif not inside(above):  # or it's as far down as it can be
+            out.append(new[part.block.index])
+    if go and len(go) < len(new):
+        plan = MovePlan(doc, go)
+        at = end(plan)[0]
+    if go:
+        order = {a: n for n, a in enumerate(aliases)}
+        plan.moving.sort(key=lambda p: order[new[p.block.index]] if p.block else 0)  # as they were asked for
+        doc.lines[:] = plan.take(at)
+    return out
 
 
 def _common_name(a: str, b: str) -> str | None:
@@ -4317,6 +4347,30 @@ def add_login(doc: Document, alias: str, options: dict[str, list[str]]) -> None:
     add_host(doc, alias)
     for key, values in options.items():
         set_values(doc, next(b for b in doc.blocks() if alias in b.patterns), key, values)
+
+
+def add_logins(doc: Document, logins: Mapping[str, dict[str, list[str]]]) -> None:
+    """add_login() for each of them in turn, without reading the whole file again every time. alias to options."""
+    blocks = doc.blocks()
+    taken = {p for b in blocks for p in b.patterns}
+    # only a Match or a wildcard can beat a new name, and the lines stay the same ones while their numbers change
+    rivals = [(b, doc.lines[b.first]) for b in blocks if b.kind == "match" or not all(map(is_concrete, b.patterns))]
+    for alias, options in logins.items():
+        error = alias_error(alias) or (_taken(doc, alias) if alias in taken else None)
+        if error:
+            raise ValueError(error)
+        top = next((line for b, line in rivals if b.kind == "match" or host_matches(b.patterns, alias)), None)
+        try:
+            at = doc.lineno(top) - 1 if top else len(doc.lines)
+        except ValueError:  # it was the last line and had no line ending, so there's another one in its place
+            at = insert_index(doc, alias)
+        _insert_header(doc, at, f"Host {quote_arg(alias)}")
+        start = at + (doc.lines[at].kind == "blank")
+        own = Document([doc.lines[start]])  # the options only care about their own block
+        for key, values in options.items():
+            set_values(own, own.blocks()[1], key, values)
+        doc.lines[start + 1:start + 1] = own.lines[1:]
+        taken.add(alias)
 
 
 def suggest_alias(doc: Document, login: Login, taken: set[str]) -> str:
@@ -14061,8 +14115,8 @@ class App:
         """Ask for an alias or a whole ssh command, until one works or they back out. Then open the new host's form."""
         name = ""
         while True:
-            group = self.group_here()
-            into = [fit(group_titles(self.doc)[group], 20)] if group is not None and group >= 0 else []
+            here = self.group_here()
+            into = [fit(group_titles(self.doc)[here[0]], 20)] if here and here[0] >= 0 and not here[1] else []
             into += [fit(self.file_name(self.doc), 30)] if self.away else []
             where = f" in {', '.join(into)}" if into else ""
             name = self.prompt(f"New host{where}: alias, a short name you make up", name, "Alias",
@@ -14227,8 +14281,7 @@ class App:
         each = {alias: self.new_options(alias, login) for alias, login in named.items()}
 
         def change() -> None:
-            for alias, options in each.items():
-                add_login(self.doc, alias, options)
+            add_logins(self.doc, each)
         first = next(iter(named))
         if not self.apply(self.in_group(change, *named), first, f"adding {len(named)} hosts", every=True):
             return False
@@ -14294,7 +14347,8 @@ class App:
             if i is not None and i not in fitted:
                 fitted[i] = self.usable(found[i].login, False)
             login = fitted[i] if i is not None else None
-            left = [[(self.left_out(login), self.warn)]] * bool(login.dropped) if login else []
+            # wrapped, or they can't read what the list of settings is missing
+            left = [[(ln, self.warn)] for ln in wrap(self.left_out(login), self.scr.getmaxyx()[1] - 3)] if login and login.dropped else []
             help: str | list[Text] = [*left, *self.settings(login)] if login else ""
             sub = f"{len(ticked)} picked" if ticked else ""
             y, height = self.frame("Hosts from your shell history", footer, "" if find or typing else sub,
@@ -14403,13 +14457,13 @@ class App:
         # other aliases may need the block, then only the name goes
         rest = [n for n in names if n != row.alias]
         behind = self.dependents([row.alias], row.block, rest) if row.alias else []
-        if row.alias and row.alias not in rest:
+        gone_names = self.leaving([row.alias] if row.alias else [], {index})
+        if row.alias in gone_names and not host_matches(rest, row.alias):  # or it's still there for them
             behind += [b for _, b in self.far_jumpers(row.alias)]
         will = "may" if behind and row.alias and self.loosely(row.alias, row.block) else "will"
         warning: list[Text] = [[(f"{self.who_jumps(behind)} it and {will} stop working.", self.warn)],
                                ""] if behind else []
         gone = f"Deleted {row.label}. U brings it back."
-        gone_names = self.leaving([row.alias] if row.alias else [], {index})
         far = self.naming(gone_names)
         if far and not all(map(self.open_file, far)):
             return
@@ -14451,25 +14505,32 @@ class App:
 
     # order and groups
 
-    def group_here(self) -> int | None:
+    def group_here(self) -> tuple[int, bool] | None:
         """Where a new host belongs going by the highlighted one: its group's number, -1 for above all groups.
 
-        None if there's nothing to go by.
+        With True it's in no group, below the "end of" heading of that one. None if there's nothing to go by.
         """
         row = self.focus
         if not row or row.doc is not self.doc or not row.alias or not any(r.group for r in self.rows if r.doc is self.doc):
             return None
-        return next((p.group for p in split_parts(self.doc) if p.block and p.block.header is row.block.header), None)
+        closed = -1
+        for part in split_parts(self.doc):
+            if part.kind in ("heading", "close"):
+                closed = part.group if part.kind == "close" else -1
+            elif part.block and part.block.header is row.block.header:
+                return (closed, True) if part.group < 0 <= closed else (part.group, False)
+        return None
 
     def in_group(self, change: Change, *names: str) -> Change:
         """The edit that adds these hosts, and then puts them in the group they're in now."""
-        group = self.group_here()
+        here = self.group_here()
 
         def both() -> None:
-            """Add them, then move them one by one, so they keep their order."""
+            """Add them, then move them together. They stay in the order the file has them in."""
             change()
-            for name in names:
-                if group is not None and not join_group(self.doc, name, group) and group >= 0:
+            group, closed = here or (-1, False)
+            for name in join_group(self.doc, names, group, closed) if here else []:
+                if group >= 0 and not closed:
                     self.message(f"{name} isn't in {group_titles(self.doc)[group]}: a wildcard or Match above that "
                                  "group could override its settings.")
         return both
@@ -14719,9 +14780,10 @@ class App:
                     "\x15": -half, "\x04": half, curses.KEY_HOME: -len(places), curses.KEY_END: len(places),
                     "\t": next((i for i in stops if i > n), n) - n,
                     curses.KEY_BTAB: next((i for i in reversed(stops) if i < n), n) - n}.get(key)
-            if step == 1 and n + 1 == len(places) and here + 1 < len(files) and key != "\t":
+            # only one step at a time leaves the file, not Home or a page that happens to be that short
+            if key in (curses.KEY_DOWN, "j", CTRL_N, WHEEL_DOWN) and n + 1 == len(places) and here + 1 < len(files):
                 return at, curses.KEY_DOWN
-            if step == -1 and not n and here and key != curses.KEY_BTAB:
+            if key in (curses.KEY_UP, "k", CTRL_P, WHEEL_UP) and not n and here:
                 return at, curses.KEY_UP
             if step is not None:
                 at = places[max(0, min(n + step, len(places) - 1))]

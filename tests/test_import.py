@@ -87,6 +87,26 @@ class ReadTests(unittest.TestCase):
                      "localforward /a /b", "forwardagent yes", "requesttty force", "setenv A=x y", "loglevel ERROR"):
             self.assertIn(want + "\n", run.stdout.replace('"', ""))
 
+    def test_several_at_once_like_one_by_one(self):
+        logins = {"lost": {"hostname": ["lost.example.com"], "user": ["jo"]}, "b5": {}, "zed": {"hostname": ["z"]},
+                  "srv5": {"identityfile": ["~/.ssh/a", "~/.ssh/b"], "port": ["23"]}, "b9": {"HostName": ["x y"]}}
+        for text in ("", "Host a\n", "Host a\n  Port 1\n\nHost srv*\n  User w\n\n# shared\nHost *\n  User me\n",
+                     "Host a\r\n\r\nMatch user x\r\n  Port 2\r\n", "Host srv*\nHost b* !b9",  # no line ending
+                     "\tHost a\n\t# note\n\n# about z\nHost z*\n"):
+            one, all = doc(text), doc(text)
+            for alias, options in logins.items():
+                m.add_login(one, alias, options)
+            m.add_logins(all, logins)
+            self.assertEqual(all.to_bytes(), one.to_bytes(), text)
+
+    def test_several_at_once_stop_at_a_bad_one(self):
+        for bad, said in (("a", "a is already on line 1"), ("x*", "can't contain *")):
+            d = doc("Host a\n")
+            with self.assertRaises(ValueError) as e:
+                m.add_logins(d, {"new": {"port": ["1"]}, bad: {}, "more": {}})
+            self.assertIn(said, str(e.exception))
+            self.assertEqual(d.to_bytes(), b"Host a\n\nHost new\n    Port 1\n")
+
     def test_no_place_in_a_config(self):
         login = m.read_command("ssh -vvf -F x h -p 23 tail -f 'my log' | grep $X")
         self.assertEqual(login.options, {"hostname": ["h"], "port": ["23"]})
@@ -536,6 +556,14 @@ class ImportTests(EditCase):
         t.send("\x1b", "E edit")
         self.assertNotIn("unsaved", t.redraw())
 
+    def test_all_that_is_left_out_can_be_read(self):
+        t = self.open("ssh -v -i nokey -i otherkey lost.example.com\n")
+        t.send("y", "> [ ] lost.example.com")
+        text = t.redraw()
+        for part in ("Left out: -v", "the key nokey (not in ~/.ssh, pick it under Private keys)",
+                     "the key otherkey (not in ~/.ssh, pick it under Private keys)."):
+            self.assertIn(part, text)
+
     def test_one(self):
         t = self.open()
         t.send("y", "> [ ] jo@nas.lan")
@@ -559,6 +587,25 @@ class ImportTests(EditCase):
         t.send("u", "Undid: adding 2 hosts")
         self.assertNotIn("nas.lan", t.redraw())
         self.assertNotIn("unsaved", t.screen())
+
+    def test_several_join_the_group_in_the_order_shown(self):
+        config = ("#### PROD ####\n\nHost web1\n  HostName 10.0.0.1\n\n#### LAB ####\n\nHost nas0\n  HostName 10.0.0.5\n\n"
+                  "Host srv*\n  User www\n\nHost *\n  User me\n")
+        write(os.path.join(self.home, ".zsh_history"), "ssh lost.example.com\nssh srv5\nssh srv4\n")
+        t = self.start(config)
+        self.pick(t, "nas0", "i")
+        t.wait_for("Read this to find hosts?")
+        t.send("y", "> [ ] ")
+        t.send(" j j ", "3 picked")
+        t.send("\r", "Add 3 hosts?")
+        t.redraw()
+        shown = [ln.split("│")[1].split()[0] for ln in t.lines() if ln.count("│") == 2 and ln.split("│")[1].strip()]
+        shown = [name for name in shown if name in ("lost", "srv5", "srv4")]
+        self.assertEqual(sorted(shown), ["lost", "srv4", "srv5"])
+        t.send("y", "Added 3 hosts")
+        self.save(t)
+        hosts = [ln.split()[1] for ln in self.text().splitlines() if ln.startswith("Host ")]
+        self.assertEqual(hosts, ["web1", "nas0", *shown, "srv*", "*"])  # srv5 has to be above srv* anyway
 
     def test_find(self):
         t = self.open()

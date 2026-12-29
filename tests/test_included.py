@@ -328,6 +328,18 @@ class CommandTests(IncludedCase):
         t.send(" j ", "2 marked")
         t.send("d", "a jumps through db1 and will stop working.")
 
+    def test_delete_is_quiet_while_the_jump_host_stays(self):
+        far = "Host far\n  ProxyJump web1\n"
+        t = self.both(far, "Host web1 web*\n  Port 5\n")  # web* still covers it
+        self.pick(t, "web1", "d")
+        t.wait_for("Its settings stay for: web*")
+        self.assertNotIn("stop working", t.redraw())
+        t.close()
+        t = self.both(far, "Host web1\n  Port 5\n\nHost web1\n  User me\n")  # so does the other block
+        self.pick(t, "web1", "d")
+        t.wait_for("Delete web1?")
+        self.assertNotIn("stop working", t.redraw())
+
     def test_move_within_the_file(self):
         t = self.both()
         self.pick(t, "db2", "m")
@@ -373,6 +385,23 @@ class MoveFileTests(IncludedCase):
         t.send("sy", "Saved 2 files")
         self.assertEqual(self.text(), self.full + "\n# by hand\nHost db1\n  User admin\n")
         self.assertEqual(read(self.work), "Host db2\n  Port 1\n")
+
+    def test_only_the_arrows_leave_the_file(self):
+        t = self.both("Host only\n  Port 1\n")  # one place in each file, so every step is 1
+        self.pick(t, "only", "m")
+        t.wait_for("~/work > Move only")
+        for key in ("\x1b[H", "\x1b[5~", "\x15", "\x02"):  # Home, PgUp, Ctrl-U, Ctrl-B
+            t.send(key)
+            t.settle()
+            self.assertIn("~/work > Move only", t.redraw(), repr(key))
+        t.send(ESC, "Enter connect")
+        self.pick(t, "a", "m")
+        t.wait_for("~/.ssh/config > Move a")
+        for key in ("\x1b[F", "\x1b[6~", "\x04", "\x06"):
+            t.send(key)
+            t.settle()
+            self.assertIn("~/.ssh/config > Move a", t.redraw(), repr(key))
+        t.send("j", "~/work > Move a")
 
     def test_pick_the_file(self):
         t = self.both()
