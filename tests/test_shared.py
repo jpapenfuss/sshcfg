@@ -393,6 +393,12 @@ class UnshareTests(SharedCase):
         t.send("\r", "3 hosts use it")
         t.send("\r", "web-far is in ~/work, and settings can't be moved")
 
+    def test_a_name_without_an_entry_has_nowhere_to_put_them(self):
+        t = self.marked("", "Host web-1\n  ProxyJump web-gate\n\nHost web-*\n  User x\n\nHost *\n  Compression yes\n")
+        self.pick(t, "web-*", "r")
+        t.send("\r", "2 hosts use it")
+        t.send("\r", "Can't do that: web-gate has no entry of its own. Add it first, with A in the list.")
+
     def test_two_names_in_one_block(self):
         t = self.marked("", "Host web-1 old\n  Port 1\n\nHost web-*\n  User x\n\nHost *\n  Compression yes\n")
         self.pick(t, "web-*", "r")
