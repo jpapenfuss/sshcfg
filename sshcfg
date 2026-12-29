@@ -19770,7 +19770,7 @@ class App:
                 near, far = (HERE, THERE_WORD) if f.here else (THERE_WORD, HERE)
                 rows = [("kind", DIRECTION, direction.format(scene.name),
                          WHICH_SIDE_GETS_PORT),
-                        ("port", f"{SOCKET_WORD if f.path else 'Port'} {near}",
+                        ("port", f"{SOCKET_WORD if f.path else PORT} {near}",
                          f.path or (N_0_SERVER_PICKS_FREE if f.any_port else f.port),
                          PORT_THAT_PROGRAMS_CONNECT.format(which=ON_THIS_MACHINE if f.here else ON_SERVER)
                          + (PICK_ONE_ABOVE_1023 if f.here else N_0_LETS_SERVER_PICK)
