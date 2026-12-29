@@ -9401,18 +9401,20 @@ def scratch_dir(prefix: str = "sshcfg-", where: str | None = None) -> str:
 
 def sweep_temp() -> None:
     """Remove the scratch folders that an sshcfg died over. They only hold copies."""
-    where = tempfile.gettempdir()
-    with suppress(OSError):
-        for name in os.listdir(where):
-            path = os.path.join(where, name)
-            with suppress(OSError):
-                if not name.startswith("sshcfg-") or not os.path.isfile(os.path.join(path, SCRATCH)):
-                    continue
-                st = os.lstat(path)
-                # tests can stay on screen for a while, the others only last as long as ssh takes
-                old = time.time() - st.st_mtime > (7 * 86400 if name.startswith("sshcfg-test-") else 3600)
-                if old and stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077:
-                    shutil.rmtree(path, ignore_errors=True)
+    ours = tempfile.gettempdir()
+    # TestRun and probe() go to /tmp if the name isn't safe in ssh's shell command
+    for where in dict.fromkeys([ours] + ["/tmp"] * (not re.fullmatch(r"[\w/.+-]+", ours, re.A))):
+        with suppress(OSError):
+            for name in os.listdir(where):
+                path = os.path.join(where, name)
+                with suppress(OSError):
+                    if not name.startswith("sshcfg-") or not os.path.isfile(os.path.join(path, SCRATCH)):
+                        continue
+                    st = os.lstat(path)
+                    # tests can stay on screen for a while, the others only last as long as ssh takes
+                    old = time.time() - st.st_mtime > (7 * 86400 if name.startswith("sshcfg-test-") else 3600)
+                    if old and stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077:
+                        shutil.rmtree(path, ignore_errors=True)
 
 
 # --- saving several files ---
