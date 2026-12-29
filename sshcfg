@@ -703,7 +703,7 @@ def _time(text: str) -> str:
 
 def _x11_time(text: str) -> str:
     """How long X11 forwarding takes new windows."""
-    return "no limit" if read_time(text) == 0 else "as if it wasn't there" if text.lower() == "none" else _time(text)
+    return "no limit" if read_time(text) == 0 else "as if it wasn't there" if text == "none" else _time(text)
 
 
 def _idle(text: str) -> str:
@@ -723,8 +723,9 @@ def _rekey(text: str) -> str:
         raise ValueError("This takes an amount with K, M or G, like 1G, and maybe a time behind it: 1G 1h")
     much = "as often as the cipher needs"
     if match:
-        amount = float(match[1]) * 2 ** (10 * " kmgt".index(match[2].lower() or " "))
-        if amount > 2 ** 63:
+        # whole numbers stay whole, a float can't tell the last one ssh counts to from the first it doesn't
+        amount = (int(match[1]) if match[1].isdigit() else float(match[1])) * 2 ** (10 * " kmgt".index(match[2].lower() or " "))
+        if amount >= 2 ** 63:
             raise ValueError("That's more than ssh can count. 1G is common")
         if 0 < amount < 16:
             raise ValueError("The amount has to be 16 bytes or more. You probably want a G behind it")
@@ -740,8 +741,10 @@ def _rekey(text: str) -> str:
 
 def _interval(text: str) -> str:
     """ObscureKeystrokeTiming's interval:80."""
-    if text.lower() in ("true", "false"):
-        return "the same as " + {"true": "yes", "false": "no"}[text.lower()]
+    if text in ("true", "false"):  # like yes and no, only in lowercase
+        return "the same as " + {"true": "yes", "false": "no"}[text]
+    if text != text.lower() and (text.lower() in ("yes", "no", "true", "false") or text.lower().startswith("interval:")):
+        raise ValueError(f"ssh only takes this in lowercase: {text.lower()}")
     match = re.fullmatch(r"interval:([0-9]+)", text)
     if not match or not 1 <= int(match[1]) <= 1000:
         raise ValueError("This takes interval: and 1 to 1000 milliseconds, like interval:80")
@@ -790,7 +793,7 @@ def _address(text: str) -> str:
 
 def _domain(text: str) -> str:
     """One of CanonicalDomains."""
-    if text == "none":
+    if text.lower() == "none":
         return "no domains, the default"
     if text[:1] and not re.match("[A-Za-z0-9_]", text):
         raise ValueError("A domain starts with a letter or a number")
@@ -972,7 +975,7 @@ WIDGETS = {
     "localcommand": Widget(shape="rest"),
     "logverbose": Widget(_one_word, shape=","),
     "numberofpasswordprompts": Widget(_number("try", many="tries")),
-    "obscurekeystroketiming": Widget(_interval, (("interval:", "steady, at a pace you choose"),)),
+    "obscurekeystroketiming": Widget(_interval, (("interval:", "steady, at a pace you choose"),), exact=True),
     "permitremoteopen": Widget(_open, (("any", "wherever it wants, the default"), ("none", "nowhere")), " "),
     "pkcs11provider": Widget(_path(full=True, fills=""), (("none", "don't use one, the default"),), path="full", look=(
         "/usr/lib/ssh-keychain.dylib", "/opt/homebrew/lib/opensc-pkcs11.so", "/usr/local/lib/opensc-pkcs11.so",

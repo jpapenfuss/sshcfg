@@ -76,7 +76,11 @@ class SpellingTests(unittest.TestCase):
                           ("obscurekeystroketiming", "INTERVAL:80"), ("rekeylimit", "DEFAULT NONE"),
                           ("rekeylimit", "default none"), ("rekeylimit", "1T"), ("rekeylimit", "99999999999G"),
                           ("tunneldevice", "2147483647"), ("tunneldevice", "2147483645"), ("canonicaldomains", "-x"),
-                          ("canonicaldomains", "x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!")):
+                          ("canonicaldomains", "x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!"),
+                          ("forwardx11timeout", "NONE"), ("obscurekeystroketiming", "Yes"), ("obscurekeystroketiming", "yes"),
+                          ("obscurekeystroketiming", "FALSE"), ("obscurekeystroketiming", "false"),
+                          ("obscurekeystroketiming", "Interval:80"), ("rekeylimit", "9223372036854775808"),
+                          ("rekeylimit", "9223372036854775807"), ("rekeylimit", "8388608T"), ("canonicaldomains", "NONE")):
             if text == "a:nope!" and not NEW:
                 continue  # 8.9 takes that, and forwards nothing
             with self.subTest(key=key, text=text):
@@ -121,6 +125,14 @@ class SpellingTests(unittest.TestCase):
                                      capture_output=True, text=True)
             said = [ln.partition(" ")[2] for ln in run.stdout.splitlines() if ln.startswith(key.lower() + " ")]
             self.assertEqual([m.parse_line(f"{key} = ={value}").value], said, key)
+
+    def test_capitals_ssh_refuses_get_a_reason(self):
+        for text in ("Yes", "FALSE", "Interval:80"):
+            with self.assertRaisesRegex(ValueError, f"ssh only takes this in lowercase: {text.lower()}$"):
+                m.means(m.WIDGETS["obscurekeystroketiming"], text)
+
+    def test_none_in_capitals_is_no_domain(self):
+        self.assertEqual(m.means(m.WIDGETS["canonicaldomains"], "NONE"), m.means(m.WIDGETS["canonicaldomains"], "none"))
 
     def test_a_domain_only_newer_ssh_takes(self):
         m.means(m.WIDGETS["canonicaldomains"], "_x.com")  # an old one says no by itself
