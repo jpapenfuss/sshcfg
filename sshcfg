@@ -9928,12 +9928,13 @@ def summary(old: bytes, new: bytes) -> str:
     for data, texts in ((old, before), (new, after)):
         for p in pieces(Document.from_bytes(data)):
             if p.block:
-                texts.setdefault(p.name, []).append(p.text)
+                texts.setdefault(p.name, []).append(p.text.replace("\r\n", "\n"))  # CRLF alone is no change to a host
     groups = (("Added", [n for n in after if n not in before]),
               ("Changed", [n for n in after if n in before and before[n] != after[n]]),
               ("Removed", [n for n in before if n not in after]))
     return ". ".join(f"{what}: {and_so_on(names)}" for what, names in groups if names) or \
         ("The order differs, and that can matter to ssh" if hosts_in_order(old) != hosts_in_order(new) else
+         "Only line endings differ" if raw_lines(old) == raw_lines(new) else
          "Only comments or empty lines differ")
 
 
