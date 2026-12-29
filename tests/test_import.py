@@ -489,6 +489,14 @@ class ImportTests(EditCase):
         t.send("\x1b", "E edit")
         self.assertNotIn("unsaved", t.redraw())
 
+    def test_all_that_is_left_out_can_be_read(self):
+        t = self.open("ssh -v -i nokey -i otherkey lost.example.com\n")
+        t.send("y", "> [ ] lost.example.com")
+        text = t.redraw()
+        for part in ("Left out: -v", "the key nokey (not in ~/.ssh, pick it under Private keys)",
+                     "the key otherkey (not in ~/.ssh, pick it under Private keys)."):
+            self.assertIn(part, text)
+
     def test_one(self):
         t = self.open()
         t.send("y", "> [ ] jo@nas.lan")
