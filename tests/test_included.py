@@ -16,6 +16,7 @@ from test_saving import no_root, read
 m = load()
 ESC = "\x1b"
 WORK = "# by hand\nHost db1\n  User admin\n\nHost db2\n  Port 1\n"
+SAME = "Host gh github\n  HostName github.com\n"
 
 
 class IncludedCase(EditCase):
@@ -347,6 +348,62 @@ class CommandTests(IncludedCase):
         t.send("k\r", "Moved db2.")
         self.assertLess(self.saved(t).index("Host db2"), read(self.work).index("Host db1"))
 
+    # Host gh github here and in the other file: the list has both names as hosts in both, so nothing is shared
+
+    def test_copy_of_a_name_both_files_have_on_one_line(self):
+        t = self.both(SAME, SAME)
+        self.pick(t, "gh ", "c")
+        t.wait_for("Copy gh: new alias")
+        self.type(t, "gh2")
+        t.wait_for("> gh2")
+        t.send(ESC, "Enter connect")
+        self.assertEqual(self.saved(t), SAME)
+        self.assertEqual(self.text(), self.full + "\nHost gh2\n  HostName github.com\n")
+
+    def test_rename_of_a_name_both_files_have_on_one_line(self):
+        t = self.both(SAME, SAME)
+        self.pick(t, "gh ", "e")
+        self.pick(t, "Alias", "\r")
+        t.wait_for("Enter accept")
+        self.type(t, "hub github")
+        t.wait_for("> hub github")
+        t.send(ESC, "Enter connect")
+        self.assertEqual(self.saved(t), SAME)
+        self.assertEqual(self.text(), self.full.replace("gh ", "hub "))
+
+    def test_delete_one_block_of_a_host_with_two(self):
+        rest = "Host gh x\n  User u\n\nHost j\n  ProxyJump x\n"
+        t = self.both(SAME, "Host x\n  Port 1\n\n" + rest)
+        self.pick(t, "x ", "d")
+        t.wait_for("Delete x?")
+        self.assertNotIn("stop working", t.redraw())  # Host gh x still has it
+        t.send("y", "Deleted x.")
+        self.assertEqual(self.saved(t), SAME)
+        self.assertEqual(self.text(), f"Include {self.work}\n\n{rest}")
+
+    def test_delete_marked_block_of_a_host_with_two(self):
+        rest = "Host gh x\n  User u\n\nHost j\n  ProxyJump x\n"
+        t = self.both(SAME, "Host x\n  Port 1\n\nHost y\n\n" + rest)
+        self.pick(t, "x ", " ")
+        self.pick(t, "y ", " ")
+        t.wait_for("2 marked")
+        t.send("d", "Delete 2 hosts?")
+        self.assertNotIn("stop working", t.redraw())
+        t.send("y", "Deleted 2 hosts: x, y. U brings them back. There's another x on line 3.")
+        self.assertEqual(self.saved(t), SAME)
+        self.assertEqual(self.text(), f"Include {self.work}\n\n{rest}")
+
+    def test_move_below_names_both_files_have_on_one_line(self):
+        t = self.both(SAME, "#### GIT ####\n" + SAME + "\n#### LAB ####\nHost other\n")
+        self.pick(t, "other", "m")
+        t.send("g", "Move to a group")
+        self.pick(t, "( ) GIT", "\r")
+        t.send("\r", "Moved other")
+        text = self.saved(t, 1)
+        self.assertEqual(text, SAME)
+        self.assertLess(self.text().index("github.com"), self.text().index("Host other"))
+        self.assertLess(self.text().index("Host other"), self.text().index("LAB"))
+
 
 class MoveFileTests(IncludedCase):
     """M past the end of a file, or F, takes a host into another one."""
@@ -547,6 +604,22 @@ class BackupTests(IncludedCase):
         self.assertIn("> db2", t.redraw())
         t.send("sy", "Saved. Backup")
         self.assertEqual(read(self.work), WORK)
+
+    def test_one_host_with_names_both_files_have_on_one_line(self):
+        t = self.both(SAME, SAME + "\nHost a\n")
+        self.pick(t, "gh ", " ")
+        t.send(" ", "2 marked")
+        t.send("d", "Delete 2 hosts?")
+        t.send("y", "Deleted 2 hosts")
+        t.send("sy", "Saved. Backup")
+        self.assertEqual(self.text(), f"Include {self.work}\n\nHost a\n")
+        self.pick(t, "a", "b")
+        t.send("h", "Bring back which host?")
+        t.wait_for("different now")  # the other file still has them
+        t.send("\r", "Bring back gh github?")
+        t.send("y", "gh github is back.")
+        t.send("sy", "Saved. Backup")
+        self.assertEqual((self.text(), read(self.work)), (self.full, SAME))
 
     def test_only_one_file_has_some(self):
         t = self.both()

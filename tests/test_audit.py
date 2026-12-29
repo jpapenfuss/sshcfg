@@ -241,6 +241,28 @@ class IncludeTests(unittest.TestCase):
         sources, _, _ = m.load_includes(main, self.dir)
         self.assertEqual([r.alias for r in m.host_rows(main, sources)], [None, "gh", "github"])
 
+    def test_edits_go_by_the_same_shared_settings_as_the_list(self):
+        cases = [("Host gh github\n", "Host gh github\n"), ("Host github gh\n", "Host gh github\n"),
+                 ("Host gh\n\nHost github\n", "Host gh github\n"), ("Host gh github\n", "Host x\n\nHost gh x\n"),
+                 ("Host gh\n\nHost a b\n", "Host a\n\nHost gh a b\n"), ("Host a b\n", "Host a\n\nHost b\n\nHost a b\n")]
+        for there, here in cases:
+            path = write(f"{self.dir}/inc", there)
+            main = doc(f"Include {path}\n{here}")
+            sources, _, _ = m.load_includes(main, self.dir)
+            rows = m.host_rows(main, sources)
+            for d, root in ((main, None), (sources[0].doc, main)):
+                shown = sorted(r.block.index for r in rows if r.doc is d and r.alias is None and r.block.kind == "host")
+                lists = [b.index for b in m.name_lists(d.blocks(), m.lone_names(sources, d, root or d))]
+                self.assertEqual(lists, shown, (there, here))
+        self.assertEqual(m.lone_names(sources, main, main), set())
+        self.assertEqual(m.listed_names(sources, main, main), {"a", "b"})  # still all of them
+
+    def test_a_host_another_file_has_is_not_gone(self):
+        old, new = doc("Host gh github\n  User git\n\nHost a\n"), doc("Host a\n")
+        self.assertEqual(m.lost_hosts(old, new), [(1, "gh github", True)])
+        self.assertEqual(m.lost_hosts(old, new, set(), {"gh", "github"}), [(1, "gh github", False)])
+        self.assertEqual(m.lost_hosts(old, new, {"gh", "github"}), [(1, "gh github", True)])  # shared settings then
+
 
 class EffectiveTests(unittest.TestCase):
     def forwards(self, text: str) -> tuple[list[str], str]:

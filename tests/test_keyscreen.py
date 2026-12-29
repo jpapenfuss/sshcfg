@@ -634,6 +634,8 @@ class ScreenTests(EditCase):
                 os.replace(path + "-cert.pub", path + ".pub")
                 sock = self.agent()
                 t = self.keys(SSH_AUTH_SOCK=sock)
+                if "hunter22" in more:  # nothing but the certificate to go by until it's unlocked, and the type says so
+                    t.wait_for("ECDSA-CERT 256")
                 self.pick(t, "id_c", "a")
                 if "hunter22" in more:
                     t.wait_for("Enter passphrase")
@@ -679,6 +681,19 @@ class ScreenTests(EditCase):
                 run = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True, stdin=subprocess.DEVNULL)
                 if why != "line break at the end":  # some versions put up with that
                     self.assertEqual(run.returncode == 0, not why)
+
+    def test_a_certificate_reads_like_ssh_keygen_shows_it(self):
+        ca = keygen(self.home + "/ca")
+        for kind, *more in (("ed25519",), ("rsa", "", "-b", "3072"), ("ecdsa", "", "-b", "384")):
+            with self.subTest(kind=kind):
+                path = keygen(f"{self.ssh_dir}/id_{kind}", kind, *more)
+                subprocess.run(["ssh-keygen", "-q", "-s", ca, "-I", "x", "-n", "me", path + ".pub"], check=True, stdin=subprocess.DEVNULL)
+                cert, own = m.load_public(path + "-cert.pub"), m.load_public(path + ".pub")
+                said = subprocess.run(["ssh-keygen", "-lf", path + "-cert.pub"], check=True, capture_output=True, text=True,
+                                      stdin=subprocess.DEVNULL).stdout.split()
+                self.assertEqual(cert.kind, f"{said[-1].strip('()')} {said[0]}")
+                self.assertEqual((cert.print, cert.kind), (said[1], own.kind.replace(" ", "-CERT ")))
+                self.assertTrue(cert.certificate and m.signed_for(cert, own))
 
     def test_a_pub_thats_not_whole(self):
         with open(keygen(self.ssh_dir + "/id_a") + ".pub") as f:

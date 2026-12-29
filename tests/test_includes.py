@@ -50,6 +50,21 @@ class IncludeTests(unittest.TestCase):
         _, errors, _ = m.load_includes(doc("Include ${}/x\n"), self.dir)
         self.assertIn("no name", errors[0])
 
+    def test_environment_without_the_closing_brace(self):
+        self.file("x")
+        with mock.patch.dict(os.environ, VV=self.dir):
+            for arg in ("${VV", "${VV}/${VV/x", "x${", "${NOPE_X}/${VV"):
+                sources, errors, _ = m.load_includes(doc(f"Include {arg}\nInclude x\n"), self.dir)
+                self.assertEqual(errors, [f"{arg}: the }} after ${{ is missing"])
+                self.assertEqual(len(sources), 1)  # we go on, to show what there is
+            self.assertEqual(self.names("Include ${VV}/x}\n"), [])  # that } is just part of the name
+
+    @since(10, 0)  # older ones take ${ for part of the file's name
+    def test_ssh_refuses_one_without_the_closing_brace(self):
+        path = write(os.path.join(self.dir, "c"), "Include ${VV/x\n")
+        out = subprocess.run(["ssh", "-G", "-F", path, "h"], stdin=subprocess.DEVNULL, capture_output=True)
+        self.assertNotEqual(out.returncode, 0)
+
     def test_a_file_that_is_really_called_that(self):
         # an old ssh reads it, so we have to ask before it runs
         for name in ("${NOPE_X}", "${HOME}"):

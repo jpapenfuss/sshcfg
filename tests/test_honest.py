@@ -190,6 +190,13 @@ class ScreenTests(EditCase):
         self.type(t, "web-old")
         t.wait_for("goes by the name")
 
+    def test_renaming_away_from_a_match_with_an_equals_sign(self):
+        t = self.start("Match originalhost=Web1\n  User deploy\n\nHost Web1\n  HostName 10.0.0.1\n")
+        self.pick(t, "Web1", "e")
+        self.pick(t, "Alias")
+        self.type(t, "web-old")
+        t.wait_for("goes by the name")
+
     def test_a_timeout_of_none(self):
         t = self.edit("a", "Host a\n  HostName h\nHost *\n  ConnectTimeout 5\n")
         self.pick(t, "Connect timeout")

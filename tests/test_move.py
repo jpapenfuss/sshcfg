@@ -286,6 +286,15 @@ class OrderTests(unittest.TestCase):
         found, _ = changes("Host *.lab\n  User x\nHost web*\n  User y\n", "web*", 0)
         self.assertEqual(found, {"User y, was x": ["other names that match both web* and *.lab"]})
 
+    def test_names_nobody_wrote_down_past_a_third_wildcard(self):
+        # the first name both match is one a?b has already. ab and axxb aren't
+        said = {"User u2, was u1": ["other names that match both a* and *b"]}
+        for third in ("a?b", "ab", "a??*b"):
+            found, _ = changes(f"Host {third}\n  User u0\nHost a*\n  User u1\nHost *b\n  User u2\n", "a*", 2)
+            self.assertEqual(found, said, third)
+        found, _ = changes("Host a?b\n  User u1\nHost a*\n  User u1\nHost *b\n  User u2\n", "a*", 2)
+        self.assertEqual(found, said)
+
     def test_very_long_wildcards(self):
         a, b = "x*" * 300, "*x" * 300
         name = m._common_name(a, b)
@@ -320,6 +329,27 @@ class OrderTests(unittest.TestCase):
         for header in ("originalhost host1", "originalhost user", "!localuser host", "final originalhost tagged"):
             self.assertEqual(changes(f"Host a\n  HostName x\n  User u\nMatch {header}\n  Port 2\n", "a", 1), ({}, []), header)
         self.assertEqual(len(changes("Host a\n  HostName x\nMatch final host=h1\n  Port 2\n", "a", 1)[1]), 1)
+
+    def test_behind_an_include_only_what_applies(self):
+        inc = doc("User top\nHost a b\n  Port 1\nHost !a *\n  Port 2\n  Compression yes\nMatch all\n  Port 3\nHost b\n")
+        main = doc("Host a\n  Include x x\nHost b\n  Include x\nHost *\n  Port 9\n")
+        first, second = (ln for ln in main.lines if ln.key == "include")
+        check = m.OrderCheck(main, [m.Source("x", inc, False, first), m.Source("x", inc, False, first),
+                                    m.Source("x", inc, False, second)])
+        for name, gets in (("a", {"user": ["top"], "port": ["1"]}), ("c", {"port": ["9"]}),
+                           ("b", {"user": ["top"], "port": ["1"], "compression": ["yes"]})):
+            wins = check.wins(check.reach.blocks(name), name)
+            self.assertEqual({k: [ln.value for ln in v] for k, v in wins.items()}, gets, name)
+
+    def test_words_of_a_match(self):
+        line = doc("Match Final !Host=Web1,DB* user git OriginalHost Web2 exec \"test -f x\" all\n").lines[0]
+        self.assertEqual(m.match_words(line), {"final", "host", "user", "originalhost", "exec", "all"})
+        # the names keep their case, with = or without
+        self.assertEqual(m.match_names(line, ("host", "originalhost")), [["Web1", "DB*"], ["Web2"]])
+        self.assertEqual(m.match_names(line, ("originalhost",)), [["Web2"]])
+        self.assertEqual(m.match_names(doc("Match host\n").lines[0], ("host",)), [[""]])
+        self.assertEqual(m.match_asks(line), m.match_asks(doc("Match exec x host y user z\n").lines[0]))
+        self.assertEqual(m.match_asks(doc("Match all\n").lines[0]), [])
 
     def test_taking_out_of_sendenv(self):
         found, _ = changes("Host a\n  SendEnv -LC_*\nHost *\n  SendEnv LANG LC_*\n", "a", 1)
@@ -410,6 +440,16 @@ class ScreenTests(BulkCase):
         t.send("jump2\r", "Address")
         self.back(t, "Q quit")
         self.assertEqual(self.saved(t), text.replace("#### PROD", "Host jump2\n\n#### PROD"))
+
+    def test_new_host_that_cant_join_the_group(self):
+        text = "#### PROD ####\nHost web1\n\nHost w*\n  User u\n\n#### LAB ####\nHost nas\n"
+        t = self.start(text)
+        self.pick(t, "nas", "a")
+        t.wait_for("New host in LAB")
+        t.send("w9\r", "Address")
+        t.wait_for("w9 isn't in LAB: a wildcard or Match above that group could override its settings.")
+        self.back(t, "Q quit")
+        self.assertEqual(self.saved(t), text.replace("Host w*", "Host w9\n\nHost w*"))
 
     def test_filter(self):
         t = self.marked("/group:prod\t", GROUPED)
