@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from helpers import Tui, fake_ssh, load, since, ssh_has
 from test_edit import EditCase
@@ -269,6 +270,15 @@ class WidgetTests(WidgetCase):
 
 
 class AlgorithmTests(WidgetCase):
+    def test_nothing_to_offer(self):
+        """Each sign has its own reason for an empty checklist."""
+        full = "ssh's list already has every algorithm it knows."
+        blind = "This ssh doesn't say what's in its own list. Pick Type it... to name what to take out."
+        for (known, own), sign, want in (((["a", "b"], ["a", "b"]), "+", full), ((["a", "b"], []), "-", blind)):
+            app = mock.Mock(algorithms=lambda key: (known, own))
+            self.assertIsNone(m.App.tick_algorithms(app, "Ciphers", "ciphers", sign, []))
+            app.message.assert_called_once_with(want)
+
     def test_checklist_keeps_what_it_cant_show(self):
         t = self.edit("a", "Host a\n  Ciphers -*cbc,nope\n")
         self.pick(t, "Ciphers")

@@ -17413,7 +17413,8 @@ class App:
         rows = list(dict.fromkeys(names + offered))
         ticked, at = list(names), 0
         if not rows:
-            self.message("ssh's list already has every algorithm it knows.")
+            self.message("This ssh doesn't say what's in its own list. Pick Type it... to name what to take out."
+                         if sign == "-" else "ssh's list already has every algorithm it knows.")
             return None
         ordered = sign in ("^", "")
         head = {"+": f"{title}: add", "-": f"{title}: take out", "^": f"{title}: first", "": f"{title}: only"}[sign]
