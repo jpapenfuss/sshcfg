@@ -14596,7 +14596,8 @@ class App:
     def restore_host(self, old: Document, when: str, likely: list[str]) -> bool:
         """Let them pick a host that's gone or different now and bring it back from old.
 
-        when is for the title, and hosts in likely come first. False if nothing came back.
+        when is for the title. Hosts that are gone come first, and among those and the rest the ones in likely.
+        False if nothing came back.
         """
         lost = lost_hosts(old, self.doc, self.other_names())
         # the ones that changed right after it are probably why they picked this backup
@@ -15565,7 +15566,8 @@ class App:
             return True  # don't create Host * just to unset something in it
 
         def change() -> None:
-            """Check every value before touching anything, then set them. Creates Defaults if index is None."""
+            """Set them one by one, each after checking its values. apply() takes it all back if one is no good.
+            Creates Defaults if index is None."""
             for key, values in options.items():
                 for v in values:
                     error = check_value(key, v)
