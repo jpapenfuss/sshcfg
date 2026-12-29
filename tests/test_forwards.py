@@ -370,6 +370,32 @@ class FormTests(EditCase):
         self.save(t)
         self.assertIn(f'LocalForward "{self.home}/my sock" /run/x.sock\n', self.text())
 
+    def test_bad_paths(self):
+        t = self.list()
+        t.send("\r", "> Port here")
+        self.pick(t, "Port here")
+        for bad in ("$HOME", "/tmp/a:b", "/tmp/a\\b"):
+            self.type(t, bad)
+            t.wait_for("That path won't work, it needs a / and can't have a colon, quote or backslash.")
+            t.send("\x15")
+            t.redraw()
+
+    def test_one_address_of_several(self):
+        t = self.list()
+        t.send("\r", "> Port here")
+        self.pick(t, "Who may use it")
+        self.pick(t, "Whoever can reach one of its addresses...")
+        self.type(t, "192.168.1.5")
+        t.wait_for("Enter change")
+        self.pick(t, "Use this forward")
+        t.wait_for("Esc done")
+        t.send("\r", "> Port here")
+        self.pick(t, "Who may use it")
+        self.assertIn("> Whoever can reach 192.168.1.5...", t.redraw())
+        t.send(ESC + ESC, "Esc done")
+        self.save(t)
+        self.assertEqual(self.text(), "Host web1\n  LocalForward 192.168.1.5:8080 10.0.0.9:80\n")
+
     def test_bad_answers(self):
         t = self.list()
         t.send("\r", "> Port here")
