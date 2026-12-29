@@ -547,6 +547,12 @@ class ScreenTests(FailedCase):
         with self.assertRaises(ProcessLookupError):
             os.kill(int(self.read("pid")), 0)
 
+    def test_the_wait_follows_the_window(self):
+        t = self.explain(START, "Asking ssh about web1", PROBE_DO="exec sleep 60")
+        t.resize(30, 120)
+        t.until(lambda: t.pump(0.1) or t.spot("Asking ssh about web1")[1] > 30, "the box stayed where it was")
+        t.send("\x1b", "Q quit")
+
     def test_stops_once_logged_in(self):
         self.explain(START + KEYS + IN.format("web1"), "web1 lets you in now", PROBE_DO="exec sleep 60")
 
