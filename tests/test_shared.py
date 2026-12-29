@@ -436,7 +436,7 @@ class UnshareTests(SharedCase):
         self.assertIn("Host web-1 db1\n    Port 2222\n\nHost *\n", self.saved(t))
         t.send("r", "Who uses web-1 db1...")
         t.send("j\r", "You have 4 hosts")
-        t.send("web-1 db1\r", "web-1 db1 is there already, these are its settings.")
+        t.send("web-1 db1\r", "web-1 db1 is there already. These are its settings.")
         self.assertIn("config > web-1 db1", t.redraw())
 
     def test_new_one_wants_known_names(self):

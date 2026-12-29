@@ -94,18 +94,18 @@ class UnsetTests(EditCase):
         return t
 
     def test_from_defaults(self):
-        self.unset("Compress traffic", "Not set here, it comes from Defaults. "
+        self.unset("Compress traffic", "Not set here. It comes from Defaults. "
                    "Change it there, or set a different value here.", SWAP)
 
     def test_an_earlier_block_would_win(self):
-        self.unset("User", "Not set here, it comes from Host w*. Change it there, a value here would be ignored.", SWAP)
+        self.unset("User", "Not set here. It comes from Host w*. Change it there, a value here would be ignored.", SWAP)
 
     def test_top_of_file(self):
-        self.unset("User", "Not set here, it comes from the top of the file. "
+        self.unset("User", "Not set here. It comes from the top of the file. "
                    "Change it there, a value here would be ignored.", "User x\nHost web\n")
 
     def test_several_sources(self):
-        self.unset("Private keys", "Not set here, it comes from the top of the file and Defaults. "
+        self.unset("Private keys", "Not set here. It comes from the top of the file and Defaults. "
                    "Change it there, a value here would only add to it.",
                    "IdentityFile /1\nHost web\nHost *\n  IdentityFile /2\n")
 
@@ -132,7 +132,7 @@ class UnsetTests(EditCase):
         t = self.edit("web", SWAP)
         self.pick(t, "User")
         self.pick(t, "( ) (unset)")
-        t.wait_for("Not set here, it comes from Host w*.")
+        t.wait_for("Not set here. It comes from Host w*.")
 
     def test_one_of_two_lines(self):
         t = self.edit("a", "Host a\n  CertificateFile /1\n  CertificateFile /2\n")
@@ -214,7 +214,7 @@ class OtherTests(EditCase):
         self.type(t, "Ciphers")
         t.wait_for("Which encryption to use")
         self.type(t, "")
-        t.wait_for("Ciphers needs a value, nothing added.")
+        t.wait_for("Ciphers needs a value. Nothing added.")
 
     def test_clearing_an_option_line(self):
         t = self.edit("a", "Host a\n  Ciphers aes128-ctr\n")

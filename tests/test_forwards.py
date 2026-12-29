@@ -85,9 +85,9 @@ class SaysTests(unittest.TestCase):
                 ("remoteforward", "9000 localhost:3000", "localhost:9000 on web1 opens port 3000 on this machine itself"),
                 ("remoteforward", "0 h:1", "a free port on web1 opens h:1 as this machine sees it. "
                                            "ssh says which port when you connect"),
-                ("remoteforward", "1080", "localhost:1080 on web1 is a SOCKS proxy, programs that use it go out through "
+                ("remoteforward", "1080", "localhost:1080 on web1 is a SOCKS proxy. Programs that use it go out through "
                                           "this machine"),
-                ("dynamicforward", "1080", "localhost:1080 here is a SOCKS proxy, programs that use it go out through "
+                ("dynamicforward", "1080", "localhost:1080 here is a SOCKS proxy. Programs that use it go out through "
                                            "web1")):
             with self.subTest(value):
                 self.assertEqual(m.forward_says(m.read_forward(key, value), scene()), want)
@@ -381,7 +381,7 @@ class FormTests(EditCase):
         self.pick(t, "Port here")
         for bad in ("$HOME", "/tmp/a:b", "/tmp/a\\b"):
             self.type(t, bad)
-            t.wait_for("That path won't work, it needs a / and can't have a colon, quote or backslash.")
+            t.wait_for("That path won't work. It needs a / and can't have a colon, quote or backslash.")
             t.send("\x15")
             t.redraw()
 

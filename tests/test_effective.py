@@ -415,7 +415,7 @@ class ViewTests(EditCase):
     @since(8, 6)
     def test_jumps_through_itself(self):
         t = self.open("Host b\n  Compression yes\nHost *\n  ProxyJump b\n", "b")
-        t.wait_for("it's set to jump through itself")
+        t.wait_for("It's set to jump through itself")
 
     def test_unchecked(self):
         marker = os.path.join(self.home, "marker")
@@ -462,7 +462,7 @@ class ViewTests(EditCase):
             t.send("V", self.SEEN)
             self.pick(t, "Key 1", "")
             self.assertEqual(self.row(t, "Key 1"), "Key 1 ~/.ssh/id_gone not found from Host web1, line 2")
-            self.assertIn("ssh skips it, the file isn't there.", t.screen(), env)
+            self.assertIn("ssh skips it because the file isn't there.", t.screen(), env)
             self.assertNotIn("your agent holds the private part", t.screen(), env)
             self.pick(t, "Key 2", "")
             self.assertIn("ssh can use this one if your agent holds the private part.", t.screen(), env)

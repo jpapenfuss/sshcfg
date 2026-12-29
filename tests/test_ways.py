@@ -537,7 +537,7 @@ class ScreenTests(EditCase):
     def test_not_a_single_host(self):
         t = self.start(CONFIG)
         self.pick(t, "Defaults", "w")
-        t.wait_for("can't connect, it isn't a single host")
+        t.wait_for("can't connect because it isn't a single host")
 
     def test_small_screen(self):
         t = self.open()

@@ -372,8 +372,8 @@ class ScreenTests(EditCase):
     def test_install_a_key_without_a_file(self):
         t = self.keys("Host web1\n\nHost *\n  IdentityFile ~/.ssh/key_%h\n  IdentityFile loose_key\n")
         t.resize(30, 120)
-        for name, why in (("key_%h", "Only ssh knows which file this is, the name depends on the host."),
-                          ("loose_key", "ssh looks for it in whatever folder you happen to be in. It needs the whole "
+        for name, why in (("key_%h", "Only ssh knows which file this is. The name depends on the host."),
+                          ("loose_key", "ssh looks for it in the folder you run it from. It needs the whole "
                                         "path.")):
             self.pick(t, name, "y")
             t.wait_for(f"{name} can't be installed on a server. {why}")
@@ -592,7 +592,7 @@ class ScreenTests(EditCase):
         shutil.copy(self.ssh_dir + "/id_b.pub", self.ssh_dir + "/id_a.pub")
         t = self.keys(SSH_AUTH_SOCK=sock)
         self.pick(t, "id_a", "a")
-        t.wait_for("id_a isn't, A adds it")
+        t.wait_for("id_a isn't. A adds it")
         self.assertIn(b, self.held(sock))
 
     def test_one_key_in_two_formats(self):

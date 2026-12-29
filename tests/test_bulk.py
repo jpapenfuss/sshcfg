@@ -326,7 +326,7 @@ class OldSshTests(unittest.TestCase):
         text = "Host a*\n  ProxyJump gate\n\nHost a1\n  ProxyJump gate\n\nHost b\n  ProxyJump gate\n\nHost gate\n"
         app = self.set(text, "a1", "b")
         self.assertEqual(app.note, "Set Proxy command to none and unset Jump through on 2 hosts. U undoes it. "
-                                   "On a1 ssh ignores Proxy command, an earlier line already sets it.")
+                                   "On a1 ssh ignores Proxy command. An earlier line already sets it.")
         self.assertFalse(app.note_good)
 
 

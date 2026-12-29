@@ -189,7 +189,7 @@ class SaveMessageTests(AppCase):
                 ("Match all\n  HostName %z\nHost a\n  Port 1\n  IdentityFile ~/%z\n",
                  "this: vdollar_percent_expand: unknown", None)):
             note, at = self.rejected(text)
-            self.assertIn(f"Can't save, ssh rejects {want}", note)
+            self.assertIn(f"Can't save: ssh rejects {want}", note)
             self.assertEqual(at, focus)
 
     @since(7, 8)
@@ -208,7 +208,7 @@ class SaveMessageTests(AppCase):
         app.doc.lines += doc("# x\n").lines
         with mock.patch.object(app, "check", return_value=[m.Problem(None, "nope", "a")]):
             app.save()
-        self.assertEqual(app.note, "Can't save, ssh rejects this on a: nope")
+        self.assertEqual(app.note, "Can't save: ssh rejects this on a: nope")
         self.assertEqual(app.focus and app.focus.label, "a")
 
     def test_unchecked_save_mentions_it(self):
@@ -243,7 +243,7 @@ class ScreenTests(EditCase):
         t.wait_for("1 error, can't save")
         t.send("\x1b", "Q quit")
         t.send("/a\t", "Filter: a")
-        t.send("s", "Can't save, ssh rejects HostName on b (line 7):")
+        t.send("s", "Can't save: ssh rejects HostName on b (line 7):")
         self.assertIn("> b", t.redraw())
 
 

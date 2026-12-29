@@ -265,7 +265,7 @@ class WidgetTests(WidgetCase):
         self.type(t, "a.com")
         t.wait_for("> Add...")
         t.send("kd", "Removed a.com.")
-        t.send("\x1b", "CanonicalDomains needs a value, nothing added.")
+        t.send("\x1b", "CanonicalDomains needs a value. Nothing added.")
         self.assertNotIn("unsaved", t.redraw())
 
     @since(8, 6)

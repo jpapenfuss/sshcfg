@@ -70,7 +70,7 @@ class PathTests(unittest.TestCase):
         self.assertIn("without braces", self.said("securitykeyprovider", "${MYSK}"))
         for key in ("globalknownhostsfile", "pkcs11provider", "xauthlocation"):
             for text in ("%d/x", "${HOME}/x", "/x/$Y"):
-                self.assertIn("no % or $", self.said(key, text), key)
+                self.assertIn("% or $ here", self.said(key, text), key)
         self.assertIn("fills this in", self.said("certificatefile", "%d/x-cert.pub"))
         self.assertIn("with braces", self.said("certificatefile", "/$X/x-cert.pub"))
 
@@ -119,7 +119,7 @@ class SpellingTests(unittest.TestCase):
     def test_a_command_cant_start_with_equals(self):
         # ssh would leave it out, and say nothing
         for key in ("ProxyCommand", "RemoteCommand", "LocalCommand", "KnownHostsCommand", "ProxyJump"):
-            self.assertEqual(m.check_value(key, "=ls"), "can't start with =, ssh would leave that out", key)
+            self.assertEqual(m.check_value(key, "=ls"), "can't start with =, because ssh would leave that out", key)
             self.assertIsNone(m.check_value(key, "ls =x"), key)
         self.assertIsNone(m.check_value("VersionAddendum", "=x"))
 

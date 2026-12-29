@@ -581,7 +581,7 @@ class ScreenTests(EditCase):
 
     def test_not_a_single_host(self):
         t = self.open("Host *.x\n  Port 1\n")
-        t.send("t", "can't test, it isn't a single host")
+        t.send("t", "can't test because it isn't a single host")
 
     def test_smallest_screen(self):
         t = self.mark_and_test(["no", "pw", "ok"])

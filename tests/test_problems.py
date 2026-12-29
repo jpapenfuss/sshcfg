@@ -432,7 +432,7 @@ class KeyTests(Case):
         f = self.one("Host a\n  IdentityFile ~no-such-user-zz/.ssh/id_x\n")
         self.assertEqual((f.broken, f.what, f.fix), (True, "key ~no-such-user-zz/.ssh/id_x can't work", None))
         self.assertEqual(f.why, "~no-such-user-zz stands for the home folder of the user no-such-user-zz, and this "
-                                "machine has no such user. ssh doesn't connect at all then, it won't just skip this.")
+                                "machine has no such user. ssh doesn't connect at all then. It won't just skip this.")
 
     def test_folder(self):
         self.assertIn("folder", self.one("Host a\n  IdentityFile ~/.ssh\n").what)

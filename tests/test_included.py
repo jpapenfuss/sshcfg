@@ -176,7 +176,7 @@ class SaveTests(IncludedCase):
         t.wait_for("ssh doesn't accept this")
         t.send("a", "1 error, can't save")
         t.send(ESC, "Enter connect")
-        t.send("s", "Can't save, ssh rejects")
+        t.send("s", "Can't save: ssh rejects")
         t.send("u", "Undid: Address on db2")
         self.assertNotIn("error", t.redraw())
 

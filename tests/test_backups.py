@@ -409,7 +409,7 @@ class ScreenTests(EditCase):
         self.backup("20260301-100000", NOW)
         t = self.open()
         t.send("h", "Every host in it is the same as now")
-        t.send("\r", "nothing to restore")
+        t.send("\r", "Nothing to restore")
 
     def test_rejected_backup(self):
         self.backup("20260301-100000", NOW.replace("Port 2200", "Prot 2200"))

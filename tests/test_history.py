@@ -361,7 +361,7 @@ class HistoryTests(HistoryCase):
         body = "".join(f"  LocalForward {n} a:1\n" for n in range(10, 40))
         t = self.start(f"Host a\n{body}\nHost b\n")
         self.drop(t, "a")
-        t.send("h", "more lines, press Enter to see them")
+        t.send("h", "more lines. Press Enter to see them")
         for size in (14, 60), (10, 60), (50, 200):
             t.resize(*size)
             t.pump(0.3)
