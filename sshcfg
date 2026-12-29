@@ -6542,7 +6542,7 @@ def _find_risks(s: Survey) -> Iterator[Finding]:
             loose.append(line)
     if loose:
         yield Finding(False, s.spots(loose), "connects even if the server's identity changed",
-                      f"{_label(loose[0])} is {_decode(loose[0], 'single')}, so you won't notice someone posing as the "
+                      f"{_label(loose[0])} is {' or '.join(dict.fromkeys(_decode(ln, 'single') for ln in loose))}, so you won't notice someone posing as the "
                       "server. accept-new doesn't ask about new servers either, but refuses a changed one.",
                       [s.place(ln) for ln in loose],
                       Fix("changes it to accept-new", "Changed to accept-new",
@@ -6551,7 +6551,8 @@ def _find_risks(s: Survey) -> Iterator[Finding]:
         said = _decode(line, "single")
         if said.lower() not in ("yes", "no", "true", "false") and not re.match(r"[$/~%]", said):
             yield Finding(True, s.spots([line]), f"{_setting(line)} is neither yes nor no",
-                          "ssh takes anything else for the path of an agent's socket, and there's none by that name.",
+                          "ssh takes anything else for the path of an agent's socket, and looks for it in the folder it's "
+                          "started from. For a socket, write the full path.",
                           [s.place(line)], Fix("turns it off", f"{_label(line)} is off now", _swap(line, "no")))
             continue
         if s.broad(line) and _decode(line, "single").lower() not in ("no", "false"):
@@ -6562,16 +6563,26 @@ def _find_risks(s: Survey) -> Iterator[Finding]:
 
 
 def _find_copies(s: Survey) -> Iterator[Finding]:
-    """Hosts that differ in nothing but the name, probably copied and never finished."""
-    if any(b.options and b.header and match_words(b.header) & {"host", "originalhost", "exec"} for b in s.matched):
+    """Hosts that differ in nothing but the name, probably copied and never finished. Not if a %n or %k makes use of it."""
+    typed: dict[int, bool] = {}
+
+    def by_name(b: Block) -> bool:
+        """Whether one of its values has the name they typed in it, which makes it another for every host."""
+        if id(b) not in typed:
+            typed[id(b)] = any("%" in ln.value and re.search("%[kn]", ln.value.replace("%%", "")) for ln in b.options)
+        return typed[id(b)]
+
+    if any(b.options and b.header and (match_words(b.header) & {"host", "originalhost", "exec"} or by_name(b)) for b in s.matched):
         return  # it could tell them apart
     alike: dict[Hashable, list[Block]] = {}  # by their own options and the other blocks that apply
     for b in s.blocks:
         address = get_values(b, "hostname") if b.kind == "host" and all(map(is_concrete, b.patterns)) else []
         if address and "%" not in address[0]:
+            others = s.reach.blocks(b.patterns[0]), s.included.blocks(b.patterns[0])
+            if by_name(b) or any(map(by_name, others[0] + others[1])):
+                continue
             mine = tuple(sorted((ln.key, ln.value) for ln in b.options))
-            rest = tuple(o.index for o in s.reach.blocks(b.patterns[0]) if o is not b), \
-                tuple(map(id, s.included.blocks(b.patterns[0])))
+            rest = tuple(o.index for o in others[0] if o is not b), tuple(map(id, others[1]))
             alike.setdefault((mine, rest), []).append(b)
     for blocks in alike.values():
         if len(blocks) > 1:
@@ -6587,7 +6598,10 @@ def _direct(index: int) -> Callable[[Document], None]:
 
 
 def _find_outdated(s: Survey, outdated: set[str]) -> Iterator[Finding]:
-    """Options this ssh has dropped, one finding for each. outdated is what outdated() said."""
+    """Options this ssh no longer supports and says so, one finding for each. outdated is what outdated() said.
+
+    Those it only calls deprecated it skips without a word, and so do we.
+    """
     jumps = [ln for ln in s.active("proxyjump") if _decode(ln, "single").lower() == "none"] if NO_JUMP in outdated else []
     if jumps:
         yield Finding(True, s.spots(jumps), "jumps through a host called none",
@@ -6783,13 +6797,15 @@ def logged_in(own: str) -> bool:
 
     A server can get that line in there itself, before ssh looks at its key. So it only counts if ssh was done with
     that, which is when it switches to the new keys, before the server had a say. After a host certificate the line has
-    to be further down than its name can reach: ssh doesn't read on until it checked the key.
+    to be further down than its name can reach, see cert_reach(): ssh doesn't read on until it checked the key.
     """
     if not re.search("^Authenticated to ", own, re.M):
         return False
     m, cert = _PEER.search(own), _HOST_CERT.search(own)
-    if cert and (not m or cert.start() < m.start()) and log_size(own[cert.start():]) >= LOG_LINE:
-        return bool(re.search("^Authenticated to ", own[cert.start() + LOG_LINE + 50:], re.M))
+    if cert and (not m or cert.start() < m.start()) and cert_reach(own, cert) != cert.end():
+        # what ssh says next, in case the login itself is still within reach
+        return bool(re.search(r"^(?:Authenticated to |debug1: Entering interactive session\.$|debug1: client_input_global_request: )",
+                              own[cert_reach(own, cert):], re.M))
     return bool(re.search("^debug1: SSH2_MSG_NEWKEYS received", before_peer(own), re.M))
 
 
@@ -6828,18 +6844,34 @@ def log_size(log: str) -> int:
     return len(log) + log.count("\n")
 
 
+def cert_reach(log: str, cert: re.Match[str]) -> int:
+    """Where in log the lines end that the name in a host certificate can have written. cert is where _HOST_CERT found it.
+
+    That's the end of its own line if the name did nothing: the line is whole and nothing got cut off. ssh cuts where
+    LOG_LINE characters or a few more are full and breaks the line there, so if it did, it was at one of the line
+    breaks that can be that far down, and the last of them is the limit.
+    """
+    start, far = cert.start(), cert.start() + LOG_LINE + 50
+    breaks = [m.start() for m in re.finditer("\n", log[:far + 1]) if m.start() > start]
+    if len(log) <= far and not log.endswith("\n"):
+        breaks.append(len(log))  # still writing
+    cuts = [n for n in breaks if log_size(log[start:n]) >= LOG_LINE]
+    if cuts:
+        return cuts[-1]
+    return cert.end() if cert[2] and len(_CERT_END.findall(log)) == 1 else far
+
+
 def before_peer(log: str) -> str:
     """The part of a log only ssh can have written. Those end up in there as they are, line breaks included."""
     m, cert = _PEER.search(log), _HOST_CERT.search(log)
     end = m.start() if m else len(log)
-    if cert and cert.start() < end and not (
-            cert[2] and len(_CERT_END.findall(log)) == 1 and log_size(log[cert.start():]) < LOG_LINE):
+    if cert and cert.start() < end and cert_reach(log, cert) != cert.end():
         end = cert.end(1)
     return log[:end]
 
 
 def _why_unreachable(text: str) -> str:
-    """Which kind of failure an error from connecting is. Empty if it's none we know."""
+    """Which kind of failure ssh's reason for not connecting is, without the host's name. Empty if it's none we know."""
     for kind, words in (("name", r"could not resolve|not known|name resolution|no address associated"),
                         ("refused", "refused"), ("timeout", "timed out"),
                         ("route", "no route|unreachable|host is down|can't assign"),
@@ -6858,8 +6890,8 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
     target is and which key it has only ever comes from own, and a jump host only speaks for itself.
     key_name is the target's HostKeyAlias, the log alone could be lying about that.
 
-    Kinds: works, config, bind, permissions, changed, revoked, unknown, algorithms, many, denied, proxy, not_ssh, closed,
-    silent, other, and those of _why_unreachable().
+    Kinds: works, config, bind, permissions, changed, revoked, revokes, unknown, algorithms, many, variable, token, denied,
+    proxy, not_ssh, closed, mute, silent, other, and those of _why_unreachable().
     """
     stops = jump_stops(own, around) + [target]
     greeted = "Remote protocol version" in own
@@ -6976,9 +7008,9 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         f.kind = "bind"
     elif m := said(r"^(?:ssh: connect to host (.*) port (\d+)|ssh: Could not resolve hostname (.*?)): (.*)$"):
         f.address, f.port = m[1] or m[3], m[2] or f.port
-        f.kind = _why_unreachable(f.said) or "other"
-    elif at and said("^channel \\d+: open failed: (.*)$"):
-        f.kind = _why_unreachable(f.said) or "other"
+        f.kind = "name" if m[3] else _why_unreachable(m[4]) or "other"  # the reason alone, the host's name is no clue
+    elif at and (m := said("^channel \\d+: open failed: (.*)$")):
+        f.kind = _why_unreachable(m[1]) or "other"
         m = re.search(r"^debug1: channel_connect_stdio_fwd: (.*):(\d+)", now, re.M)
         if m:
             f.address, f.port = m[1], m[2]
@@ -7397,8 +7429,8 @@ def host_key_lines(name: str, path: str) -> list[tuple[int, str]]:
                          text=True, errors="replace", timeout=SSH_TIMEOUT)
     if run.returncode not in (0, 1):  # 1 is not found
         raise OSError(errno.EIO, "ssh-keygen didn't finish")
-    # CA and revoked ones say so behind the number, and -R leaves those alone
-    return [(int(n), " ".join(key.split()[-2:])) for n, key in
+    # CA and revoked ones say so behind the number, and -R leaves those alone. A comment comes last, if there is one
+    return [(int(n), " ".join(key.split()[1:3])) for n, key in
             re.findall(r"^# Host .* found: line (\d+) *\n(.*)$", run.stdout, re.M)]
 
 
@@ -7521,7 +7553,7 @@ def _keys_said(log: str, what: str) -> list[str]:
     names, last = [], ""
     # before 7.8 or so the file came after the fingerprint, and "accepts" didn't name the key at all
     for said, text in re.findall(r"^debug1: (Offering|Server accepts) (?:public )?key: (.+)", log, re.M):
-        m = re.match(r"(.+?) \S+ SHA256:|\S+ SHA256:\S+ (.+)", text)
+        m = re.match(r"(.+?) \S+ (?:SHA256|MD5):|\S+ (?:SHA256|MD5):\S+ (.+)", text)
         last = (m[1] or m[2]) if m else last
         if said == what and last:
             names.append(last)
@@ -7715,15 +7747,16 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
             cant += f" ssh doesn't use {tilde(small[0])}, that RSA key is too short. {_SHORT_RSA}"
         by = f"The jump host {named(m[1])}" if hop else "The server"
         half = find(r"^(?:debug1: )?Authenticated using .* with partial success")
-        if half and off and off.keys() >= {w for w in ways if w in _ASKED}:
+        asked = {w for w in ways if w in _ASKED}
+        if half and asked and off.keys() >= asked:
             return Verdict("fails", f"{whose}wants a password too", f"{by} took your key, and wants a password or code after that. "
                            f"The config tells ssh not to use one, with {next(iter(off.values()))}.", "proxyjump" if hop else next(iter(off.values())).lower())
-        if half and not {*_ASKED} & {*ways}:
+        if half and not asked and "publickey" not in off:
             return Verdict("fails", f"{whose}wants another key" if "publickey" in ways else f"{whose}wants more than your key",
                            f"{by} took your key, and then wants " + ("a second one." if "publickey" in ways else
                                                                      f"{' or '.join(ways)} as well."),
                            "proxyjump" if hop else "identityfile")
-        if half:
+        if half and asked:
             return asks("needs a password or code", f"{by} took your key, and wants a second step after that.", "Connect and it asks.")
         if good and not cant:
             return asks("needs a passphrase", f"{by} takes {good[-1]}, but it has a passphrase.", "ssh asks for that when you connect.")
@@ -18815,10 +18848,10 @@ class App:
                     return None, "", False
                 got = os.read(pipe, 65536) if pipe in ready else b""
                 heard = (heard + got)[:PROBE_MAX]
-                around = heard.decode("utf-8", "replace").replace("\r", "")
+                around = heard.decode("utf-8", "replace").replace("\r\n", "\n")  # any other counts, see log_size()
                 own = ""
                 with suppress(OSError), open(log, "rb") as f:
-                    own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r\n", "\n")  # any other counts, see log_size()
+                    own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r\n", "\n")
                 # something it started can hold the pipe open, so don't count on the end of it
                 over = not got and (pipe in ready or ssh.poll() is not None)
                 if over or logged_in(own) or max(len(heard), len(own)) >= PROBE_MAX:

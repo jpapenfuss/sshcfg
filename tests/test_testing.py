@@ -115,6 +115,11 @@ class VerdictTests(unittest.TestCase):
         half = self.MET + 'Authenticated using "publickey" with partial success.\r\nu@x: Permission denied (password).\r\n'
         self.assertEqual(self.judge(half, preferredauthentications="publickey").text, "wants a password too")
         self.assertEqual(self.judge(half).kind, "asks")
+        # nothing to type is left, so it isn't a password the config keeps from it
+        other = half.replace('"publickey"', '"hostbased"').replace("(password)", "(publickey)")
+        v = self.judge(other, pubkeyauthentication="no")
+        self.assertEqual((v.kind, v.text, v.key), ("fails", "keys are turned off", "pubkeyauthentication"))
+        self.assertEqual(self.judge(other).text, "wants another key")
         v = self.judge(self.MET + "u@x: Permission denied (publickey,gssapi-with-mic).\r\n", preferredauthentications="publickey")
         self.assertNotIn("turns that off", v.why)
 

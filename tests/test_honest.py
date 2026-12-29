@@ -84,6 +84,18 @@ class QuietTests(Case):
         self.none(two, "Host b\n  Port 2222\n")
         self.assertTrue(self.find(two + "Match user root\n  Port 2222\n"))
 
+    def test_the_name_they_type_can_tell_copies_apart(self):
+        two = "Host a\n  HostName x.com\nHost b\n  HostName x.com\n"
+        key = "  IdentityFile ~/.ssh/%n\n"
+        for text in (two + "Host *\n" + key, key.strip() + "\n" + two, two + "Match user git\n" + key,
+                     two.replace("x.com\n", "x.com\n  RemoteCommand tenant-shell %n\n"),
+                     two.replace("x.com\n", "x.com\n  ControlPath ~/.ssh/s-%k\n")):
+            self.none(text)
+        self.none(two, "Host *\n" + key)
+        for text in (two + "Host *\n  IdentityFile ~/.ssh/%%n\n", two + "Host *\n  IdentityFile ~/.ssh/%h\n",
+                     two + "Host c\n" + key):
+            self.assertEqual(self.one(text).what, "have exactly the same settings", text)
+
     def test_unknown_token_in_a_key(self):
         path = self.key("a%b")
         f = self.one(f"Host a\n  IdentityFile {path}\n")

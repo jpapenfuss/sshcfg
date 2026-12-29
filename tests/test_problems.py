@@ -507,6 +507,19 @@ class LookTests(Case):
         self.none("Host a\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n"
                   "Host b\n  HostName 127.0.0.1\n  StrictHostKeyChecking no\n")
 
+    def test_each_value_that_skips_the_check(self):
+        one = self.one("Host a\n  StrictHostKeyChecking No\n")
+        self.assertIn("Unknown host keys is No, so", one.why)
+        two = self.one("Host a\n  StrictHostKeyChecking no\nHost b\n  StrictHostKeyChecking no\nHost *\n  StrictHostKeyChecking off\n")
+        self.assertIn("Unknown host keys is no or off, so", two.why)
+
+    def test_an_agent_that_is_a_word(self):
+        f = self.one("Host a\n  ForwardAgent agent.sock\n")
+        self.assertEqual(f.what, "Forward agent agent.sock is neither yes nor no")
+        self.assertIn("looks for it in the folder it's started from", f.why)
+        self.assertNotIn("there's none", f.why)  # nobody looked
+        self.none("Host a\n  ForwardAgent ~/agent.sock\n")
+
     def test_agent_for_everyone(self):
         self.assertFalse(self.one("Host *\n  ForwardAgent yes\n").broken)
         self.none("Host a\n  ForwardAgent yes\nHost *\n  ForwardAgent no\n")
