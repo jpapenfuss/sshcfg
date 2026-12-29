@@ -207,6 +207,10 @@ class FindTests(unittest.TestCase):
                            ("ssh DB.x", "db.x"), ("ssh git.x", "git"), ("top@me.x", "me"), ("jo@me.x", None)):
             self.assertEqual(self.find(text), None if want == "none" else want, text)
 
+    def test_where_a_row_leads(self):
+        rows = m.host_rows(doc("Host Git\n  HostName %h.X\nHost lit\n  HostName a%%h\nHost plain\n"), [])
+        self.assertEqual([m.leads_to(r) for r in rows], ["git.x", "a%%h", "plain"])  # as the config has it, %% and all
+
     def test_jump_has_to_agree(self):
         # 10.0.0.5 behind a bastion is another machine than 10.0.0.5 around here
         for jump, text, want in (("", "ssh -J bast 10.0.0.5", None), ("ProxyJump none", "ssh -J bast 10.0.0.5", None),
@@ -331,6 +335,11 @@ class HistoryTests(unittest.TestCase):
         found = m.read_history(m.history_files())[0]
         self.assertEqual([f.login.text for f in found], ["newest", "new", "month", "often"])
         self.assertEqual([f.count for f in found], [1, 1, 2, 9])
+
+    def test_users_differ_by_case(self):
+        self.put(".zsh_history", "ssh Jo@h\nssh jo@h\nssh jo@H\n")
+        self.assertEqual({(f.login.text.lower(), f.count) for f in m.read_history(m.history_files())[0]}, {("jo@h", 1), ("jo@h", 2)})
+        self.assertEqual(len(m.read_history(m.history_files())[0]), 2)
 
     def test_most_used_options_win(self):
         self.put(".zsh_history", "ssh -C a@h\nssh -C a@h\nssh -L 1:h:1 a@h\n")

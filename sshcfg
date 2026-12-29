@@ -4519,7 +4519,8 @@ def read_history(paths: list[str]) -> tuple[list[Found], int, list[str]]:
                 continue
             # without a time, a thousand commands ago counts like a month
             age = max(0.0, (now - when) / 86400 / 30) if when else (len(entries) - n) / 1000
-            key = tuple((login.options.get(k) or [""])[0].lower() for k in ("hostname", "user", "port"))
+            host, user, port = ((login.options.get(k) or [""])[0] for k in ("hostname", "user", "port"))
+            key = (host.lower(), user, port)  # Jo and jo are two users
             uses.setdefault(key, []).append((age, when, login))
     found = []
     for group in uses.values():
@@ -4955,7 +4956,7 @@ def add_values(key: str, own: list[str], more: list[str]) -> list[str]:
     if key.lower() == "setenv":
         names = {v.partition("=")[0] for v in more}
         own = [v for v in own if v.partition("=")[0] not in names]
-    return own + [v for v in more if v not in own]
+    return own + list(dict.fromkeys(v for v in more if v not in own))
 
 
 # case matters. The last two only do something with Kerberos, and in some ssh
