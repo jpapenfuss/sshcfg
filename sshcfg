@@ -7747,15 +7747,16 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
             cant += f" ssh doesn't use {tilde(small[0])}, that RSA key is too short. {_SHORT_RSA}"
         by = f"The jump host {named(m[1])}" if hop else "The server"
         half = find(r"^(?:debug1: )?Authenticated using .* with partial success")
-        if half and off and off.keys() >= {w for w in ways if w in _ASKED}:
+        asked = {w for w in ways if w in _ASKED}
+        if half and asked and off.keys() >= asked:
             return Verdict("fails", f"{whose}wants a password too", f"{by} took your key, and wants a password or code after that. "
                            f"The config tells ssh not to use one, with {next(iter(off.values()))}.", "proxyjump" if hop else next(iter(off.values())).lower())
-        if half and not {*_ASKED} & {*ways}:
+        if half and not asked and "publickey" not in off:
             return Verdict("fails", f"{whose}wants another key" if "publickey" in ways else f"{whose}wants more than your key",
                            f"{by} took your key, and then wants " + ("a second one." if "publickey" in ways else
                                                                      f"{' or '.join(ways)} as well."),
                            "proxyjump" if hop else "identityfile")
-        if half:
+        if half and asked:
             return asks("needs a password or code", f"{by} took your key, and wants a second step after that.", "Connect and it asks.")
         if good and not cant:
             return asks("needs a passphrase", f"{by} takes {good[-1]}, but it has a passphrase.", "ssh asks for that when you connect.")
