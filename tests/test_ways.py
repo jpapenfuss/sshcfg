@@ -364,6 +364,14 @@ class ScreenTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("User deploy", "User ops").replace("Jump bastion", "Jump none"))
 
+    def test_directly_keeps_its_name_in_the_picker(self):
+        t = self.open()
+        self.choose(t, "Jump through", "( ) nothing, directly")
+        self.pick(t, "Jump through")
+        t.wait_for("Enter select")
+        self.assertIn("(*) nothing, directly", t.screen())
+        self.assertNotIn(") none", t.screen())
+
     def test_one_undo_step_and_what_else_changes(self):
         t = self.open(host="db1")
         self.choose(t, "User", "( ) ops")
@@ -420,6 +428,53 @@ class ScreenTests(EditCase):
         self.assertNotIn("Forward a port", t.redraw())
         t.send("\r", "another way")
         self.assertEqual(t.connects(), [])
+
+    def test_sftp_leaves_a_picked_port_out(self):
+        write(os.path.join(self.bin, "sftp.sh"), 'echo "$@"\n')
+        os.symlink(STUB, os.path.join(self.bin, "sftp"))
+        t = self.open(host="bastion")
+        self.pick(t, "Forward a port")
+        t.wait_for("Enter accept")
+        self.type(t, "5432")
+        t.wait_for("-L localhost:5432")
+        self.assertIn("P put in config", t.screen())
+        self.pick(t, "( ) Browse files")
+        t.wait_for("sftp -F")
+        self.assertNotIn("P put in config", t.redraw())  # it opens no forwards, so there's none to keep
+        t.send("p", "Nothing to put in the config")
+        self.pick(t, "( ) Connect as usual")  # the port is still picked
+        t.wait_for("-L localhost:5432")
+        self.assertIn("P put in config", t.screen())
+
+    def test_a_kept_port_stays_on_this_machine(self):
+        for text, kept in ((CONFIG, "5432 localhost:5432"), (CONFIG + "  GatewayPorts yes\n", "localhost:5432 localhost:5432")):
+            with self.subTest(kept):
+                t = self.open(text, host="bastion")
+                self.pick(t, "Forward a port")
+                t.wait_for("Enter accept")
+                self.type(t, "5432")
+                t.wait_for("-L localhost:5432")
+                t.send("p", "Put this in the config for bastion?")
+                self.assertIn(f"Local forwards: {kept} ", t.screen() + " ")
+
+    def test_no_key_files_in_the_config(self):
+        t = self.open("Host web1\n  HostName 10.0.0.5\n  IdentityFile none\n")
+        self.assertRegex(t.screen(), r"Key +none\b")
+
+    def test_a_command_that_turns_up_later_does_not_run(self):
+        ran, other = os.path.join(self.home, "ran"), os.path.join(self.home, "other")
+        text = f'Match exec "touch {ran}"\n  Compression yes\n' + CONFIG
+        t = self.start(text, "[y/N]")
+        t.send("y\r", "Q quit")
+        self.pick(t, "web1", "w")
+        t.wait_for("another way")
+        self.choose(t, "User", "( ) ops")
+        self.assertNotIn("couldn't check", t.redraw())
+        write(self.config, f'Match exec "touch {other}"\n  Compression yes\n' + text)
+        self.choose(t, "Jump through", "( ) nothing, directly")
+        self.assertIn("ssh couldn't check this, there's a Match exec nobody agreed to run", t.redraw())
+        self.assertTrue(os.path.exists(ran))
+        self.assertFalse(os.path.exists(other))
 
     def test_x_takes_a_choice_back(self):
         t = self.open()

@@ -70,6 +70,14 @@ class DiskTests(EditCase):
         t.wait_for("Open ~/.ssh/config in sh now?")
         t.send("\r", "> b")
 
+    def test_editor_question_in_a_locale_that_lacks_the_characters(self):
+        write(self.config, "Host b\n  Prot \u6f22\n")
+        t = self.start(None, "Line 2 says: Prot ?", VISUAL=self.broken("exit 1\n"), PYTHONIOENCODING="ascii")
+        t.wait_for("Open ~/.ssh/config in sh now?")
+        t.send("n\r")
+        self.assertEqual(t.wait_exit(), 1)
+        self.assertNotIn(b"Traceback", t.out)
+
     def test_still_broken_asks_again_and_no_leaves(self):
         write(self.config, "Host b\n  Prot 22\n")
         t = self.start(None, "in sh now?", VISUAL=self.broken("exit 0\n"))
