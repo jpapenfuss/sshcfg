@@ -6192,6 +6192,10 @@ def _key_trouble(value: str) -> tuple[bool, str, str, str] | None:
     if value.lower() == "none" or "%" in value or "${" in value:
         return None
     path = os.path.expanduser(value)
+    if path == value and value.startswith("~"):
+        user = value[1:].partition("/")[0]
+        return (True, f"key {value} can't work", f"~{user} stands for the home folder of the user {user}, and this machine "
+                "has no such user. ssh doesn't connect at all then, it won't just skip this.", "")
     if not os.path.isabs(path):
         there = os.path.exists(os.path.expanduser(f"~/.ssh/{value}"))
         return (True, f"key {value} has no folder",
