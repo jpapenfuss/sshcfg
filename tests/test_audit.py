@@ -66,6 +66,15 @@ class FormTests(EditCase):
         self.type(t, "*.b")
         t.wait_for("z jumps through b, which is gone now.")
 
+    def test_same_alias_twice_is_one(self):
+        t = self.edit("web1", "Host web1\n  HostName 10.0.0.5\n")
+        self.pick(t, "Alias")
+        self.type(t, "x x")
+        t.wait_for("config > x ")
+        self.assertNotIn("Shared by", t.redraw())
+        self.save(t)
+        self.assertEqual(self.text(), "Host x\n  HostName 10.0.0.5\n")
+
     def through_l(self, rest: str = "") -> Any:
         """z1's form, back from the one L went to, where an alias went and Host a b folded into Host a above z1."""
         t = self.edit("z1", "Host b z*\n  Port 2222\n\nHost a\n  HostName 1.1.1.1\n\nHost a b\n  User shared\n\n"

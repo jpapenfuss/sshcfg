@@ -16082,6 +16082,8 @@ class App:
                 return index
             text = said
             names = split_args(text)
+            if names != self.block(self.doc, index).patterns:  # as it was, it stays as it was
+                names = list(dict.fromkeys(names))  # the same one twice would look like two hosts
             alias = next((n for n in names if is_concrete(n)), None)
             if any(self.included(n) for n in names if n not in self.block(self.doc, index).patterns):
                 continue
