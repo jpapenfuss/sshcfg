@@ -358,6 +358,16 @@ class ScreenTests(BulkCase):
         self.back(t, "Q quit")
         self.assertEqual(self.saved(t), GROUPED.replace("#### LAB", "Host web9x\n\n#### LAB"))
 
+    def test_new_host_that_cant_join_the_group(self):
+        text = "#### PROD ####\nHost web1\n\nHost w*\n  User u\n\n#### LAB ####\nHost nas\n"
+        t = self.start(text)
+        self.pick(t, "nas", "a")
+        t.wait_for("New host in LAB")
+        t.send("w9\r", "Address")
+        t.wait_for("w9 isn't in LAB: a wildcard or Match above that group could override its settings.")
+        self.back(t, "Q quit")
+        self.assertEqual(self.saved(t), text.replace("Host w*", "Host w9\n\nHost w*"))
+
     def test_filter(self):
         t = self.marked("/group:prod\t", GROUPED)
         t.wait_for("Esc show all")
