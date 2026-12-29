@@ -7415,8 +7415,8 @@ def host_key_lines(name: str, path: str) -> list[tuple[int, str]]:
                          text=True, errors="replace", timeout=SSH_TIMEOUT)
     if run.returncode not in (0, 1):  # 1 is not found
         raise OSError(errno.EIO, "ssh-keygen didn't finish")
-    # CA and revoked ones say so behind the number, and -R leaves those alone
-    return [(int(n), " ".join(key.split()[-2:])) for n, key in
+    # CA and revoked ones say so behind the number, and -R leaves those alone. A comment comes last, if there is one
+    return [(int(n), " ".join(key.split()[1:3])) for n, key in
             re.findall(r"^# Host .* found: line (\d+) *\n(.*)$", run.stdout, re.M)]
 
 

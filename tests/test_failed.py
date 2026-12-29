@@ -635,6 +635,16 @@ class HostKeyTests(FailedCase):
         t.send("j\r")
         return t
 
+    def test_a_comment_behind_the_key_isnt_its_fingerprint(self):
+        old = " ".join(self.read("old.pub").split()[:2])
+        write(self.known, f"web3 {old}\nweb3 {old} rack 4, bought 2019\ndb,10.0.0.9 {old} ops@example.com\n"
+              f"@cert-authority web3 {old} the ca\n@revoked web3 {old}\n")
+        lines = m.host_key_lines("web3", self.known)
+        self.assertEqual([n for n, _ in lines], [1, 2])
+        for _, key in lines:
+            self.assertRegex(key, r"^ED25519 SHA256:\S{43}$")
+        self.assertEqual(m.host_key_lines("10.0.0.9", self.known), [(3, lines[0][1])])
+
     def test_forget(self):
         t = self.open()
         t.wait_for("Forget the old key of web1?")
