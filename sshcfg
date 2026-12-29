@@ -17916,7 +17916,9 @@ class App:
         rank = {f.key: n for n, f in enumerate(FIELDS)}
         rest = sorted((s for s in found.settings if s.key not in shown),
                       key=lambda s: (s.default is None, rank.get(s.key, len(rank)), "" if s.key in rank else s.key))
-        words = {ln.key: ln.keyword for d in [self.main] + [s.doc for s in self.sources] for ln in d.lines if ln.keyword}
+        # ssh takes a keyword in quotes, they're not part of its name
+        words = {ln.key: ln.keyword.replace('"', "") for d in [self.main] + [s.doc for s in self.sources]
+                 for ln in d.lines if ln.keyword}
         for s in rest:
             field = FIELD.get(s.key)
             help = describe(words.get(s.key, s.key))

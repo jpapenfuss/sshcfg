@@ -462,6 +462,23 @@ class ViewTests(EditCase):
             self.assertNotIn("ssh skips it", t.screen(), env)
             t.close()
 
+    def test_keyword_in_quotes(self):
+        """ssh takes "Compression" yes. One host spelling it that way must not change what the others read."""
+        t = self.start('Host web1\n  "Compression" yes\n  "TCPKeepAlive" no\n\nHost web2\n  HostName x\n')
+        t.resize(60, 110)
+        for host, lines in (("web1", ("line 2", "line 3")), ("web2", ("", ""))):
+            self.pick(t, host, "V")
+            t.wait_for(f"{host}, {self.SEEN}")
+            self.pick(t, "Compress traffic", "")
+            self.assertIn(m.FIELD["compression"].help[:40], t.screen())
+            self.assertNotIn("sshcfg doesn't know", t.screen())
+            self.assertIn(lines[0], self.row(t, "Compress traffic"))
+            t.send("/tcpkeepalive\r", "> TCPKeepAlive")  # no row in the form, so the label is the keyword
+            self.assertIn("── TCPKeepAlive ──", t.screen())
+            self.assertNotIn("sshcfg doesn't know", t.screen())
+            self.assertIn(lines[1], self.row(t, "TCPKeepAlive"))
+            t.send("\x1b", "Q quit")
+
     def test_small_ascii_screen(self):
         t = self.start(BASE.replace("10.0.0.5", "x" * 200), LC_ALL="C")
         t.resize(10, 60)
