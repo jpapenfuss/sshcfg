@@ -226,9 +226,18 @@ class Document:
         """The comments the file starts with."""
         return " ".join(ln.raw for ln in takewhile(lambda ln: ln.kind != "option" and ln.kind != "header", self.lines))
 
-    def lineno(self, line: Line) -> int:
-        """Line number, from 1. ValueError if it's not in here, so a line from before an edit may fail."""
-        return self.lines.index(line) + 1  # lines compare by identity
+    def lineno(self, line: Line, near: int = 0) -> int:
+        """Line number, from 1. ValueError if it's not in here, so a line from before an edit may fail.
+
+        near is an index it isn't above, for a caller that knows the block. Looking from the top of a big file for
+        every line of a bulk edit takes seconds.
+        """
+        try:
+            return self.lines.index(line, near) + 1  # lines compare by identity
+        except ValueError:
+            if not near:
+                raise
+            return self.lines.index(line) + 1  # a stale block, it moved up
 
     def blocks(self) -> list[Block]:
         """The preamble, then one per Host or Match. Block 0 is always the preamble, even if empty."""
@@ -1153,20 +1162,21 @@ def _next_top(doc: Document, block: Block) -> Line | None:
     return None if i is None else doc.lines[_top_of(doc.lines, i, block.end)]
 
 
-def _keep_apart(doc: Document, top: Line | None) -> None:
+def _keep_apart(doc: Document, top: Line | None, near: int = 0) -> None:
     """Put a blank line above top, a block's first line, if there's a comment right there now.
 
-    With the option between them gone, that comment would pass for the next host's and go with it.
+    With the option between them gone, that comment would pass for the next host's and go with it. near is for
+    Document.lineno().
     """
-    i = doc.lineno(top) - 1 if top else 0
+    i = doc.lineno(top, near) - 1 if top else 0
     header = next((n for n in range(i, len(doc.lines)) if doc.lines[n].kind == "header"), i)
     if i and _top_of(doc.lines, header) < i:
         doc.lines.insert(i, parse_line(doc.eol))
 
 
-def _put_value(doc: Document, line: Line, value: str) -> None:
-    """Rewrite one line's value where it stands, verbatim."""
-    i, new = doc.lineno(line) - 1, line.with_value(value)
+def _put_value(doc: Document, line: Line, value: str, near: int = 0) -> None:
+    """Rewrite one line's value where it stands, verbatim. near is for Document.lineno()."""
+    i, new = doc.lineno(line, near) - 1, line.with_value(value)
     if line.key == "proxyjump" and value.lower() == "none" and new.trail.strip():
         # with a comment behind it ssh takes none for a jump host's name
         new = parse_line(new.indent + new.keyword + new.sep + value + new.eol)
@@ -1192,7 +1202,7 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
     if repeat == "lines":
         todo = list(values)
         for line in lines:
-            i = doc.lineno(line) - 1
+            i = doc.lineno(line, block.first) - 1
             value = _decode(line, syntax)
             if value in todo:
                 todo.remove(value)
@@ -1203,18 +1213,18 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
                 at = i
         for n, value in enumerate(todo):
             _insert(doc, at + n, f"{indent}{name} {encode(value)}")
-        _keep_apart(doc, top)
+        _keep_apart(doc, top, block.first)
         return
 
     text = " ".join(map(encode, values))
     if values and lines:
-        _put_value(doc, lines[0], text)
+        _put_value(doc, lines[0], text, block.first)
     elif values:
         _insert(doc, at, f"{indent}{name} {text}")
     else:
         for line in lines:
-            del doc.lines[doc.lineno(line) - 1]
-        _keep_apart(doc, top)
+            del doc.lines[doc.lineno(line, block.first) - 1]
+        _keep_apart(doc, top, block.first)
 
 
 def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> None:
@@ -1225,9 +1235,9 @@ def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> 
     lines = [ln for ln in block.options if ln.key == option_key(key)]
     if n == len(lines):
         name = FIELD[key.lower()].name if key.lower() in FIELD else key
-        _insert(doc, doc.lineno(lines[-1]) if lines else block.end, f"{_indent(block)}{name} {value}")
+        _insert(doc, doc.lineno(lines[-1], block.first) if lines else block.end, f"{_indent(block)}{name} {value}")
         return
-    _put_value(doc, lines[n], value)
+    _put_value(doc, lines[n], value, block.first)
 
 
 # --- host blocks ---

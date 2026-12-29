@@ -117,6 +117,26 @@ class DocumentTests(unittest.TestCase):
         d = doc("Host a\n  Port 22\nHost b\n  Port 22\n")
         self.assertEqual(d.lineno(d.blocks()[2].options[0]), 4)
 
+    def test_lineno_from_a_block(self):
+        d = doc("Host a\n  Port 22\nHost b\n  Port 22\n")
+        a, b = d.blocks()[1:]
+        self.assertEqual(d.lineno(b.options[0], b.first), 4)
+        self.assertEqual(d.lineno(a.options[0], b.first), 2)  # a stale block, still found
+        with self.assertRaises(ValueError):
+            d.lineno(m.parse_line("  Port 22\n"), b.first)
+
+    def test_an_edit_of_every_host_is_quick(self):
+        # each one used to look for its lines from the top of the file: 20 s for these on a slow machine
+        text = "".join(f"# host {n}\nHost h{n}\n  HostName 10.0.0.1\n  User u\n  IdentityFile ~/.ssh/k\n\n" for n in range(12000))
+        for key, values in (("User", []), ("User", ["v"]), ("IdentityFile", ["~/.ssh/new"])):
+            d = doc(text)
+            blocks = d.blocks()
+            start = time.monotonic()
+            for b in reversed(blocks[1:]):  # bottom up, the way a bulk edit goes
+                m.set_values(d, b, key, values)
+            self.assertLess(time.monotonic() - start, 3, key)
+            self.assertEqual({tuple(m.get_values(b, key)) for b in d.blocks()[1:]}, {tuple(values)})
+
 
 
 class QuotingTests(unittest.TestCase):
