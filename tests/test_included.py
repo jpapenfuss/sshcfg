@@ -761,6 +761,14 @@ class GuardTests(IncludedCase):
         self.pick(t, "db1", "e")
         t.wait_for("ssh would read sshcfg's own files there")
 
+    def test_include_that_would_read_only_our_working_copies(self):
+        for name, pattern in ((".one.tmp", ".*.tmp"), (".two.base-x.tmp", ".*base*"), (".three-xxxxxxxx.tmp", ".*-????????.tmp")):
+            folder = os.path.join(self.home, name[1:4])
+            write(f"{folder}/{name}", "Host db1\n")
+            t = self.start(f"Include {folder}/{pattern}\nHost a\n")
+            self.pick(t, "db1", "e")
+            t.wait_for("ssh would read sshcfg's own")  # long names, the rest is cut off
+
     def test_looking_leaves_nothing(self):
         t = self.both()
         self.pick(t, "db1", "e")

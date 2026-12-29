@@ -11574,11 +11574,12 @@ class App:
         if not os.access(path, os.W_OK) or not os.access(folder, os.W_OK | os.X_OK):
             return "you can't write there"
         # our own files next to it start with a dot, and those would turn into live config
-        ours = os.path.join(folder, f".{name}.sshcfg-x")
+        # what they're called, see Store. The x's stand for mkstemp's eight letters
+        ours = [f".{name}.sshcfg-x", f".{name}.sshcfg-xxxxxxxx.tmp", f".{name}.sshcfg.base-xxxxxxxx.tmp"]
         for arg in self.reading().args:
             pattern = os.path.join(ssh_home(), ".ssh", os.path.expanduser(arg))
             where, last = os.path.split(pattern)
-            if last[:1] == "." and set(last) & set("*?[") and fnmatch.fnmatchcase(os.path.basename(ours), last) \
+            if last[:1] == "." and set(last) & set("*?[") and any(fnmatch.fnmatchcase(o, last) for o in ours) \
                     and fnmatch.fnmatchcase(folder, os.path.realpath(where)):
                 return f"ssh would read sshcfg's own files there, through Include {arg}"
         return ""
