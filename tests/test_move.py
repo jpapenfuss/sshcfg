@@ -83,6 +83,19 @@ class HeadingTests(unittest.TestCase):
         self.assertEqual(m.group_titles(doc(text)), [])
         self.assertEqual(moved(text, "web1", 1), "#### web2 ####\nHost web2\n\n#### web1 ####\nHost web1\n  User x\n")
 
+    def test_a_label_stays_one_when_its_alias_goes(self):
+        text = "# ----- web1 -----\nHost web1 www\n  User x\n\nHost db1\n"
+        d = doc(text)
+        m.set_patterns(d, d.blocks()[1], ["www"])
+        self.assertEqual(d.to_bytes().decode(), "# ----- www -----\nHost www\n  User x\n\nHost db1\n")
+        self.assertEqual(m.block_groups(d), {})
+        d = doc(text.replace("web1 www", "web1 *.lan www"))
+        m.set_patterns(d, d.blocks()[1], ["*.lan", "www"])  # the name of a host says more than a wildcard
+        self.assertEqual(d.to_bytes().decode(), "# ----- www -----\nHost *.lan www\n  User x\n\nHost db1\n")
+        d = doc(text)
+        m.set_patterns(d, d.blocks()[1], ["web1"])  # still its label
+        self.assertEqual(d.to_bytes().decode(), "# ----- web1 -----\nHost web1\n  User x\n\nHost db1\n")
+
     def test_end_of_a_group(self):
         text = "#### a ####\nHost x\n\n#### end a ####\n\nHost y\n"
         self.assertEqual(m.block_groups(doc(text)), {1: "a"})
@@ -99,6 +112,17 @@ class HeadingTests(unittest.TestCase):
             d = doc(f"{old}\nHost a\n")
             m.rename_group(d, 0, "stage")
             self.assertEqual(d.to_bytes().decode(), f"{new}\nHost a\n")
+
+    def test_rename_leaves_a_bare_end_alone(self):
+        for old in ("d", "en", "E", "prod"):  # all but the last are in the word end
+            d = doc(f"# --- {old} ---\n\nHost a\n\n# --- end ---\n\nHost b\n")
+            m.rename_group(d, 0, "work")
+            self.assertEqual(d.to_bytes().decode(), "# --- work ---\n\nHost a\n\n# --- end ---\n\nHost b\n", old)
+        for close in ("end of PROD", "End prod", "/prod"):
+            d = doc(f"# --- prod ---\n\nHost a\n\n# --- {close} ---\n\nHost b\n")
+            m.rename_group(d, 0, "work")
+            self.assertEqual(d.to_bytes().decode(), f"# --- work ---\n\nHost a\n\n# --- {close[:-4]}work ---\n\nHost b\n")
+            self.assertEqual(m.block_groups(d), {1: "work"})
 
     def test_rename_refuses(self):
         for name in ("", "lab", "x" * 50, "----"):

@@ -87,6 +87,19 @@ class IgnoredTests(Case):
             with self.subTest(name):
                 refused = m.INVALID_NAME in m._ssh_g(["-F", "/dev/null", "--", name]).stderr
                 self.assertLessEqual(refused, bool(m.odd_character(name)))
+        for name in ("a,b", "-a", "a-b", "a b"):  # these it asks ssh about, so the answer is this ssh's
+            with self.subTest(name):
+                refused = m.INVALID_NAME in m._ssh_g(["-F", "/dev/null", "--", name]).stderr
+                self.assertLessEqual(refused, bool(m.odd_character(name)))
+                self.assertEqual(m.refuses_name(name), refused)
+        self.assertEqual(m.odd_character("a-b"), "")
+
+    def test_what_it_says_about_such_a_name(self):
+        self.assertEqual(m.name_refused("a,b"), "ssh refuses to connect to a name with a comma in it. Rename a,b with E.")
+        self.assertEqual(m.name_refused("-a"), "ssh refuses to connect to a name that starts with -. Rename -a with E.")
+        self.assertEqual(m.name_refused("a b"), "ssh refuses to connect to a name with a space in it. Rename a b with E.")
+        self.assertEqual(self.one("Host -a\n  Port 5\n").what, "has - at the start of its alias")
+        self.none("Host a-b\n  Port 5\n")
 
     def test_options_where_the_first_doesnt_win(self):
         for a, b in (("StreamLocalBindMask 0111", "StreamLocalBindMask 0177"), ("ForwardAgent yes", "ForwardAgent /two.sock"),
@@ -827,6 +840,11 @@ class ScreenTests(EditCase):
         for key in "\rwv":
             t.send(key, "ssh refuses to connect to a name with & in it. Rename R&D")
             t.send("\x1b", "Q quit")
+
+    @since(9, 6)
+    def test_nor_to_one_that_starts_with_a_dash(self):
+        t = self.start("Host -web1\n  HostName 10.0.0.2\n")
+        t.send("\r", "ssh refuses to connect to a name that starts with -. Rename -web1 with E.")
 
     def test_jumping_through_itself(self):
         t = self.edit("a", "Host a\n  User x\n")

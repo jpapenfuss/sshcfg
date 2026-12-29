@@ -1331,12 +1331,15 @@ def alias_error(alias: str) -> str | None:
 
 
 def odd_character(alias: str) -> str:
-    """The first character that makes ssh refuse to connect to a name, "" without one. OpenSSH does that since 9.6."""
+    """The first character that makes ssh refuse to connect to a name, "" without one. OpenSSH does that since 9.6.
+
+    A - only counts at the start, so "-" back means that.
+    """
     def odd(c: str) -> bool:
         """A Mac also takes some bytes of other letters for control characters, so it's fine with \u00e9 but not \u00e0."""
-        return c in "'`\"$\\;&<>|(){}" + CURLY or c.isspace() or not c.isprintable() or \
+        return c in "'`\"$\\;&<>|(){}," + CURLY or c.isspace() or not c.isprintable() or \
             sys.platform == "darwin" and any(0x80 <= b <= 0xa0 or b == 0xad for b in c.encode("utf-8", "surrogateescape"))
-    return next(filter(odd, alias), "")
+    return "-" if alias.startswith("-") else next(filter(odd, alias), "")
 
 
 def refuses_name(alias: str) -> bool:
@@ -1351,12 +1354,14 @@ def refuses_name(alias: str) -> bool:
 
 def name_character(c: str) -> str:
     """What to call one in a sentence."""
-    return "a space" if c == " " else c if c.isprintable() and c else "an invisible character" if c else "a character it doesn't take"
+    return "a space" if c == " " else "a comma" if c == "," else c if c.isprintable() and c else "an invisible character" if c else "a character it doesn't take"
 
 
 def name_refused(alias: str) -> str:
     """What to say about a host with a name ssh won't take."""
-    return f"ssh refuses to connect to a name with {name_character(odd_character(alias))} in it. Rename {alias} with E."
+    c = odd_character(alias)
+    return f"ssh refuses to connect to a name {'that starts with -' if c == '-' else f'with {name_character(c)} in it'}. " \
+        f"Rename {alias} with E."
 
 
 def insert_index(doc: Document, alias: str) -> int:
@@ -1457,7 +1462,9 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None,
             if next((ln.key for ln in other.options if ln.key in (key, RIVAL[key])), key) != key:
                 break  # nothing after this counts
         values = get_values(other, key) if other.index != block.index and applies(other, alias) else []
-        if values and (key not in _NOT_YET or values[0].lower() != "none"):
+        if values and key in _NOT_YET:  # ssh passes over a none, and the next line can be right below it
+            values = next(([_decode(ln, _rules(key)[0])] for ln in other.options if ln.key == key and beats(ln, ln)), [])
+        if values:
             found += values
             places.append(_whence(other))
             if not adds_up(key):
@@ -1470,38 +1477,66 @@ def origins(doc: Document, block: Block, key: str, alias: str | None,
     """The lines inherited() gets its values from, one per block. blocks is relevant()'s, if you have it."""
     found = []
     for other in relevant(doc.blocks(), block, alias) if blocks is None else blocks:
-        first = next((ln for ln in other.options if ln.key in (key, RIVAL.get(key))), None)
+        first = next((ln for ln in other.options if ln.key in (key, RIVAL.get(key)) and beats(ln, ln)), None)  # not a none ssh passes over
         if first and first.key != key:
             break  # the rival wins from here on
-        if first and other.index != block.index and beats(first, first):
+        if first and other.index != block.index:
             found.append(first)
             if not adds_up(key):
                 break
     return found
 
 
+def _rising(seq: list[int]) -> list[int]:
+    """Where in seq one of its longest runs of rising numbers is, as indexes."""
+    tails: list[int] = []  # the lowest number a run of each length can end on
+    tops: list[int] = []  # and where that one is
+    back = []
+    for n, value in enumerate(seq):
+        k = bisect_left(tails, value)
+        tails[k:k + 1], tops[k:k + 1] = [value], [n]
+        back.append(tops[k - 1] if k else -1)
+    out, n = [], tops[-1] if tops else -1
+    while n >= 0:
+        out.append(n)
+        n = back[n]
+    return out[::-1]
+
+
 def line_diff(before: list[Line], after: list[Line]) -> tuple[list[Line], list[Line]]:
-    """Lines that went and lines that came."""
+    """Lines that went and lines that came. One that moved is in both."""
+    was = {id(x) for x in before}
+
+    def same(x: Line, y: Line) -> bool:
+        """Not a line from elsewhere that happens to read the same, or a move would start and end in the wrong place."""
+        return x is y or x.raw == y.raw and id(y) not in was
     a = 0
-    while a < min(len(before), len(after)) and before[a].raw == after[a].raw:
+    while a < min(len(before), len(after)) and same(before[a], after[a]):
         a += 1
     b = 0
-    while b < min(len(before), len(after)) - a and before[-1 - b].raw == after[-1 - b].raw:
+    while b < min(len(before), len(after)) - a and same(before[-1 - b], after[-1 - b]):
         b += 1
     # what's left is tiny, difflib on the whole file isn't
     old, new = before[a:len(before) - b], after[a:len(after) - b]
-    kept = {id(x) for x in old} & {id(x) for x in new}
-    went, came = [x for x in old if id(x) not in kept], [x for x in new if id(x) not in kept]
-    # a line that wasn't touched is the same object, so if none moved that's it. Changes all over a big file take
-    # difflib forever
-    if [id(x) for x in old if id(x) in kept] == [id(x) for x in new if id(x) in kept] \
-            and not {x.raw for x in went} & {x.raw for x in came}:
-        return went, came
-    went, came = [], []
-    for op, i, j, k, ln in difflib.SequenceMatcher(None, [x.raw for x in old], [x.raw for x in new]).get_opcodes():
-        if op != "equal":
-            went += old[i:j]
-            came += new[k:ln]
+    # a line that wasn't touched is the same object. After a move those are in another order, and the most that still
+    # follow each other stayed where they were. difflib can't tell: with a lot of lines it takes the moved ones for that
+    spot = {id(x): n for n, x in enumerate(old)}
+    kept = [(spot[id(x)], n) for n, x in enumerate(new) if id(x) in spot]
+    if any(one[0] >= two[0] for one, two in zip(kept, kept[1:])):
+        kept = [kept[n] for n in _rising([i for i, _ in kept])]
+    went, came, i, j = [], [], 0, 0
+    for to_i, to_j in kept + [(len(old), len(new))]:
+        gone, fresh = old[i:to_i], new[j:to_j]
+        i, j = to_i + 1, to_j + 1
+        if not {x.raw for x in gone} & {x.raw for x in fresh}:
+            went += gone
+            came += fresh
+            continue
+        # written again as it was. Only between two lines that stayed, changes all over a big file take difflib forever
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [x.raw for x in gone], [x.raw for x in fresh]).get_opcodes():
+            if op != "equal":
+                went += gone[i1:i2]
+                came += fresh[j1:j2]
     return went, came
 
 
@@ -1512,19 +1547,19 @@ DONE = {"adding": "Added", "copying": "Copied", "deleting": "Deleted", "removing
 def in_words(what: str, went: list[Line], came: list[Line]) -> str:
     """One line about an edit: "deleting web1" is "Deleted web1", and "Port on web1" gets the old and new value.
 
-    what is apply()'s short name for it, went and came are line_diff()'s.
+    what is apply()'s short name for it, went and came are line_diff()'s. A copy or a rename has the new name in what,
+    "renaming web1 to web2": the Host lines that came can't tell, the ones that share settings by name follow it.
     """
     verb, _, name = what.partition(" ")
-    names = [split_args(ln.value) for ln in came if ln.kind == "header"]
     if verb in DONE and name:
         text = f"{DONE[verb]} {name}"
-        if verb == "copying" and names:
-            text += f" to {' '.join(names[0])}"
-        elif verb == "removing" and names:
-            text += f", its settings stay for {' '.join(names[0])}"
-        elif verb == "renaming" and names:
-            text += f" to {' '.join(names[0])}"
-            jumps = sum(ln.key == "proxyjump" for ln in came)
+        if verb == "removing":
+            had = [[p for p in split_args(ln.value) if p != name] for ln in went if ln.kind == "header" and name in split_args(ln.value)]
+            stay = [p for ln in came if ln.kind == "header" and split_args(ln.value) in had for p in split_args(ln.value)]
+            if stay:
+                text += f", its settings stay for {' '.join(dict.fromkeys(stay))}"
+        elif verb == "renaming":
+            jumps = sum(ln.key in ("proxyjump", "proxycommand") for ln in came)
             if jumps:
                 text += f" and updated {jumps} jump{'s' * (jumps > 1)}"
         return text
@@ -1744,7 +1779,8 @@ _LEADS = re.compile(r"(?:\[([^\]\s]+)\]|([^:\s\[\]/]+)):([A-Za-z0-9-]+)")
 def port_number(port: str) -> int | None:
     """The port ssh would use, None if it's no good. Names come from /etc/services, as in ssh."""
     if re.fullmatch(r"[0-9]+", port):
-        return int(port) if len(port) < 9 and int(port) < 65536 else None
+        port = port.lstrip("0") or "0"  # ssh takes 00080 too
+        return int(port) if len(port) < 6 and int(port) < 65536 else None
     try:
         return socket.getservbyname(port, "tcp") if port else None
     except (OSError, UnicodeError):
@@ -1993,9 +2029,9 @@ def set_patterns(doc: Document, block: Block, patterns: list[str]) -> None:
     assert block.header and block.start is not None  # only hosts have patterns to change
     label = next((t for t in _titles(doc.lines[block.first:block.start])[-1:] if t[3] in block.patterns), None)
     fresh = [p for p in patterns if p not in block.patterns]
-    if label and label[3] not in patterns and fresh:
-        # a heading with the old name would look like a group's from now on
-        doc.lines[doc.lineno(label[2]) - 1] = _retitle(label[2], fresh[0])
+    if label and label[3] not in patterns:
+        # a heading with the old name would look like a group's from now on. No new name, so one of the others
+        doc.lines[doc.lineno(label[2]) - 1] = _retitle(label[2], (fresh or sorted(patterns, key=is_concrete, reverse=True))[0])
     doc.lines[block.start] = block.header.with_value(" ".join(map(quote_arg, patterns)))
 
 
@@ -2368,6 +2404,9 @@ def _below(gap: list[Line], last: bool) -> int:
     return next((i for i, k in enumerate(kinds) if k != "option"), n)
 
 
+_END_OF = re.compile(r"(?i)(?:/|end\b(?:\s+of\b)?)\W*(.*)")  # the title of a heading that closes a group, and whose
+
+
 def split_parts(doc: Document) -> list[Part]:
     """The whole file in parts, in order. The first is always the top, even if it's empty."""
     blocks, lines = doc.blocks(), doc.lines
@@ -2403,7 +2442,7 @@ def split_parts(doc: Document) -> list[Part]:
     for part in out:
         if part.kind == "heading":
             # "end of work" closes a group rather than starting one
-            end_of = re.fullmatch(r"(?i)(?:/|end\b(?:\s+of\b)?)\W*(.*)", part.title)
+            end_of = _END_OF.fullmatch(part.title)
             if end_of and group >= 0 and fold(end_of[1]) in ("", fold(title)):
                 part.kind, part.group, group = "close", group, -1
                 continue
@@ -2463,10 +2502,13 @@ def rename_group(doc: Document, n: int, title: str) -> None:
     title = _check_title(doc, title, n)
     before, parts, old = list(doc.lines), split_parts(doc), group_titles(doc)
     for part in parts:
-        if part.group == n and part.named and (part.kind == "heading" or fold(old[n]) in fold(part.title)):
-            text = title if part.kind == "heading" else \
-                part.title[:len(part.title) - len(old[n])] + title  # "end of work"
-            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, text)
+        if part.group != n or not part.named:
+            continue
+        end_of = _END_OF.fullmatch(part.title)
+        if part.kind == "heading":
+            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, title)
+        elif end_of and end_of[1]:  # "end of work". A bare "end" has no name to change
+            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, part.title[:end_of.start(1)] + title)
     if [(p.kind, p.group) for p in split_parts(doc)] != [(p.kind, p.group) for p in parts] \
             or group_titles(doc) != old[:n] + [title] + old[n + 1:]:
         doc.lines[:] = before
@@ -2487,6 +2529,7 @@ class MovePlan:
         more is as for name_lists().
         """
         self.shared = {b.index for b in name_lists(doc.blocks(), more)}
+        self._ends: dict[int, int] | None = None  # end_of()'s
         self.doc, self.parts, self.guests = doc, split_parts(doc), bool(guests)
         if guests:
             self.moving = [replace(p, lines=[self._ours(ln) for ln in p.lines], after=[], group=-1) for p in guests]
@@ -2517,9 +2560,14 @@ class MovePlan:
 
     def end_of(self, group: int) -> int:
         """The place below the last host of a group, -1 for no group. Wildcards there stay below it, or they'd win."""
-        first = next((i + 1 for i, p in enumerate(self.anchors) if p.kind == "heading" and p.group == group), 0)
-        return max([i + 1 for i, p in enumerate(self.anchors) if p.group == group and self._is_host(p) and (
-            group >= 0 or not any(q.kind == "heading" for q in self.anchors[:i]))], default=first)
+        if self._ends is None:  # all of them in one go, the place picker asks for every group
+            self._ends, headed = {}, False
+            for i, p in enumerate(self.anchors):
+                headed = headed or p.kind == "heading"
+                # an empty group ends below its heading. No group is only what's above the first heading
+                if p.kind == "heading" or self._is_host(p) and (p.group >= 0 or not headed):
+                    self._ends[p.group] = i + 1
+        return self._ends.get(group, 0)
 
     def places(self, new: bool = False) -> list[int]:
         """Where they can go. new is for a group of their own, which mustn't swallow the hosts below it."""
@@ -6326,7 +6374,8 @@ def _find_names(s: Survey) -> Iterator[Finding]:
 
             def unquote(doc: Document, i: int = b.index, names: list[str] = plain) -> None:
                 set_patterns(doc, doc.blocks()[i], names)
-            yield Finding(True, name, f"has {name_character(odd_character(bad))} in its alias",
+            yield Finding(True, name, "has - at the start of its alias" if odd_character(bad) == "-" else
+                          f"has {name_character(odd_character(bad))} in its alias",
                           "Those are curly quotes, ssh takes them as part of the name." if plain != b.patterns else
                           "A Mac's ssh refuses to connect to a name with that letter in it. Rename it." if odd_character(bad).isalpha() else
                           "ssh refuses to connect to a name like that since OpenSSH 9.6. Rename it.", place,
@@ -14408,7 +14457,7 @@ class App:
             if not self.included(name) and self.apply(
                     lambda: self.follow_names(lambda: copy_host(
                         self.doc, self.doc.blocks()[index], name), {row.alias or "": [row.alias or "", name]}),
-                    name, f"copying {row.alias}"):
+                    name, f"copying {row.alias} to {name}"):
                 other = self.by_name(before, row.alias, name)
                 if other and not self.note:
                     self.message(other)
@@ -16627,7 +16676,7 @@ class App:
                     blocks = {id(d): d.blocks() for d in [self.doc] + [d for d, _ in far]}  # each one only changes its own line, so these stay good
                     for d, b in [(self.doc, b) for b in behind] + far:
                         point_jump(d, blocks[id(d)][b.index], was, now)
-            if self.apply(change, alias, f"renaming {' '.join(block.patterns)}"):
+            if self.apply(change, alias, f"renaming {' '.join(block.patterns)} to {' '.join(names)}"):
                 index = where()
                 block = self.block(self.doc, index)
                 notes = []
