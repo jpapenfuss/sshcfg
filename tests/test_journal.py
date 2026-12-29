@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import io
 import itertools
 import json
 import os
@@ -389,6 +390,17 @@ class KilledTests(JournalCase):
         write(path, "", 0o644)
         with self.assertRaises(PermissionError):
             self.find()
+
+    def test_a_file_that_cant_be_read_just_before_the_question(self):
+        # find() could read it a moment ago
+        journal = mock.Mock(states=mock.Mock(side_effect=PermissionError(errno.EACCES, "Permission denied", "/there/work")))
+        err = io.StringIO()
+        with mock.patch.object(m.Journal, "find", return_value=journal), mock.patch("builtins.input", return_value=""), \
+                mock.patch.object(sys, "stdout", io.StringIO()), mock.patch.object(sys, "stderr", err):
+            m.settle_save("/there/config")
+        self.assertEqual(err.getvalue(), "sshcfg: a save of several files got cut off, and sshcfg can't read "
+                                         "/there/work: Permission denied.\n")
+        journal.release.assert_called_once_with()
 
 
 class OrderTests(unittest.TestCase):

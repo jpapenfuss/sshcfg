@@ -20410,6 +20410,12 @@ def settle_save(config: str) -> None:
     """If a save of several files got cut off, ask whether to finish it or take it back. config is the real path."""
     try:
         journal = Journal.find(config)
+        try:
+            states = journal.states() if journal else []
+        except OSError as e:  # find() could read them a moment ago
+            assert journal
+            journal.release()
+            raise SaveCutOff(f"can't read {tilde(str(e.filename))}: {e.strerror}") from e
     except BlockingIOError:
         return  # another sshcfg is at it right now
     except SaveCutOff as e:
@@ -20430,7 +20436,6 @@ def settle_save(config: str) -> None:
     if not journal:
         return
     print("The last save got cut off, so only some of these files are new:\n")
-    states = journal.states()
     for path, state in states:
         print(f"  {clean(tilde(path))}: " + {"new": "saved", "old": "not saved yet"}.get(state, "changed since, stays as it is"))
     print()
