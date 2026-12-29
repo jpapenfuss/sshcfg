@@ -18953,7 +18953,7 @@ class App:
         out: list[str] = []
         for r in rows:
             # below the end of a group it has to say so, or it would pass for part of it
-            after = "No group" if out and out[-1] and not used else ""
+            after = "No group" if out and out[-1] else ""
             out.append("Recently used" if r.alias in used else self.section(r) or rest or after)
         return out
 

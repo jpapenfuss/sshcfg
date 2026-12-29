@@ -409,6 +409,19 @@ class OrderTests(ListCase):
         t = self.start(None)
         self.assertIn("> a", t.redraw())
 
+    def test_no_group_in_any_order(self):
+        # a host below the end of a group never passes for part of it
+        t = self.start("Host a\n  User me\n\n#### PROD ####\n\nHost p1\n  User root\n\n#### end of PROD ####\n\n"
+                       "Host c1\n  User root\n")
+        self.connect(t, "a")
+        t.send("/user:root\t", "Tab keep filter")
+        self.assertEqual(self.names(t), ["PROD", "p1", "No", "c1"])
+        t.send("\x1b")
+        self.order(t, "jj", "Recently used hosts go first.")
+        self.assertEqual(self.names(t), ["Recently", "a", "PROD", "p1", "Other", "c1"])
+        t.send("/user:root\t", "Tab keep filter")
+        self.assertEqual(self.names(t), ["PROD", "p1", "No", "c1"])
+
     def test_off_and_on(self):
         t = self.start(HOSTS)
         self.connect(t, "old-web")
