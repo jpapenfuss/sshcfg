@@ -154,6 +154,11 @@ class FindingTests(Case):
         self.assertIn("only one of them can work", f.why)
         self.none("Host a\n  LocalForward 8080 h:80\n  LocalForward 8081 i:80\n")
         self.none("Host a\n  LocalForward 8080 x:80\n\nHost *\n  LocalForward 8080 x:80\n")
+        # ssh opens neither then
+        two = "  LocalForward 8080 h:80\n  LocalForward 8080 i:80\n"
+        self.none("Host a\n  ClearAllForwardings yes\n" + two)
+        self.none("Host a\n" + two + "Host *\n  ClearAllForwardings yes\n")
+        self.one("Host a\n  ClearAllForwardings no\n" + two + "Host *\n  ClearAllForwardings yes\n")
 
     def test_agent_neither_on_nor_off(self):
         self.assertIn("ForwardAgent no", self.fixed("Host a\n  ForwardAgent yess\n"))

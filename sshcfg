@@ -6234,6 +6234,7 @@ def _find_keys(s: Survey) -> Iterator[Finding]:
         others = ("identityfile", "certificatefile", "pkcs11provider", "securitykeyprovider")
         if s.broad(line) or _decode(line, "single") != "yes" or any(k in s.gets[n] for k in others for n in names) \
                 or any(s.value(n, "pubkeyauthentication") == "no" for n in names) \
+                or any(s.value(n, "preferredauthentications") and "publickey" not in s.value(n, "preferredauthentications").lower().split(",") for n in names) \
                 or any(s.elsewhere(k, names) for k in others):
             continue
         yield Finding(False, s.spots([line]), "only offers chosen keys, but none is chosen",
@@ -6375,6 +6376,8 @@ def _find_forwards(s: Survey) -> Iterator[Finding]:
     told: set[tuple[int, int]] = set()
     for name, keys in ((n, k) for n in s.names for k in (("localforward", "dynamicforward"), ("remoteforward",))):
         seen: list[tuple[Forward, Line]] = []
+        if s.value(name, "clearallforwardings") == "yes":
+            continue  # ssh opens none of them
         for line in (ln for b in s.reach.blocks(name) for ln in b.options if ln.key in keys):
             f = read_forward(line.key, line.value)
             if not f:

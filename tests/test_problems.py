@@ -424,6 +424,10 @@ class KeyTests(Case):
         self.none(text, "Host a\n  IdentityFile %d/x\n")
         self.none(text + "Host *\n  IdentityFile %d/x\n")
         self.none("Host a\nHost *\n  IdentitiesOnly yes\n")
+        # no keys at all is another way to say it
+        self.none(text + "  PubkeyAuthentication no\n")
+        self.none(text + "  PreferredAuthentications password,keyboard-interactive\n")
+        self.one(text + "  PreferredAuthentications password,publickey\n")
         self.key("id_ed25519")
         self.none(text)
 
