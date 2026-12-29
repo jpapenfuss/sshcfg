@@ -4264,8 +4264,8 @@ def suggest_alias(doc: Document, login: Login, taken: set[str]) -> str:
     Usually the first part of its name, with more behind it if need be.
     """
     host = login.name.partition("%")[0]
-    if any(b.kind == "host" and b.patterns != ["*"] and not alias_error(host) and host_matches(b.patterns, host)
-           for b in doc.blocks()) and host not in taken:
+    if host not in taken and not alias_error(host) and any(
+            p != ["*"] and host_matches(p, host) for p in (b.patterns for b in doc.blocks() if b.kind == "host")):
         return host  # a shorter one would lose what Host *.example.com sets
     parts = host.lower().split(".")
     if ":" in host or re.fullmatch(r"[\d.]+", host):
