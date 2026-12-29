@@ -8457,7 +8457,11 @@ def _shared_line(lines: list[Line], value: str = "") -> str:
 
 
 def common_settings(blocks: list[Block]) -> list[Common]:
-    """What at least two of these blocks agree on, in the first one's order. Whether it's safe to move is open."""
+    """What at least two of these blocks agree on, in the first one's order. Whether it's safe to move is open.
+
+    Of an option that adds up, like IdentityFile, only what all of them have: last and in the same order, or elsewhere
+    and then with why it can't be shared.
+    """
     have = [{} for _ in blocks]  # type: list[dict[str, list[Line]]]
     for b, mine in zip(blocks, have):
         for ln in b.options:
@@ -8991,8 +8995,8 @@ class Store:
         """Update the working copy, so ssh can check it and a crash can't lose it. Never the live file.
 
         Swaps in a whole new one that's locked already. Only in a folder that went read-only does it write over the old
-        one in place, and being killed right then can leave half. If the copy or its folder is gone, starts a new one in
-        the system's temp folder. OSError if nothing works.
+        one in place, and being killed right then can leave half. If the copy is gone, a new one takes its place. If its
+        folder is gone too, or read-only by then, the new one goes to the system's temp folder. OSError if nothing works.
         """
         data, self.behind = doc.to_bytes(), True
         with signals_held():

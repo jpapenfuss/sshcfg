@@ -206,6 +206,22 @@ class StoreTests(unittest.TestCase):
         s.close(), s.close()
         self.assertEqual(self.temps(), [])
 
+    def test_copy_went_missing(self):
+        """A new one takes its place. Without the folder, it goes to the temp one."""
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        path = write(os.path.join(elsewhere.name, "config"), OLD)
+        s = self.store(path)
+        was = s.copy
+        os.unlink(was)
+        s.write(doc("Host b\n"))
+        self.assertEqual((s.copy, read(s.copy), read(s._base(s.copy)), s.behind), (was, NEW, OLD, False))
+        elsewhere.cleanup()
+        with mock.patch.object(m.tempfile, "tempdir", self.dir):
+            s.write(doc("Host c\n"))
+        self.assertEqual((os.path.dirname(s.copy), read(s.copy), read(s._base(s.copy))), (self.dir, b"Host c\n", OLD))
+        self.assertRegex(os.path.basename(s.copy), rf"^\.config\.sshcfg-{s._tag()}[a-z0-9_]{{8}}$")
+
     def test_failed_swap_leaves_live_file(self):
         write(self.path, OLD)
         s = self.store()
