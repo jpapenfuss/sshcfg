@@ -4880,7 +4880,8 @@ def fills_setenv() -> bool:
 def ssh_complaints(lines: list[str], temp: Callable[[bytes, str | None], str]) -> list[str]:
     """What this ssh has against each of these config lines, "" for nothing and UNKNOWN if it can't tell.
 
-    Each line is judged for itself, so they can all set the same option. temp is Store._temp.
+    Each line is judged for itself, so they can all set the same option. What ssh gives no line number for, like a bad
+    % token, only shows when there's a single line. temp is Store._temp.
     Raises NotChecked or OSError like _ssh_g().
     """
     out, start = [""] * len(lines), 0
