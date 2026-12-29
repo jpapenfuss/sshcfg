@@ -62,11 +62,11 @@ It's a single file. Put it anywhere on your `PATH`:
 
 ```sh
 mkdir -p ~/.local/bin
-curl -fsSLo ~/.local/bin/sshcfg https://raw.githubusercontent.com/jpapenfuss/sshcfg/main/sshcfg
+curl -fsSLo ~/.local/bin/sshcfg https://github.com/jpapenfuss/sshcfg/releases/latest/download/sshcfg
 chmod 755 ~/.local/bin/sshcfg
 ```
 
-From a clone, try it with `./sshcfg` or run `install -m 755 sshcfg ~/.local/bin/sshcfg`.
+That gets the latest release, and running it again updates. From a clone, try it with `./sshcfg` or run `install -m 755 sshcfg ~/.local/bin/sshcfg`.
 
 If your shell then can't find `sshcfg`, that folder isn't on your `PATH`. Add this line to `~/.zshrc` or `~/.bashrc` and open a new terminal:
 
