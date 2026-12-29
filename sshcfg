@@ -1944,9 +1944,9 @@ def set_patterns(doc: Document, block: Block, patterns: list[str]) -> None:
     assert block.header and block.start is not None  # only hosts have patterns to change
     label = next((t for t in _titles(doc.lines[block.first:block.start])[-1:] if t[3] in block.patterns), None)
     fresh = [p for p in patterns if p not in block.patterns]
-    if label and label[3] not in patterns and fresh:
-        # a heading with the old name would look like a group's from now on
-        doc.lines[doc.lineno(label[2]) - 1] = _retitle(label[2], fresh[0])
+    if label and label[3] not in patterns:
+        # a heading with the old name would look like a group's from now on. No new name, so one of the others
+        doc.lines[doc.lineno(label[2]) - 1] = _retitle(label[2], (fresh or sorted(patterns, key=is_concrete, reverse=True))[0])
     doc.lines[block.start] = block.header.with_value(" ".join(map(quote_arg, patterns)))
 
 
