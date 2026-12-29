@@ -283,6 +283,15 @@ class IgnoredTests(Case):
         self.none("Host ?.com\n  User x\nHost *.com\n  User y\nHost a*\n  User z\nHost *.org !a.b.org\n  User p\n"
                   "Host *.b.org\n  User q\n")
 
+    def test_a_wildcard_that_skips_some_lengths_covers_nothing(self):
+        # node and node12 get x, node1 gets y
+        self.none("Host node node??*\n  User x\nHost node*\n  User y\n")
+        self.none("Host a a? a???*\n  User x\nHost a*\n  User y\n")
+        reach = m.Reach(doc("Host node node??*\nHost node?*\nHost n*\nHost node node? node??*\n").blocks())
+        self.assertEqual([b.index for b in reach.covering("node*")], [0, 3, 4])
+        self.assertEqual([b.index for b in reach.covering("node?*")], [0, 2, 3, 4])
+        self.assertIn("is ignored", self.one("Host node node? node??*\n  User x\nHost node*\n  User y\n").what)
+
     def test_exclusions(self):
         self.none("Host * !b\n  User x\nHost *\n  User y\n")
         self.none("Host * !b\n  User x\nHost * !c\n  User y\n")

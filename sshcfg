@@ -5703,6 +5703,7 @@ class Reach:
                     (self.ends if last and not first else self.starts).setdefault(first or last, []).append((n, b))
         # only these can hit, and there are few, however long the names and the list
         self.start_sizes, self.end_sizes = {len(p) for p in self.starts}, {len(p) for p in self.ends}
+        self.marks = min(8, max((p.count("?") for b in blocks for p in b.patterns), default=0))
 
     def blocks(self, name: str) -> list[Block]:
         """The ones that apply to a name, in file order, so the first to set something wins."""
@@ -5719,10 +5720,11 @@ class Reach:
 
     def covering(self, pattern: str) -> list[Block]:
         """The ones sure to apply to everything a wildcard stands for."""
-        # characters nobody uses, so only a wildcard can match them. Once for * as nothing, once as a lot
-        short, long = (pattern.replace("?", "\ue000").replace("*", star) for star in ("", "\ue001" * 64))
-        both = {b.index for b in self.blocks(short)}
-        return [b for b in self.blocks(long) if b.index in both and not any(
+        # characters nobody uses, so only a wildcard can match them. Once for * as a lot, and as every length that a
+        # pattern with ? in it could tell apart, like node??* next to node*
+        long, *short = (pattern.replace("?", "\ue000").replace("*", "\ue001" * n) for n in (64, *range(self.marks + 2)))
+        every = [{b.index for b in self.blocks(name)} for name in short]
+        return [b for b in self.blocks(long) if all(b.index in found for found in every) and not any(
             p.startswith("!") and _common_name(pattern, p[1:]) is not None for p in b.patterns)]
 
 
