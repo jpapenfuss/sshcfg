@@ -9893,6 +9893,12 @@ class Piece(NamedTuple):
         return "" if not b else "the top of the file" if not b.header else \
             "Defaults" if b.patterns == ["*"] else " ".join(b.patterns) or f"{b.header.keyword} {b.header.value}".strip()
 
+    @property
+    def key(self) -> str:
+        """What it is to merge(). Two names can read the same: a host called Defaults and Host *, Host "a b" and Host a b."""
+        b = self.block
+        return "\0" + "\0".join(b.patterns) if b and b.patterns else self.name
+
 
 def pieces(doc: Document) -> list[Piece]:
     """The whole file, cut up block by block. Leaves out empty pieces."""
@@ -9907,7 +9913,7 @@ def pieces(doc: Document) -> list[Piece]:
 
 
 def keys(some: list[Piece]) -> list[tuple[str, int, bool]]:
-    """What makes it the same piece in another version: a block's name, or the block it comes after.
+    """What makes it the same piece in another version: a block's key, or the block it comes after.
 
     The number tells blocks with the same name apart. The last one is False for what's between blocks.
     """
@@ -9915,8 +9921,8 @@ def keys(some: list[Piece]) -> list[tuple[str, int, bool]]:
     seen: Counter[str] = Counter()
     for p in some:
         if p.block:
-            seen[p.name] += 1
-            out.append((p.name, seen[p.name], True))
+            seen[p.key] += 1
+            out.append((p.key, seen[p.key], True))
         else:
             out.append((*(out[-1][:2] if out else ("", 0)), False))
     return out
@@ -9988,7 +9994,7 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
                 raise Clash(and_so_on(list(dict.fromkeys(both))) or "the lines between hosts", dict.fromkeys(both))
             if i == at:
                 # new hosts in the same spot. Which goes first is a guess, so it can't matter
-                ours, others = ([p for p in e[3] if p.block and p.name not in [o.name for o in old[e[0]:e[1]]]]
+                ours, others = ([p for p in e[3] if p.block and p.key not in [o.key for o in old[e[0]:e[1]]]]
                                 for e in (last, edit))
                 hosts = [set(q for p in new if p.block for q in p.block.patterns or ["*"]) for new in (ours, others)]
                 if ours and others and (not all(map(is_concrete, hosts[0] | hosts[1])) or hosts[0] & hosts[1]):
@@ -10006,19 +10012,19 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
         if n > max(h[name] for h in had):
             raise Clash(name)
     # a move is a delete and an add, so the add can outlive a delete by the other one
-    there = [{p.name for p in ps if p.block} for ps in (old, *sides, pieces(doc))]
-    for name in sorted(there[0] & there[3]):
-        if name not in there[1] or name not in there[2]:
-            raise Clash(name)
-    named, had_named = (Counter(p.name for p in pieces(doc) if p.block), [Counter(p.name for p in ps if p.block) for ps in (old, *sides)])
-    for name, n in named.items():  # both moved it
-        if n > max(h[name] for h in had_named):
-            raise Clash(name)
+    there = [{p.key: p.name for p in ps if p.block} for ps in (old, *sides, pieces(doc))]
+    for key in sorted(there[0].keys() & there[3].keys()):
+        if key not in there[1] or key not in there[2]:
+            raise Clash(there[0][key])
+    named, had_named = (Counter(p.key for p in pieces(doc) if p.block), [Counter(p.key for p in ps if p.block) for ps in (old, *sides)])
+    for key, n in named.items():  # both moved it
+        if n > max(h[key] for h in had_named):
+            raise Clash(there[3][key])
     # the first value wins, so nobody gets to the other side of a shared block without somebody meaning it
     now = pieces(doc)
-    spots = [{p.name: n for n, p in enumerate(ps) if p.block} for ps in sides]
+    spots = [{p.key: n for n, p in enumerate(ps) if p.block} for ps in sides]
     # by name once, this gets to every pair
-    known = [(n, p.name, p.block, [s.get(p.name) for s in spots]) for n, p in enumerate(now) if p.block and p.block.kind != "preamble"]
+    known = [(n, p.name, p.block, [s.get(p.key) for s in spots]) for n, p in enumerate(now) if p.block and p.block.kind != "preamble"]
     for w, _, shared, theirs_at in known:
         if shared.patterns and all(map(is_concrete, shared.patterns)):
             continue

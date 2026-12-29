@@ -112,6 +112,17 @@ class MergeTests(unittest.TestCase):
         self.both(text, text.replace("Port 2", "Port 20"), text.replace("Port 3", "Port 30"),
                   text.replace("Port 2", "Port 20").replace("Port 3", "Port 30"))
 
+    def test_names_that_read_the_same(self):
+        """A host called Defaults counted as Host *, and Host "a b" as Host a b."""
+        for one, two in (("Host *", "Host Defaults"), ("Host Defaults", "Host *"), ("Host a b", 'Host "a b"'),
+                         ('Host "a b"', "Host a b"), ("Match all", "Host Match all")):
+            with self.subTest(one=one, two=two):
+                base = f"{A}\n{one}\n  User d\n\n{two}\n  Port 1\n"
+                gone, edited = base.replace(f"{one}\n  User d\n\n", ""), base.replace("Port 1\n", "Port 9\n")
+                self.both(base, gone, edited, gone.replace("Port 1\n", "Port 9\n"))
+                self.both(base, edited, gone, gone.replace("Port 1\n", "Port 9\n"))
+                self.clash(base, gone, base.replace("User d", "User e"), "Defaults" if one == "Host *" else one.split(None, 1)[1].strip('"'))
+
     def test_many_hosts_removed_stays_quick(self):
         """Went over the whole config again for every host that one of them removed."""
         def config(skip: int = 0) -> str:
