@@ -18313,7 +18313,7 @@ class App:
     def send_key(self, key: KeyFile) -> None:
         """Install a key on the server of a host they pick, the ones that use it first."""
         if not key.path:
-            self.message(f"{key.name}: {key.why or key.state}.")
+            self.message(f"{key.name} can't be installed on a server. {key.why}")
             return
         using = {id(u.row) for u in self.key_rows(key)}
         rows = sorted((r for r in self.rows if r.alias), key=lambda r: id(r) not in using)

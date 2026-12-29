@@ -369,6 +369,16 @@ class ScreenTests(EditCase):
         self.assertNotIn("open to others", t.redraw())
         t.send("f", "Nothing to fix")
 
+    def test_install_a_key_without_a_file(self):
+        t = self.keys("Host web1\n\nHost *\n  IdentityFile ~/.ssh/key_%h\n  IdentityFile loose_key\n")
+        t.resize(30, 120)
+        for name, why in (("key_%h", "Only ssh knows which file this is, the name depends on the host."),
+                          ("loose_key", "ssh looks for it in whatever folder you happen to be in. It needs the whole "
+                                        "path.")):
+            self.pick(t, name, "y")
+            t.wait_for(f"{name} can't be installed on a server. {why}")
+            self.assertNotIn("..", t.screen())
+
     def test_agent(self):
         sock = self.agent()
         t = self.keys(SSH_AUTH_SOCK=sock)
