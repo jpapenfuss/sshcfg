@@ -6542,7 +6542,7 @@ def _find_risks(s: Survey) -> Iterator[Finding]:
             loose.append(line)
     if loose:
         yield Finding(False, s.spots(loose), "connects even if the server's identity changed",
-                      f"{_label(loose[0])} is {_decode(loose[0], 'single')}, so you won't notice someone posing as the "
+                      f"{_label(loose[0])} is {' or '.join(dict.fromkeys(_decode(ln, 'single') for ln in loose))}, so you won't notice someone posing as the "
                       "server. accept-new doesn't ask about new servers either, but refuses a changed one.",
                       [s.place(ln) for ln in loose],
                       Fix("changes it to accept-new", "Changed to accept-new",
