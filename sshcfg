@@ -15832,12 +15832,17 @@ class App:
             nonlocal index
             assert isinstance(index, int)
             index = self.edit_patterns(index)
+
+        def find_again() -> None:
+            """Go where the block is now. A form L went to can take one away above it as well."""
+            nonlocal index
+            if isinstance(index, int) and had:
+                now = doc.blocks()
+                if index >= len(now) or not any(now[index].header is h for h in had):
+                    index = next((b.index for h in reversed(had) for b in now if b.header is h), index)
         with self.layer():
             while True:
-                if isinstance(index, int) and had:
-                    now = doc.blocks()
-                    if index >= len(now) or not any(now[index].header is h for h in had):
-                        index = next((b.index for h in reversed(had) for b in now if b.header is h), index)
+                find_again()
                 block = self.block(doc, index)
                 if isinstance(index, int) and block.header and not any(block.header is h for h in had):
                     had.append(block.header)
@@ -16026,9 +16031,11 @@ class App:
                     self.save()
                 elif key in UNDO:
                     self.undo(self.floor)
+                    find_again()
                     goto = self.moved(index, was)
                 elif key == REDO:
                     self.redo(self.ceiling)
+                    find_again()
                     goto, done = self.moved(index, was), len(self.undos)
                 elif key in ("x", "X") and unset:
                     before = len(self.undos)
@@ -16043,6 +16050,7 @@ class App:
                                    == FIELD[row_to.lower()].label and i), at)
                 if len(self.undos) > done:
                     self.changed = row_key
+                find_again()
                 if index is not None and block.kind == "host" and ours:
                     assert isinstance(index, int)  # marked ones aren't kind host
                     names = doc.blocks()[index].patterns

@@ -66,6 +66,50 @@ class FormTests(EditCase):
         self.type(t, "*.b")
         t.wait_for("z jumps through b, which is gone now.")
 
+    def through_l(self, rest: str = "") -> Any:
+        """z1's form, back from the one L went to, where an alias went and Host a b folded into Host a above z1."""
+        t = self.edit("z1", "Host b z*\n  Port 2222\n\nHost a\n  HostName 1.1.1.1\n\nHost a b\n  User shared\n\n"
+                      "Host z1\n  HostName 9.9.9.9\n" + rest)
+        self.pick(t, "Port", "l")
+        t.wait_for("Esc goes back to z1.")
+        self.pick(t, "Alias")
+        self.type(t, "z*")
+        t.wait_for("config > z*")
+        t.send("\x1b", "config > z1")
+        return t
+
+    def test_outer_form_stays_on_its_host_too(self):
+        t = self.through_l("\nHost y\n  HostName 8.8.8.8\n")
+        self.assertIn("2222, from Host z*", t.screen())  # as y it wouldn't get that
+        self.pick(t, "Address")
+        self.type(t, "5.5.5.5")
+        t.wait_for("5.5.5.5")
+        self.save(t)
+        self.assertIn("Host z1\n  HostName 5.5.5.5\n", self.text())
+        self.assertIn("Host y\n  HostName 8.8.8.8\n", self.text())
+
+    def test_outer_form_of_the_last_host(self):
+        t = self.through_l()
+        self.pick(t, "Address")
+        self.type(t, "5.5.5.5")
+        t.wait_for("5.5.5.5")
+        self.save(t)
+        self.assertIn("Host a\n  HostName 1.1.1.1\n  User shared\n", self.text())
+        self.assertIn("Host z1\n  HostName 5.5.5.5\n", self.text())
+
+    def test_redo_for_the_last_host(self):
+        t = self.edit("b", LIST_ABOVE[:LIST_ABOVE.index("Host z")])
+        self.pick(t, "Alias")
+        self.type(t, "*.b")
+        t.wait_for("config > *.b")
+        t.send("u", "config > b")
+        t.send("\x12", "config > *.b")
+        self.pick(t, "Address")
+        self.type(t, "5.5.5.5")
+        t.wait_for("5.5.5.5")
+        self.save(t)
+        self.assertIn("Host *.b\n  HostName 5.5.5.5\n", self.text())
+
 
 class CrashTests(UiCase):
     def test_empty_key_in_a_pasted_command(self):
