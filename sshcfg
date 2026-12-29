@@ -53,6 +53,8 @@ VERSION = "0.1.1"
 
 # ssh hands these the rest of the line untouched, quotes and # included
 RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand", "versionaddendum"}
+# and for these it skips every = in front, not just the one that separates
+EQUALS_KEYS = RAW_KEYS - {"versionaddendum"} | {"proxyjump"}
 
 # what ssh takes for whitespace depends on where: around the keyword, between arguments, and at the end of a line
 _WS, _GAP, _TAIL = " \t\r", " \t", " \t\r\f"
@@ -158,10 +160,14 @@ def parse_line(raw: str) -> Line:
         return Line(raw, "comment" if stripped.startswith("#") else "option", indent, eol=eol)
     indent, keyword, sep, rest = match.groups()
     key = keyword.replace('"', "").lower()
+    if key in EQUALS_KEYS:
+        more = len(rest) - len(rest.lstrip(_WS + "="))
+        sep, rest = sep + rest[:more], rest[more:]
+    tail = rest
     rest = rest.rstrip(_TAIL)  # first, a backslash at the end doesn't save the space behind it
     end = len(rest) if key in RAW_KEYS else _scan(rest)[1]
     kind = "header" if key in ("host", "match") else "option"
-    return Line(raw, kind, indent, keyword, sep, rest[:end], match[4][end:], eol)
+    return Line(raw, kind, indent, keyword, sep, rest[:end], tail[end:], eol)
 
 
 def _top_of(lines: list[Line], start: int, low: int = 0) -> int:
@@ -4902,6 +4908,8 @@ def check_value(key: str, value: str) -> str | None:
     """What's wrong with a value that ssh -G lets through but can't work. None if it's fine."""
     if "\n" in value or "\r" in value:
         return "can't contain a line break"
+    if option_key(key) in EQUALS_KEYS and value.startswith("="):
+        return "can't start with =, ssh would leave that out"
     if key.lower() in ("hostname", "user") and value:
         if value.startswith("-"):
             return "can't start with -"

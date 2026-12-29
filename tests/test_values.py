@@ -105,6 +105,23 @@ class SpellingTests(unittest.TestCase):
                 self.assertIsNone(m.check_value(key, good))
         self.assertIn("calls it publickey", m.check_value("PreferredAuthentications", "pubkey"))
 
+    def test_a_command_cant_start_with_equals(self):
+        # ssh would leave it out, and say nothing
+        for key in ("ProxyCommand", "RemoteCommand", "LocalCommand", "KnownHostsCommand", "ProxyJump"):
+            self.assertEqual(m.check_value(key, "=ls"), "can't start with =, ssh would leave that out", key)
+            self.assertIsNone(m.check_value(key, "ls =x"), key)
+        self.assertIsNone(m.check_value("VersionAddendum", "=x"))
+
+    def test_equals_in_front_of_a_command(self):
+        for key, value in (("ProxyCommand", "echo hi"), ("RemoteCommand", "tmux"), ("ProxyJump", "j")):
+            with tempfile.NamedTemporaryFile("w") as f:
+                f.write(f"{key} = ={value}\n")
+                f.flush()
+                run = subprocess.run(["ssh", "-G", "-F", f.name, "127.0.0.1"], stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True)
+            said = [ln.partition(" ")[2] for ln in run.stdout.splitlines() if ln.startswith(key.lower() + " ")]
+            self.assertEqual([m.parse_line(f"{key} = ={value}").value], said, key)
+
     def test_a_domain_only_newer_ssh_takes(self):
         m.means(m.WIDGETS["canonicaldomains"], "_x.com")  # an old one says no by itself
 

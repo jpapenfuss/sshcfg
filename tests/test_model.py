@@ -20,6 +20,18 @@ class LineTests(unittest.TestCase):
     def test_raw_keys_keep_hash_and_quotes(self):
         self.assertEqual(m.parse_line('RemoteCommand "a b" # c\n').value, '"a b" # c')
 
+    def test_commands_and_jumps_start_after_every_equals(self):
+        # ssh skips all of them there, not just the one a separator has
+        for raw, sep, value in (("ProxyCommand ==echo hi\n", " ==", "echo hi"), ("RemoteCommand = =tmux\n", " = =", "tmux"),
+                                ("LocalCommand\t=\t= =x\r\n", "\t=\t= =", "x"), ("ProxyJump = = j # c\n", " = = ", "j"),
+                                ("KnownHostsCommand==/bin/x =y\n", "==", "/bin/x =y"), ("ProxyCommand = = \n", " = = ", ""),
+                                ('ProxyCommand "=x"\n', " ", '"=x"'), ("VersionAddendum ==x\n", " =", "=x"),
+                                ("User ==x\n", " =", "=x")):
+            ln = m.parse_line(raw)
+            self.assertEqual((ln.sep, ln.value), (sep, value), raw)
+            self.assertEqual(ln.indent + ln.keyword + ln.sep + ln.value + ln.trail + ln.eol, raw)
+        self.assertEqual(m.parse_line("ProxyCommand ==a\n").with_value("b").raw, "ProxyCommand ==b\n")
+
     def test_whitespace_the_way_ssh_sees_it(self):
         # only spaces and tabs split arguments, and ssh trims the line before it looks at a backslash
         for raw, want in (("SendEnv a\fb\vc d\n", ["a\fb\vc", "d"]), ("SendEnv a \f\n", ["a"]),
