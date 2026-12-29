@@ -10182,15 +10182,24 @@ def changes(old: Document, new: Document) -> list[str]:
     """
     a, b = ([ln.raw.rstrip("\r\n") for ln in d.lines] for d in (old, new))
     out, head = [], None
+    spans = [[(blk.start, blk.end) for blk in d.blocks()[1:] if blk.start is not None] for d in (old, new)]
+
+    def inside(side: int, at: int) -> bool:
+        """Whether that line is one of a block's own, below its header."""
+        n = bisect_left(spans[side], (at,)) - 1
+        return n >= 0 and at < spans[side][n][1]
+
     for op, i, i2, j, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes() if a != b else []:
         if op == "equal":
             head = next((ln.raw.strip() for ln in reversed(old.lines[i:i2]) if ln.kind == "header"), head)
             continue
-        # not if a host starts right here, then it's between the two
-        first = next((ln.kind for ln in old.lines[i:i2] + new.lines[j:j2] if ln.kind in ("option", "header")), "")
-        if head and first == "option":
+        kinds = [ln.kind for ln in old.lines[i:i2] + new.lines[j:j2] if ln.kind in ("option", "header")]
+        # not for lines between two hosts, or if one starts right here
+        if head and kinds[:1] != ["header"] and (i < i2 and inside(0, i) or j < j2 and inside(1, j)):
             out.append(" " + head)
-        head = None
+            head = None  # once is enough
+        if "header" in kinds:
+            head = None  # the lines below it are in that one, and it's in the diff
         out += ["-" + ln for ln in a[i:i2]] + ["+" + ln for ln in b[j:j2]]
     return out
 

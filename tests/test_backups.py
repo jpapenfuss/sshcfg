@@ -48,6 +48,25 @@ class WordsTests(unittest.TestCase):
                          ["+" + ln for ln in WEB3.splitlines()] + ["+", " Host db", "-  Port 2200", "+  Port 22"])
         self.assertEqual(m.changes(doc(OLD), doc(OLD)), [])
 
+    def test_diff_names_the_host_below_a_changed_comment(self):
+        """The Port line used to read as Host a's, or as nobody's."""
+        old = "Host a\n  User x\n  Port 1\n\nHost b\n  # jump box\n  User y\n  Port 2\n"
+        new = old.replace("User x", "User xx").replace("jump box", "bastion").replace("Port 2", "Port 22")
+        b = [" Host b", "-  # jump box", "+  # bastion", "-  Port 2", "+  Port 22"]
+        self.assertEqual(m.changes(doc(old), doc(new)), [" Host a", "-  User x", "+  User xx"] + b)
+        self.assertEqual(m.changes(doc(old), doc(new.replace("User xx", "User x"))), b)
+
+    def test_diff_names_the_host_once(self):
+        old = "Host a\n  User x\n\n  Port 1\n  Compression yes\n\n# about b\n\nHost b\n"
+        self.assertEqual(m.changes(doc(old), doc(old.replace("x\n\n", "x\n").replace("yes", "no"))),
+                         [" Host a", "-", "-  Compression yes", "+  Compression no"])
+        # between two hosts it's nobody's
+        self.assertEqual(m.changes(doc(old), doc(old.replace("about b", "b"))), ["-# about b", "+# b"])
+        self.assertEqual(m.changes(doc(old), doc(old.replace("Host b", "Host c"))), ["-Host b", "+Host c"])
+        gone = old.replace("yes\n\n# about b\n\nHost b\n", "no\n")
+        self.assertEqual(m.changes(doc(old), doc(gone)),
+                         [" Host a", "-  Compression yes", "-", "-# about b", "-", "-Host b", "+  Compression no"])
+
     def test_age(self):
         for seconds, want in ((-999, "future"), (5, "now"), (150, "2 min"), (3600, "1 hour"), (7300, "2 hours"),
                               (3 * 86400, "3 days"), (20 * 86400, "2 weeks"), (100 * 86400, "3 months"),
