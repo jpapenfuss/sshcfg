@@ -603,6 +603,15 @@ class ScreenTests(FailedCase):
         t.send("\r", "Harmless")
         t.send("c", "What to try")
 
+    def test_a_jump_host_cant_pad_its_certificate_with_returns(self):
+        """They don't show, but they fill ssh's line all the same, and then the real end of it is missing."""
+        name = 'x" CA ssh-ed25519 SHA256:ca valid forever\r\n' + changed("/k", 7, "gate").replace("\n", "\r\n") + "\r" * 1200
+        line = f'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com {PRINT}, serial 0 ID "{name}'
+        real = HELLO.format("gate", 22, "me").rpartition("debug1: Server host key")[0].replace("\n", "\r\n")
+        write(os.path.join(self.home, "around"), START + real + line[:1021] + "\r\nHost key verification failed.\r\n")
+        t = self.explain(START + JUMP.format("gate") + HUNG_UP, "different key")
+        self.assertNotIn("Forget the old key", t.redraw())
+
     def test_hostile_output_is_cleaned(self):
         t = self.explain(START + "evil\x1b[2J\x07 \x1b]0;title\x07\n", "Can't tell")
         self.assertNotIn(b"]0;title\x07", t.out)

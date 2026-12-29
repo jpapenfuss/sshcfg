@@ -18752,10 +18752,10 @@ class App:
                     return None, "", False
                 got = os.read(pipe, 65536) if pipe in ready else b""
                 heard = (heard + got)[:PROBE_MAX]
-                around = heard.decode("utf-8", "replace").replace("\r", "")
+                around = heard.decode("utf-8", "replace").replace("\r\n", "\n")  # any other counts, see log_size()
                 own = ""
                 with suppress(OSError), open(log, "rb") as f:
-                    own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r\n", "\n")  # any other counts, see log_size()
+                    own = f.read(PROBE_MAX).decode("utf-8", "replace").replace("\r\n", "\n")
                 # something it started can hold the pipe open, so don't count on the end of it
                 over = not got and (pipe in ready or ssh.poll() is not None)
                 if over or logged_in(own) or max(len(heard), len(own)) >= PROBE_MAX:
