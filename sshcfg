@@ -11378,6 +11378,7 @@ class App:
     session: Session | None = None  # which files have unsaved edits, written down once there are any
     kept = False  # after run(): whether an included file has edits left for the next session
     stamps: dict[str, tuple[int, int, int]] = {}  # of the included files when we last read them, see reread()
+    as_read: dict[str, bytes] = {}  # what was in them then, for read_file() only
     steps: tuple[str, float] = ("", 0.0)  # the last j and k that moved, and when. See choose()
     linked: float = 0.0  # when we last looked where the links go
     led_away: bool = False  # one of them went elsewhere, so the rows are new
@@ -11435,6 +11436,7 @@ class App:
         self.warned: set[str] = set()  # paths of generated files they want to edit anyway
         self.locks, self.files = {}, {}
         self.stamps = {}
+        self.as_read = {}
         self.rows: list[Row] = []  # every host of ours and the included files, in file order and unfiltered
         self.focus: Row | None = None  # selected in the list, refresh_rows keeps it current
         self.painting: Callable[[], None] | None = None  # paint of the layer whose menu is drawing right now
@@ -11782,12 +11784,19 @@ class App:
     def read_file(self, path: str) -> Document:
         """An included file for load_includes(). The same Document as last time unless it changed on disk.
 
-        Forms hold on to theirs, and an edit in one file reads all the others again.
+        Forms hold on to theirs, and an edit in one file reads all the others again. Only what's new gets parsed.
         """
         if path in self.stores:
+            self.as_read.pop(path, None)  # ours to change now, so not what we read anymore
             return self.files[path]
         self.stamps[path] = self.stamp_of(path)
-        new, old = read_document(path), self.files.get(path)
+        with open(path, "rb") as f:
+            data = f.read()
+        old = self.files.get(path)
+        # the stamp can't spare us the read, two writes within a tick of the clock look the same. Parsing is the slow part
+        if old and self.as_read.get(path) == data:
+            return old
+        new, self.as_read[path] = Document.from_bytes(data), data
         if not old or [ln.raw for ln in old.lines] != [ln.raw for ln in new.lines]:
             self.files[path] = old = new
         return old
