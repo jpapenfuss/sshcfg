@@ -4444,7 +4444,9 @@ def history_entries(path: str, data: bytes) -> list[tuple[int, str]]:
         text = data.decode(errors="replace")
         return [(int(m[2] or 0), re.sub(r"\\([\\n])", lambda e: "\n" if e[1] == "n" else "\\", m[1]))
                 for m in re.finditer(r"^- cmd: (.*)(?:\n  when: (\d+))?", text, re.M)]
-    bash = "bash" in name or ("zsh" not in name and os.environ.get("SHELL", "").endswith("bash"))
+    # .zhistory and .histfile are zsh's, and so is anything with its time stamps in it, whatever the login shell
+    bash = "bash" in name or ("zsh" not in name and name not in (".zhistory", ".histfile") and os.environ.get("SHELL", "").endswith("bash")
+                              and not re.search(rb"^: *\d+:\d+;", data, re.M))
     if not bash:  # zsh hides some bytes from itself
         data = re.sub(rb"\x83(.)", lambda m: bytes([m[1][0] ^ 32]), data, flags=re.S)
     out: list[tuple[int, list[str]]] = []

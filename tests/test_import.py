@@ -243,6 +243,18 @@ class HistoryTests(unittest.TestCase):
                                  b": 1700000400:0;ssh j\xc3\x83\x9c@meta\n")
         self.assertEqual(set(self.texts()), {"jo@old", "jo@multi:23", "jo@plain", "jo@h", "j\u00fc@meta"})
 
+    def test_zsh_files_under_a_bash_login_shell(self):
+        text = ": 1700000000:0;ssh jo@old\n: 1700000100:0;ssh jo@new\n"
+        with mock.patch.dict(os.environ, SHELL="/bin/bash"):
+            for name in (".zsh_history", ".zhistory", ".histfile", "mine"):
+                with self.subTest(name), mock.patch.dict(os.environ, HISTFILE=os.path.join(self.home, "mine")):
+                    path = self.put(name, text)
+                    self.assertEqual(set(self.texts()), {"jo@old", "jo@new"})
+                    os.unlink(path)
+            # and one that is bash's, whatever it's called
+            with mock.patch.dict(os.environ, HISTFILE=self.put("mine", "#1700000000\ncat <<X\nssh a@no\nX\n#1700000001\nssh a@yes\n")):
+                self.assertEqual(self.texts(), ["a@yes"])
+
     def test_bash(self):
         self.put(".bash_history", "ssh a@one\nssh -p 23 \\\na@two\n#1700000000\nssh a@three\n#1700000001\ncat <<X\nssh a@no\n")
         self.assertEqual(set(self.texts()), {"a@one", "a@two:23", "a@three"})
