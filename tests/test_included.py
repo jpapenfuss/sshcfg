@@ -327,6 +327,18 @@ class CommandTests(IncludedCase):
         t.send(" j ", "2 marked")
         t.send("d", "a jumps through db1 and will stop working.")
 
+    def test_delete_is_quiet_while_the_jump_host_stays(self):
+        far = "Host far\n  ProxyJump web1\n"
+        t = self.both(far, "Host web1 web*\n  Port 5\n")  # web* still covers it
+        self.pick(t, "web1", "d")
+        t.wait_for("Its settings stay for: web*")
+        self.assertNotIn("stop working", t.redraw())
+        t.close()
+        t = self.both(far, "Host web1\n  Port 5\n\nHost web1\n  User me\n")  # so does the other block
+        self.pick(t, "web1", "d")
+        t.wait_for("Delete web1?")
+        self.assertNotIn("stop working", t.redraw())
+
     def test_move_within_the_file(self):
         t = self.both()
         self.pick(t, "db2", "m")

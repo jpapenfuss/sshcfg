@@ -14023,13 +14023,13 @@ class App:
         # other aliases may need the block, then only the name goes
         rest = [n for n in names if n != row.alias]
         behind = self.dependents([row.alias], row.block, rest) if row.alias else []
-        if row.alias and row.alias not in rest:
+        gone_names = self.leaving([row.alias] if row.alias else [], {index})
+        if row.alias in gone_names and not host_matches(rest, row.alias):  # or it's still there for them
             behind += [b for _, b in self.far_jumpers(row.alias)]
         will = "may" if behind and row.alias and self.loosely(row.alias, row.block) else "will"
         warning: list[Text] = [[(f"{self.who_jumps(behind)} it and {will} stop working.", self.warn)],
                                ""] if behind else []
         gone = f"Deleted {row.label}. U brings it back."
-        gone_names = self.leaving([row.alias] if row.alias else [], {index})
         far = self.naming(gone_names)
         if far and not all(map(self.open_file, far)):
             return
