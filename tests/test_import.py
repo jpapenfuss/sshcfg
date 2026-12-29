@@ -87,6 +87,26 @@ class ReadTests(unittest.TestCase):
                      "localforward /a /b", "forwardagent yes", "requesttty force", "setenv A=x y", "loglevel ERROR"):
             self.assertIn(want + "\n", run.stdout.replace('"', ""))
 
+    def test_several_at_once_like_one_by_one(self):
+        logins = {"lost": {"hostname": ["lost.example.com"], "user": ["jo"]}, "b5": {}, "zed": {"hostname": ["z"]},
+                  "srv5": {"identityfile": ["~/.ssh/a", "~/.ssh/b"], "port": ["23"]}, "b9": {"HostName": ["x y"]}}
+        for text in ("", "Host a\n", "Host a\n  Port 1\n\nHost srv*\n  User w\n\n# shared\nHost *\n  User me\n",
+                     "Host a\r\n\r\nMatch user x\r\n  Port 2\r\n", "Host srv*\nHost b* !b9",  # no line ending
+                     "\tHost a\n\t# note\n\n# about z\nHost z*\n"):
+            one, all = doc(text), doc(text)
+            for alias, options in logins.items():
+                m.add_login(one, alias, options)
+            m.add_logins(all, logins)
+            self.assertEqual(all.to_bytes(), one.to_bytes(), text)
+
+    def test_several_at_once_stop_at_a_bad_one(self):
+        for bad, said in (("a", "a is already on line 1"), ("x*", "can't contain *")):
+            d = doc("Host a\n")
+            with self.assertRaises(ValueError) as e:
+                m.add_logins(d, {"new": {"port": ["1"]}, bad: {}, "more": {}})
+            self.assertIn(said, str(e.exception))
+            self.assertEqual(d.to_bytes(), b"Host a\n\nHost new\n    Port 1\n")
+
     def test_no_place_in_a_config(self):
         login = m.read_command("ssh -vvf -F x h -p 23 tail -f 'my log' | grep $X")
         self.assertEqual(login.options, {"hostname": ["h"], "port": ["23"]})

@@ -4283,6 +4283,30 @@ def add_login(doc: Document, alias: str, options: dict[str, list[str]]) -> None:
         set_values(doc, next(b for b in doc.blocks() if alias in b.patterns), key, values)
 
 
+def add_logins(doc: Document, logins: Mapping[str, dict[str, list[str]]]) -> None:
+    """add_login() for each of them in turn, without reading the whole file again every time. alias to options."""
+    blocks = doc.blocks()
+    taken = {p for b in blocks for p in b.patterns}
+    # only a Match or a wildcard can beat a new name, and the lines stay the same ones while their numbers change
+    rivals = [(b, doc.lines[b.first]) for b in blocks if b.kind == "match" or not all(map(is_concrete, b.patterns))]
+    for alias, options in logins.items():
+        error = alias_error(alias) or (_taken(doc, alias) if alias in taken else None)
+        if error:
+            raise ValueError(error)
+        top = next((line for b, line in rivals if b.kind == "match" or host_matches(b.patterns, alias)), None)
+        try:
+            at = doc.lineno(top) - 1 if top else len(doc.lines)
+        except ValueError:  # it was the last line and had no line ending, so there's another one in its place
+            at = insert_index(doc, alias)
+        _insert_header(doc, at, f"Host {quote_arg(alias)}")
+        start = at + (doc.lines[at].kind == "blank")
+        own = Document([doc.lines[start]])  # the options only care about their own block
+        for key, values in options.items():
+            set_values(own, own.blocks()[1], key, values)
+        doc.lines[start + 1:start + 1] = own.lines[1:]
+        taken.add(alias)
+
+
 def suggest_alias(doc: Document, login: Login, taken: set[str]) -> str:
     """An alias for a new host that isn't in taken.
 
@@ -13877,8 +13901,7 @@ class App:
         each = {alias: self.new_options(alias, login) for alias, login in named.items()}
 
         def change() -> None:
-            for alias, options in each.items():
-                add_login(self.doc, alias, options)
+            add_logins(self.doc, each)
         first = next(iter(named))
         if not self.apply(self.in_group(change, *named), first, f"adding {len(named)} hosts", every=True):
             return False
