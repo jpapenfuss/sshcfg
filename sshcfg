@@ -3898,8 +3898,9 @@ def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row
 
     files = [(None, doc, True)] + [(s.path, s.doc, s.listed) for s in sources]
     blocks = [(path, b, listed) for path, d, listed in files for b in d.blocks()]
-    reach = Reach([b for _, b, listed in blocks if listed and b.kind != "match"])
     sets = {id(b): values(b) for _, b, _ in blocks}
+    # only the ones with a key, or every host goes through the top of every file
+    reach = Reach([b for _, b, listed in blocks if listed and b.kind != "match" and sets[id(b)]])
     everyone = any(sets[id(b)] for _, b, listed in blocks if listed and applies(b, None))
     standard = [keys[p] for p in (os.path.join(ssh_dir, n) for n in STANDARD_KEYS) if p in keys]
     unsure = any(sets[id(b)] for _, b, listed in blocks if not listed or b.kind == "match")
