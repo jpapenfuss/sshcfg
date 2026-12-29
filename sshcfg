@@ -18531,7 +18531,7 @@ class App:
                 self.floor = floor  # forms move it
                 if stale or self.counted[0] is not self.rows:
                     found = self.mistakes()
-                at = next((i for i, f in enumerate(found) if (f.where, f.what) == was), at)
+                at = next((i for i, f in enumerate(found) if (f.where, f.what, id(f.doc)) == was), at)
                 wide = min(20, max((cells(clean(f.where)) for f in found), default=0))
                 heads = ["ssh rejects this" if i < self.rejects else "Doesn't work" if f.broken else "Worth a look"
                          for i, f in enumerate(found)]
@@ -18558,7 +18558,7 @@ class App:
 
                 at, key = self.menu(items, paint, at)
                 f = found[at] if found else None
-                was = (f.where, f.what) if f else None
+                was = (f.where, f.what, id(f.doc)) if f else None  # two files can have the same one
                 if key == ESC:
                     return
                 # nothing else changes what's wrong, and going through a big config takes a while

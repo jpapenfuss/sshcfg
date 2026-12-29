@@ -711,6 +711,16 @@ class ScreenTests(EditCase):
         t.send("\r", "> Port 5")
         self.assertIn("Top of file", t.redraw())
 
+    def test_back_on_the_one_they_opened(self):
+        # the same finding in two files reads the same, but for the line under the list
+        inc = write(os.path.join(self.home, "work"), "Host *\n  ForwardAgent yes\n")
+        t = self.start(f"Include {inc}\n\nHost a\n  HostName h\n\nHost *\n  ForwardAgent yes\n")
+        t.send("p", "Worth a look")
+        t.send("j", "Defaults, line 2 of ~/work")
+        t.send("\r", "> Forward agent")
+        t.send("\x1b", "Enter go to it")
+        self.assertIn("Defaults, line 2 of ~/work", t.redraw())
+
     def test_nothing_wrong(self):
         t = self.start("Host a\n  Port 5\n")
         self.assertNotIn("Press P", t.redraw())
