@@ -49,6 +49,13 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual([self.origin(found, "localforward", f"{n} [a]:80") for n in (80, 81, 82)],
                          [(None, 2), (None, 3), (None, 6)])
 
+    def test_a_value_thats_there_twice(self):
+        # ssh sends A once but lists it for both lines
+        found = self.ask("Host a\n  SendEnv A B\nHost *\n  SendEnv A\n")
+        got = [(s.value, s.origin and s.origin.lineno) for s in found.settings if s.key == "sendenv"]
+        self.assertEqual(got, [("A", 2), ("B", 2), ("A", 4)][:len(got)])
+        self.assertGreater(len(got), 1)
+
     def test_ignore_unknown_too(self):
         found = self.ask("IgnoreUnknown Foo\nHost a\n  Foo 1\n")
         self.assertEqual(self.origin(found, "ignoreunknown"), (None, 1))

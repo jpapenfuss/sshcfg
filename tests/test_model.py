@@ -127,6 +127,7 @@ class QuotingTests(unittest.TestCase):
     def test_variables_replace_their_own(self):
         self.assertEqual(m.add_values("setenv", ["FOO=1", "BAR=1"], ["FOO=2"]), ["BAR=1", "FOO=2"])
         self.assertEqual(m.add_values("sendenv", ["A"], ["A", "B"]), ["A", "B"])
+        self.assertEqual(m.add_values("sendenv", ["A"], ["B", "A", "B"]), ["A", "B"])
 
     def test_diff_of_many_changes_is_quick(self):
         d = doc("".join(f"Host h{n}\n  Port 1\n\n" for n in range(3000)))

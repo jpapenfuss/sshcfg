@@ -3929,7 +3929,9 @@ def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row
 
 PROGRAMS = {  # and their flags that take a value
     "ssh": "BbcDEeFIiJLlmOoPpQRSWw", "scp": "cDFiJloPSX", "sftp": "BbcDFiJloPRSsX", "ssh-copy-id": "iopFt"}
-_COMMAND = re.compile(r"\s*(?:(?:[^|;&'\"]{0,80}?[@~:][^|;&'\"]{0,80}?)?[$%>#❯]\s+|➜\s+\S+\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?(ssh|scp|sftp|ssh-copy-id|sshpass)\s+(\S.*)",
+_PROGRAM = r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?(ssh|scp|sftp|ssh-copy-id|sshpass)\s+"
+# a prompt may come first. Not if it starts with the command already, or a # comment behind it passes for a prompt
+_COMMAND = re.compile(r"\s*(?:(?!" + _PROGRAM + r")(?:(?:[^|;&'\"]{0,80}?[@~:][^|;&'\"]{0,80}?)?[$%>#❯]\s+|➜\s+\S+\s+))?" + _PROGRAM + r"(\S.*)",
                       re.S)
 _VALUE_FLAGS = {"l": "user", "i": "identityfile", "J": "proxyjump", "S": "controlpath", "c": "Ciphers", "m": "MACs",
                 "b": "BindAddress", "B": "BindInterface", "I": "PKCS11Provider", "e": "EscapeChar", "P": "Tag"}
@@ -3978,7 +3980,10 @@ class Login(NamedTuple):
         """user@host:port"""
         get = {k: v[0] for k, v in self.options.items()}
         host, port = get["hostname"].replace("%%", "%"), get.get("port", "22")
-        return (get["user"] + "@" if "user" in get else "") + (
+        user = get.get("user", "")
+        if "%%" in user and user_fills_in():
+            user = user.replace("%%", "%")  # literal_user() doubled it
+        return (user + "@" if "user" in get else "") + (
             host if port == "22" else f"[{host}]:{port}" if ":" in host else f"{host}:{port}")
 
 
@@ -4048,7 +4053,7 @@ def read_command(text: str) -> Login | None:
     """
     found = _COMMAND.fullmatch(text)
     if found:
-        return _read(found[1], found[2])
+        return _read(found[2], found[3])  # 1 is the one it didn't start with
     try:
         login = _read("ssh", text)
     except ValueError:
@@ -4067,6 +4072,7 @@ def _read(program: str, text: str) -> Login:
     words, more = shell_words(text)
     options: dict[str, list[str]] = {}
     dropped: list[str] = []
+    jumps: list[str] = []  # what came with -J
 
     def fixed(word: Word, upto: int | None = None) -> str:
         """The word's text. ValueError if a shell would change its first upto characters, or any without it."""
@@ -4077,6 +4083,8 @@ def _read(program: str, text: str) -> Login:
     def put(name: str, values: list[str], last: bool = False) -> None:
         """Set an option by ssh's rules: the first one wins, or they add up. last overrides what's there."""
         name = next((k for k in options if k.lower() == name.lower()), name)
+        if name == "port":  # 022 is 22 to ssh
+            values = [str(int(v)) if v.isascii() and v.isdigit() else v for v in values]
         if name == "port" and options.get(name, values) != values:
             raise ValueError(f"It names two ports, {options[name][0]} and {values[0]}.")
         if adds_up(name.lower()):
@@ -4128,6 +4136,10 @@ def _read(program: str, text: str) -> Login:
             if program == "ssh-copy-id" and value.endswith(".pub"):
                 value = value[:-4]  # it takes either half, ssh wants the private one
             name = _VALUE_FLAGS[flag]
+            if flag == "J":
+                if jumps:
+                    raise ValueError(f"It has -J twice, and ssh takes only one. Put the jumps in one -J with a comma between them, like -J {jumps[0]},{value}.")
+                jumps.append(value)
             value = spelled(value) if name == "user" else value
             put(name, [value if name in FIELD else quote_arg(value)], last=program == "ssh" and flag in "SecmbBI")
         elif program == "ssh" or flag == "F":
@@ -4259,8 +4271,8 @@ def suggest_alias(doc: Document, login: Login, taken: set[str]) -> str:
     Usually the first part of its name, with more behind it if need be.
     """
     host = login.name.partition("%")[0]
-    if any(b.kind == "host" and b.patterns != ["*"] and not alias_error(host) and host_matches(b.patterns, host)
-           for b in doc.blocks()) and host not in taken:
+    if host not in taken and not alias_error(host) and any(
+            p != ["*"] and host_matches(p, host) for p in (b.patterns for b in doc.blocks() if b.kind == "host")):
         return host  # a shorter one would lose what Host *.example.com sets
     parts = host.lower().split(".")
     if ":" in host or re.fullmatch(r"[\d.]+", host):
@@ -4275,8 +4287,8 @@ def suggest_alias(doc: Document, login: Login, taken: set[str]) -> str:
 
 
 def leads_to(row: Row) -> str:
-    """The address a row connects to, in lowercase. Without a HostName that's the alias."""
-    return (row.hostname or row.alias or "").replace("%h", row.alias or "").lower()
+    """The address a row connects to, in lowercase and with a % still doubled. Without a HostName that's the alias."""
+    return re.sub("%(.)", lambda m: (row.alias or "") if m[1] == "h" else m[0], row.hostname or row.alias or "").lower()
 
 
 def find_login(rows: list[Row], login: Login) -> Row | None:
@@ -4343,6 +4355,80 @@ class Found(NamedTuple):
     score: float  # more for often and recently used
 
 
+_SPAN = 100  # lines. A command that's open for longer was more likely misread
+_SHELL_WORD = r"(?<![^\s;|&()]){}(?![^\s;|&()])"
+_SHELL = re.compile(
+    r"(?P<escape>\\.?)|(?P<quote>\$?['\"])|(?P<comment>(?<![^\s;|&()])#)|<<<"
+    r"|<<(?P<tabs>-?)[ \t]*(?:(?P<q>['\"])(?P<quoted>.+?)(?P=q)|\\?(?P<bare>[A-Za-z_][\w.-]*))"
+    r"|\(\(.*?\)\)|(?P<on>&&|\|\|?)|(?P<end>[;&()])"
+    "|" + _SHELL_WORD.format(r"(?P<word>for|while|until|select|if|case|\{|do|then|else|elif|done|fi|esac|\})"))
+_SHELL_CLOSE = {"'": re.compile(r"[^']*'"), '"': re.compile(r'(?:[^"\\]|\\.)*"'), "$'": re.compile(r"(?:[^'\\]|\\.)*'")}
+
+
+class _Shell:
+    """Tells whether bash would want more after the lines it got: an open quote, here document, loop and the like.
+
+    Not a parser. It only has to be right about what people type, and _SPAN covers for the rest.
+    """
+
+    def __init__(self) -> None:
+        """Before the first line."""
+        self.lines = self.closed = 0  # how many it got, and how many of them until nothing was open
+        self.quote = ""
+        self.here: list[tuple[str, str]] = []  # here documents to come: the word that ends it, - if tabs don't count
+        self.depth = self.parens = 0
+        self.more = False  # the line ended in a \, | or &&
+
+    @property
+    def open(self) -> bool:
+        """Whether the next line still belongs to the same command."""
+        return bool(self.quote or self.here or self.depth or self.parens or self.more)
+
+    def feed(self, line: str) -> None:
+        """Read the next line."""
+        self.lines += 1
+        self._read(line)
+        if not self.open:
+            self.closed = self.lines
+
+    def _read(self, line: str) -> None:
+        """feed() without the counting."""
+        if self.here and not self.quote:
+            if (line.lstrip("\t") if self.here[0][1] else line) == self.here[0][0]:
+                del self.here[0]
+            return
+        self.more = False
+        at = command = 0  # where the command starts that's being read. Only its first word can be a keyword
+        while True:
+            if self.quote:
+                close = _SHELL_CLOSE[self.quote].match(line, at)
+                if not close:
+                    return
+                at, self.quote = close.end(), ""
+            found = _SHELL.search(line, at)
+            if not found or found["comment"]:
+                return
+            at = found.end()
+            last = not line[at:].strip()
+            if found["escape"]:
+                self.more = found["escape"] == "\\"
+            elif found["quote"]:
+                self.quote = found["quote"]
+            elif found["quoted"] or found["bare"]:
+                self.here.append((found["quoted"] or found["bare"], found["tabs"]))
+            elif found["on"]:
+                self.more, command = last, at
+            elif found["end"]:
+                self.parens = max(0, self.parens + {"(": 1, ")": -1}.get(found["end"], 0))
+                command = at
+            elif found["word"] and (not line[command:found.start()].strip() or found["word"] == "{" and last):
+                if found["word"] in ("for", "while", "until", "select", "if", "case", "{"):
+                    self.depth += 1
+                elif found["word"] in ("done", "fi", "esac", "}"):
+                    self.depth = max(0, self.depth - 1)
+                command = at
+
+
 def history_files() -> list[str]:
     """The ones there are. Doesn't open any."""
     home = os.path.expanduser("~")
@@ -4368,22 +4454,25 @@ def history_entries(path: str, data: bytes) -> list[tuple[int, str]]:
         text = data.decode(errors="replace")
         return [(int(m[2] or 0), re.sub(r"\\([\\n])", lambda e: "\n" if e[1] == "n" else "\\", m[1]))
                 for m in re.finditer(r"^- cmd: (.*)(?:\n  when: (\d+))?", text, re.M)]
-    bash = "bash" in name or ("zsh" not in name and os.environ.get("SHELL", "").endswith("bash"))
+    # .zhistory and .histfile are zsh's, and so is anything with its time stamps in it, whatever the login shell
+    bash = "bash" in name or ("zsh" not in name and name not in (".zhistory", ".histfile") and os.environ.get("SHELL", "").endswith("bash")
+                              and not re.search(rb"^: *\d+:\d+;", data, re.M))
     if not bash:  # zsh hides some bytes from itself
         data = re.sub(rb"\x83(.)", lambda m: bytes([m[1][0] ^ 32]), data, flags=re.S)
     out: list[tuple[int, list[str]]] = []
     when, stamped, joined = 0, False, False
     loose = False  # these are from a session that wrote no stamps, so every line is a command
+    shell = _Shell()
     for line in data.decode(errors="replace").split("\n"):
         stamp = re.fullmatch(r"#(\d{9,})", line) if bash else None
         if stamp:
-            when, stamped, joined, loose = int(stamp[1]), True, False, False
+            when, stamped, joined, loose, shell = int(stamp[1]), True, False, False, _Shell()
             continue
         if joined and stamped and not loose and _HISTORY_LINE.match(line) and not line[:1].isspace():
-            before = "\n".join(out[-1][1])
+            for text in out[-1][1][shell.lines:]:  # only the ones since the last time, a long file has many of these
+                shell.feed(text)
             # part of a longer command it would be in quotes, in a here document or in a loop
-            loose = not re.search(r"<<|\\$|^\s*(?:for|while|until|if|case|function)\b|[({]\s*$|\b(?:do|then|else)\s*$", before, re.M) and \
-                not any(before.count(q) % 2 for q in "'\"")
+            loose = not shell.open or shell.lines - shell.closed > _SPAN
             joined = not loose
         if joined:
             out[-1][1].append(line)
@@ -4430,7 +4519,8 @@ def read_history(paths: list[str]) -> tuple[list[Found], int, list[str]]:
                 continue
             # without a time, a thousand commands ago counts like a month
             age = max(0.0, (now - when) / 86400 / 30) if when else (len(entries) - n) / 1000
-            key = tuple((login.options.get(k) or [""])[0].lower() for k in ("hostname", "user", "port"))
+            host, user, port = ((login.options.get(k) or [""])[0] for k in ("hostname", "user", "port"))
+            key = (host.lower(), user, port)  # Jo and jo are two users
             uses.setdefault(key, []).append((age, when, login))
     found = []
     for group in uses.values():
@@ -4635,13 +4725,18 @@ def find_token(doc: Document, problem: Problem) -> Problem:
 def token_hosts(docs: Iterable[Document], most: int = sys.maxsize) -> list[str]:
     """Hosts to ask ssh about for bad % tokens and ${}, those only show up for a host that uses them.
 
-    For a wildcard that's a few it covers. Host * needs none, ssh gets to that one for any name. most is how many to
-    take of hosts that are alike: ssh reads the same options with the same tokens for them, in the same order. A thousand
-    times HostName %h.example.com takes it a while.
+    For a wildcard that's a few it covers, the ones that get to its lines if there are any. Host * needs none, ssh gets
+    to that one for any name. most is how many to take of hosts that are alike: ssh reads the same options with the same
+    tokens for them, in the same order. A thousand times HostName %h.example.com takes it a while.
     """
     docs = list(docs)
     blocks = [b for d in {id(d): d for d in docs}.values() for b in d.blocks() if b.kind == "host"]
     known = list(dict.fromkeys(p for b in blocks for p in b.patterns if is_concrete(p)))
+    own: dict[str, set[str]] = {n: set() for n in known}  # what each sets under its own name
+    for b in blocks:
+        for p in b.patterns:
+            if p in own:
+                own[p].update(ln.key for ln in b.options)
     out: dict[str, None] = {}
     for b in blocks:
         if b.patterns == ["*"] or not any("%" in ln.value or "${" in ln.value for ln in b.options):
@@ -4649,8 +4744,22 @@ def token_hosts(docs: Iterable[Document], most: int = sys.maxsize) -> list[str]:
         out.update((p, None) for p in b.patterns if is_concrete(p))
         if not all(map(is_concrete, b.patterns)):
             some = [re.sub(r"[*?]", "x", p) for p in b.patterns if not p.startswith("!")]
-            out.update((n, None) for n in list(islice((n for n in known if host_matches(b.patterns, n)), 3))
-                       or [n for n in some if host_matches(b.patterns, n)][:1])
+            keys = {ln.key for ln in b.options if "%" in ln.value or "${" in ln.value}
+            # a host with its own HostName never gets to the one here, so first those that leave the most to this block
+            covered: list[str] = []
+            free = 0
+            for n in known:
+                if host_matches(b.patterns, n):
+                    covered.append(n)
+                    free += not keys & own[n]
+                    if free == 3:
+                        break  # no need to look at thousands more
+            picked = sorted(covered, key=lambda n: len(keys & own[n]))[:3]
+            for key in keys:
+                if all(key in own[n] for n in picked):
+                    # nobody we took reads that line. A made-up name does, if no host of theirs
+                    picked += [n for n in covered if key not in own[n]][:1] or [n for n in some if host_matches(b.patterns, n)][:1]
+            out.update((n, None) for n in picked)
     names = [n for n in out if not alias_error(n)]  # or ssh rejects the name, and not the config
     every = [b for d in {id(d): d for d in docs}.values() for b in d.blocks()]
     if len(names) <= most or any(b.kind == "match" for b in every):  # one of those can go by anything
@@ -4779,7 +4888,8 @@ def fills_setenv() -> bool:
 def ssh_complaints(lines: list[str], temp: Callable[[bytes, str | None], str]) -> list[str]:
     """What this ssh has against each of these config lines, "" for nothing and UNKNOWN if it can't tell.
 
-    Each line is judged for itself, so they can all set the same option. temp is Store._temp.
+    Each line is judged for itself, so they can all set the same option. What ssh gives no line number for, like a bad
+    % token, only shows when there's a single line. temp is Store._temp.
     Raises NotChecked or OSError like _ssh_g().
     """
     out, start = [""] * len(lines), 0
@@ -4846,7 +4956,7 @@ def add_values(key: str, own: list[str], more: list[str]) -> list[str]:
     if key.lower() == "setenv":
         names = {v.partition("=")[0] for v in more}
         own = [v for v in own if v.partition("=")[0] not in names]
-    return own + [v for v in more if v not in own]
+    return own + list(dict.fromkeys(v for v in more if v not in own))
 
 
 # case matters. The last two only do something with Kerberos, and in some ssh
@@ -5093,6 +5203,8 @@ def _origins(lines: list[tuple[Origin, bool]], values: dict[str, list[str]], nam
                 here.append(mine[0])
             else:
                 named = [o for o in mine if value in split_args(o.line.value)]
+                # the second time ssh lists a value it's from the next line that has it
+                named = named[min(got[:n].count(value), len(named) - 1):]
                 # ssh rewrites forwards, so those only go by position
                 here.append(named[0] if named else mine[n] if len(mine) == len(got) and alone[key] == got else None)
         found[key] = here
