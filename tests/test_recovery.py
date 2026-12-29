@@ -112,6 +112,16 @@ class MergeTests(unittest.TestCase):
         self.both(text, text.replace("Port 2", "Port 20"), text.replace("Port 3", "Port 30"),
                   text.replace("Port 2", "Port 20").replace("Port 3", "Port 30"))
 
+    def test_many_hosts_removed_stays_quick(self):
+        """Went over the whole config again for every host that one of them removed."""
+        def config(skip: int = 0) -> str:
+            return "".join(f"Host h{n}\n  Port 1\n\n" for n in range(3000) if n < 10 or n % 3 >= skip) + "Host *\n  User x\n"
+        mine = config().replace("Host h5\n  Port 1", "Host h5\n  ProxyCommand ssh -W %h:%p h7")
+        start = time.process_time()
+        self.both(config(), mine, config(1), config(1).replace("Host h5\n  Port 1", "Host h5\n  ProxyCommand ssh -W %h:%p h7"))
+        self.assertLess(time.process_time() - start, 3)
+        self.clash(config(), mine.replace("h7\n", "h12\n"), config(1), "h12")
+
     def test_deleted_and_moved(self):
         # to a diff a move is a delete and an add, and only the delete is the same
         base = ABC + "\nHost d\n"

@@ -10021,9 +10021,11 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
     for title, n in groups.items():
         if n > max(h[title] for h in had_groups):
             raise Clash(f"the group {title}")
-    for name in set(had[1]) | set(had[2]):
-        if name not in have and jumpers(doc, name) and not any(
-                name not in h and jumpers(d, name) for d, h in zip(docs[1:], had[1:])):
+    gone = [name for name in set(had[1]) | set(had[2]) if name not in have]
+    # once for all of them, a config per name takes seconds with hundreds gone
+    through = [{hop for b in d.blocks() for hop in jumps_of(b)} for d in ((doc, *docs[1:]) if gone else ())]
+    for name in gone:
+        if name in through[0] and not any(name not in h and name in t for t, h in zip(through[1:], had[1:])):
             raise Clash(name)
     return data
 
