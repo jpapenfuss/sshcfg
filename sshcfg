@@ -10833,14 +10833,15 @@ class History(Kept):
         def change(every: dict[str, dict[str, tuple[float, int]]]) -> None:
             """Carry the counts over to the new names. None as a new name forgets the host."""
             hosts = every.get(self.config, {})
-            taken = {new: hosts.pop(old) for old, new in names.items() if old in hosts}
-            for new, (last, times) in taken.items():
+            taken = [(new, hosts.pop(old)) for old, new in names.items() if old in hosts]
+            for new, (last, times) in taken:  # all out first, two can swap names. And two can end up as one
                 if new:
                     other = hosts.get(new, (0, 0))
                     hosts[new] = max(last, other[0]), times + other[1]
             if not hosts:
                 every.pop(self.config, None)
-        if any(n in self.hosts for n in names):
+        ours = self.hosts  # reads every entry each time, so once
+        if any(n in ours for n in names):
             self._change(change)
 
     def sort(self, order: str) -> str:
