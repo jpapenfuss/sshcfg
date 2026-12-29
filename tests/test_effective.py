@@ -479,6 +479,32 @@ class ViewTests(EditCase):
             self.assertIn(lines[1], self.row(t, "TCPKeepAlive"))
             t.send("\x1b", "Q quit")
 
+    def test_lookup_set_in_a_match_block(self):
+        t = self.open("Host web1\n  HostName 10.0.0.5\n\nMatch all\n  CanonicalizeHostname yes\n")
+        t.resize(40, 110)
+        t.wait_for(self.SEEN)
+        self.pick(t, "Name lookup", "")
+        self.assertEqual(self.row(t, "Name lookup"),
+                         "Name lookup ssh asks DNS first not done here from Match all, line 5")
+        self.assertIn("From Match all, line 5: CanonicalizeHostname yes", t.screen())
+
+    def test_where_a_line_is(self):
+        d = doc("Port 1\n\nHost a b\n  Port 2\n\nMatch host x user y\n  Port 3\n\nHost *\n  Port 4\n")
+        said = []
+        for path in (None, os.path.expanduser("~/inc")):  # never opened
+            for block in d.blocks():
+                line = block.options[0]
+                origin = m.Origin(path, block, d.lineno(line), line)
+                said.append((m.App.origin_text(None, origin), m.App.origin_text(None, origin, True)))
+        self.assertEqual(said[:4], [
+            ("the top of the file, line 1",) * 2, ("Host a b, line 4",) * 2, ("Match host x user y, line 7",) * 2,
+            ("Defaults, line 10",) * 2])
+        self.assertEqual(said[4:], [
+            ("~/inc, line 1", "~/inc, line 1"), ("~/inc, line 4, under Host a b", "~/inc, line 4"),
+            ("~/inc, line 7, under Match host x user y", "~/inc, line 7"),
+            ("~/inc, line 10, under Host *", "~/inc, line 10")])
+        self.assertEqual(m.App.origin_text(None, None), "")
+
     def test_small_ascii_screen(self):
         t = self.start(BASE.replace("10.0.0.5", "x" * 200), LC_ALL="C")
         t.resize(10, 60)

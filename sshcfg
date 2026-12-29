@@ -17849,13 +17849,15 @@ class App:
         if not origin:
             return ""
         block = origin.block
-        name = "the top of the file" if block.kind == "preamble" else "Defaults" if block.patterns == ["*"] else \
+        # a Match has no patterns, so its conditions say which one it is
+        under = f"Match {block.header.value}" if block.kind == "match" and block.header else \
             f"Host {' '.join(block.patterns)}"
+        name = "the top of the file" if block.kind == "preamble" else "Defaults" if block.patterns == ["*"] else under
         if not origin.path:
             return f"{name}, line {origin.lineno}"
         file = tilde(origin.path)
         return f"{file}, line {origin.lineno}" if short else \
-            f"{file}, line {origin.lineno}" + ("" if block.kind == "preamble" else f", under Host {' '.join(block.patterns)}")
+            f"{file}, line {origin.lineno}" + ("" if block.kind == "preamble" else f", under {under}")
 
     def view_items(self, found: Effective, listed: bool) -> tuple[list[Item], list[Origin | None]]:
         """The rows for V, and the line behind each: the way there, then what's not ssh's default, then the rest.
