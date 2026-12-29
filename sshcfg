@@ -1433,28 +1433,56 @@ def origins(doc: Document, block: Block, key: str, alias: str | None,
     return found
 
 
+def _rising(seq: list[int]) -> list[int]:
+    """Where in seq one of its longest runs of rising numbers is, as indexes."""
+    tails: list[int] = []  # the lowest number a run of each length can end on
+    tops: list[int] = []  # and where that one is
+    back = []
+    for n, value in enumerate(seq):
+        k = bisect_left(tails, value)
+        tails[k:k + 1], tops[k:k + 1] = [value], [n]
+        back.append(tops[k - 1] if k else -1)
+    out, n = [], tops[-1] if tops else -1
+    while n >= 0:
+        out.append(n)
+        n = back[n]
+    return out[::-1]
+
+
 def line_diff(before: list[Line], after: list[Line]) -> tuple[list[Line], list[Line]]:
-    """Lines that went and lines that came."""
+    """Lines that went and lines that came. One that moved is in both."""
+    was = {id(x) for x in before}
+
+    def same(x: Line, y: Line) -> bool:
+        """Not a line from elsewhere that happens to read the same, or a move would start and end in the wrong place."""
+        return x is y or x.raw == y.raw and id(y) not in was
     a = 0
-    while a < min(len(before), len(after)) and before[a].raw == after[a].raw:
+    while a < min(len(before), len(after)) and same(before[a], after[a]):
         a += 1
     b = 0
-    while b < min(len(before), len(after)) - a and before[-1 - b].raw == after[-1 - b].raw:
+    while b < min(len(before), len(after)) - a and same(before[-1 - b], after[-1 - b]):
         b += 1
     # what's left is tiny, difflib on the whole file isn't
     old, new = before[a:len(before) - b], after[a:len(after) - b]
-    kept = {id(x) for x in old} & {id(x) for x in new}
-    went, came = [x for x in old if id(x) not in kept], [x for x in new if id(x) not in kept]
-    # a line that wasn't touched is the same object, so if none moved that's it. Changes all over a big file take
-    # difflib forever
-    if [id(x) for x in old if id(x) in kept] == [id(x) for x in new if id(x) in kept] \
-            and not {x.raw for x in went} & {x.raw for x in came}:
-        return went, came
-    went, came = [], []
-    for op, i, j, k, ln in difflib.SequenceMatcher(None, [x.raw for x in old], [x.raw for x in new]).get_opcodes():
-        if op != "equal":
-            went += old[i:j]
-            came += new[k:ln]
+    # a line that wasn't touched is the same object. After a move those are in another order, and the most that still
+    # follow each other stayed where they were. difflib can't tell: with a lot of lines it takes the moved ones for that
+    spot = {id(x): n for n, x in enumerate(old)}
+    kept = [(spot[id(x)], n) for n, x in enumerate(new) if id(x) in spot]
+    if any(one[0] >= two[0] for one, two in zip(kept, kept[1:])):
+        kept = [kept[n] for n in _rising([i for i, _ in kept])]
+    went, came, i, j = [], [], 0, 0
+    for to_i, to_j in kept + [(len(old), len(new))]:
+        gone, fresh = old[i:to_i], new[j:to_j]
+        i, j = to_i + 1, to_j + 1
+        if not {x.raw for x in gone} & {x.raw for x in fresh}:
+            went += gone
+            came += fresh
+            continue
+        # written again as it was. Only between two lines that stayed, changes all over a big file take difflib forever
+        for op, i1, i2, j1, j2 in difflib.SequenceMatcher(None, [x.raw for x in gone], [x.raw for x in fresh]).get_opcodes():
+            if op != "equal":
+                went += gone[i1:i2]
+                came += fresh[j1:j2]
     return went, came
 
 

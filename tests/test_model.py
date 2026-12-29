@@ -142,6 +142,26 @@ class QuotingTests(unittest.TestCase):
         self.assertEqual(len(went), 2)
         self.assertEqual([x.raw for x in went], [x.raw for x in came])
 
+    def test_diff_of_a_long_way_down(self):
+        d = doc("".join(f"Host h{n}\n    HostName 10.0.0.{n}\n    User u\n\n" for n in range(600)) + "Host *\n    Port 2\n")
+        for moving, to in ((1, 59), (1, 500), (60, 0), (300, 2)):
+            after = m.MovePlan(d, {moving}).take(to)
+            went, came = m.line_diff(d.lines, after)
+            self.assertEqual([x.raw for x in went if x.raw.strip()], [f"Host h{moving - 1}\n", f"    HostName 10.0.0.{moving - 1}\n",
+                                                                     "    User u\n"], (moving, to))
+            self.assertEqual(sorted(x.raw for x in went), sorted(x.raw for x in came))  # the blank line can end up above it
+            self.assertLessEqual(len(went), 4)
+
+    def test_diff_of_a_move_and_an_edit(self):
+        d = doc("Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost c\n  Port 3\n")
+        a, b, c = d.lines[:3], d.lines[3:6], d.lines[6:]
+        new = b + [c[0], m.parse_line("  Port 4\n")] + [m.parse_line("\n")] + a[:2]
+        went, came = m.line_diff(d.lines, new)
+        self.assertEqual([x.raw for x in went], ["Host a\n", "  Port 1\n", "\n", "  Port 3\n"])
+        self.assertEqual([x.raw for x in came], ["  Port 4\n", "\n", "Host a\n", "  Port 1\n"])
+        went, came = m.line_diff(d.lines, [m.parse_line(x.raw) for x in a] + c)  # the same text in other objects is no change
+        self.assertEqual(([x.raw for x in went], came), (["Host b\n", "  Port 2\n", "\n"], []))
+
 
 if __name__ == "__main__":
     unittest.main()
