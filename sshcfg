@@ -17511,7 +17511,8 @@ class App:
             order = [n for n, _ in about.old]
             best = min(can, key=lambda n: (STRENGTH.index(about_algorithm(n)[0]),
                                            order.index(n) if n in order else len(order)))
-            self.message(f"Adding {best}, the best one that both have.", good=True)
+            also = f" That error is about {FIELD[meant].label}, so add {best} there too." if meant != key else ""
+            self.message(f"Adding {best}, the best one that both have.{also}", good=True)
             return best
 
     def refused_options(self) -> Names:

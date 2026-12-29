@@ -314,6 +314,20 @@ class AlgorithmTests(WidgetCase):
         self.type(t, "no matching host key type found. Their offer: ssh-rsa")
         t.wait_for("That error is about Host key types")
 
+    @since(8, 8)  # ssh-rsa was in ssh's own list until then
+    def test_host_key_error_under_key_signatures(self):
+        """A server that old tends to need ssh-rsa in both, but the error itself only goes away with the other one."""
+        t = self.edit("a", "Host a\n  Port 1\n")
+        t.resize(30, 120)
+        self.pick(t, "Key signatures")
+        t.wait_for("old server")
+        t.send("\r", "What does the server need?")
+        t.send("\r", "ssh's error message")
+        self.type(t, "no matching host key type found. Their offer: ssh-rsa")
+        t.wait_for("Adding ssh-rsa, the best one that both have. That error is about Host key types, so add ssh-rsa "
+                   "there too.")
+        self.assertIn("PubkeyAcceptedAlgorithms +ssh-rsa\n", self.result(t))
+
     @since(8, 6)
     def test_fields_in_the_form(self):
         t = self.edit("a", "Host a\n  Port 1\n")
