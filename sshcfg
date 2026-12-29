@@ -4717,13 +4717,18 @@ def find_token(doc: Document, problem: Problem) -> Problem:
 def token_hosts(docs: Iterable[Document], most: int = sys.maxsize) -> list[str]:
     """Hosts to ask ssh about for bad % tokens and ${}, those only show up for a host that uses them.
 
-    For a wildcard that's a few it covers. Host * needs none, ssh gets to that one for any name. most is how many to
-    take of hosts that are alike: ssh reads the same options with the same tokens for them, in the same order. A thousand
-    times HostName %h.example.com takes it a while.
+    For a wildcard that's a few it covers, the ones that get to its lines if there are any. Host * needs none, ssh gets
+    to that one for any name. most is how many to take of hosts that are alike: ssh reads the same options with the same
+    tokens for them, in the same order. A thousand times HostName %h.example.com takes it a while.
     """
     docs = list(docs)
     blocks = [b for d in {id(d): d for d in docs}.values() for b in d.blocks() if b.kind == "host"]
     known = list(dict.fromkeys(p for b in blocks for p in b.patterns if is_concrete(p)))
+    own: dict[str, set[str]] = {n: set() for n in known}  # what each sets under its own name
+    for b in blocks:
+        for p in b.patterns:
+            if p in own:
+                own[p].update(ln.key for ln in b.options)
     out: dict[str, None] = {}
     for b in blocks:
         if b.patterns == ["*"] or not any("%" in ln.value or "${" in ln.value for ln in b.options):
@@ -4731,8 +4736,22 @@ def token_hosts(docs: Iterable[Document], most: int = sys.maxsize) -> list[str]:
         out.update((p, None) for p in b.patterns if is_concrete(p))
         if not all(map(is_concrete, b.patterns)):
             some = [re.sub(r"[*?]", "x", p) for p in b.patterns if not p.startswith("!")]
-            out.update((n, None) for n in list(islice((n for n in known if host_matches(b.patterns, n)), 3))
-                       or [n for n in some if host_matches(b.patterns, n)][:1])
+            keys = {ln.key for ln in b.options if "%" in ln.value or "${" in ln.value}
+            # a host with its own HostName never gets to the one here, so first those that leave the most to this block
+            covered: list[str] = []
+            free = 0
+            for n in known:
+                if host_matches(b.patterns, n):
+                    covered.append(n)
+                    free += not keys & own[n]
+                    if free == 3:
+                        break  # no need to look at thousands more
+            picked = sorted(covered, key=lambda n: len(keys & own[n]))[:3]
+            for key in keys:
+                if all(key in own[n] for n in picked):
+                    # nobody we took reads that line. A made-up name does, if no host of theirs
+                    picked += [n for n in covered if key not in own[n]][:1] or [n for n in some if host_matches(b.patterns, n)][:1]
+            out.update((n, None) for n in picked)
     names = [n for n in out if not alias_error(n)]  # or ssh rejects the name, and not the config
     every = [b for d in {id(d): d for d in docs}.values() for b in d.blocks()]
     if len(names) <= most or any(b.kind == "match" for b in every):  # one of those can go by anything
