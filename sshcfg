@@ -2699,7 +2699,8 @@ def match_names(header: Line, words: Container[str]) -> list[list[str]]:
     """The patterns behind these words of a Match line, which are host or originalhost."""
     out, args = [], split_args(header.value)
     while args:
-        word, given, value = args.pop(0).lower().lstrip("!").partition("=")
+        word, given, value = args.pop(0).partition("=")
+        word = word.lower().lstrip("!")  # not the names, host_matches() minds their case
         if not given and word not in ("all", "canonical", "final"):
             value = args.pop(0) if args else ""
         if word in words:

@@ -255,6 +255,16 @@ class OrderTests(unittest.TestCase):
             self.assertEqual(changes(f"Host a\n  HostName x\n  User u\nMatch {header}\n  Port 2\n", "a", 1), ({}, []), header)
         self.assertEqual(len(changes("Host a\n  HostName x\nMatch final host=h1\n  Port 2\n", "a", 1)[1]), 1)
 
+    def test_words_of_a_match(self):
+        line = doc("Match Final !Host=Web1,DB* user git OriginalHost Web2 exec \"test -f x\" all\n").lines[0]
+        self.assertEqual(m.match_words(line), {"final", "host", "user", "originalhost", "exec", "all"})
+        # the names keep their case, with = or without
+        self.assertEqual(m.match_names(line, ("host", "originalhost")), [["Web1", "DB*"], ["Web2"]])
+        self.assertEqual(m.match_names(line, ("originalhost",)), [["Web2"]])
+        self.assertEqual(m.match_names(doc("Match host\n").lines[0], ("host",)), [[""]])
+        self.assertEqual(m.match_asks(line), m.match_asks(doc("Match exec x host y user z\n").lines[0]))
+        self.assertEqual(m.match_asks(doc("Match all\n").lines[0]), [])
+
     def test_taking_out_of_sendenv(self):
         found, _ = changes("Host a\n  SendEnv -LC_*\nHost *\n  SendEnv LANG LC_*\n", "a", 1)
         self.assertEqual(list(found.values()), [["a"]])
