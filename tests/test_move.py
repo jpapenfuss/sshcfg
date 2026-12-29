@@ -220,6 +220,15 @@ class OrderTests(unittest.TestCase):
         found, _ = changes("Host *.lab\n  User x\nHost web*\n  User y\n", "web*", 0)
         self.assertEqual(found, {"User y, was x": ["other names that match both web* and *.lab"]})
 
+    def test_names_nobody_wrote_down_past_a_third_wildcard(self):
+        # the first name both match is one a?b has already. ab and axxb aren't
+        said = {"User u2, was u1": ["other names that match both a* and *b"]}
+        for third in ("a?b", "ab", "a??*b"):
+            found, _ = changes(f"Host {third}\n  User u0\nHost a*\n  User u1\nHost *b\n  User u2\n", "a*", 2)
+            self.assertEqual(found, said, third)
+        found, _ = changes("Host a?b\n  User u1\nHost a*\n  User u1\nHost *b\n  User u2\n", "a*", 2)
+        self.assertEqual(found, said)
+
     def test_very_long_wildcards(self):
         a, b = "x*" * 300, "*x" * 300
         name = m._common_name(a, b)

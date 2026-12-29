@@ -2848,7 +2848,10 @@ class OrderCheck:
                         shared = _common_name(p, q)
                         if shared is not None:
                             both = p if q in ("*", p) else q if p == "*" else f"both {p} and {q}"
-                            compare(shared, f"other names that match {both}")
+                            # a third wildcard can have that one name. So also with nothing and with a lot for anything
+                            for name in dict.fromkeys([shared, shared.replace("\ue000", ""), shared.replace("\ue000", "\ue000" * 8)]):
+                                if name == shared or host_matches([p], name) and host_matches([q], name):
+                                    compare(name, f"other names that match {both}")
                 (all_m, maybe_m), (all_c, maybe_c) = self.says(m), self.says(c)
                 clash = [k for k in all_m if k in maybe_c or k in maybe_m if k in all_c and all_m[k] != all_c[k]]
                 labels = [sorted(all_m[k])[0][0] for k in clash if k != "include"]
