@@ -23,7 +23,7 @@ class AppCase(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = os.path.realpath(tmp.name)
         app = m.App.__new__(m.App)
-        app.files = {}
+        app.files, app.heirs = {}, {}
         app.store = m.Store(write(os.path.join(self.dir, "c"), text))
         self.addCleanup(app.store.close)
         app.doc, app.checked, app.note, app.note_good = app.store.load(), True, "", False

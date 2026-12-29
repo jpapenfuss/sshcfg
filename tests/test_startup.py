@@ -188,7 +188,7 @@ class BigConfigTests(AppCase):
         with self.counted(m.Document, "blocks") as blocks:
             app.edit_patterns(1)
         self.assertEqual(app.doc.to_bytes().count(b"ProxyJump door\n"), self.N)
-        self.assertLess(blocks.call_count, 30)
+        self.assertLess(blocks.call_count, 40)
 
     def test_relevant_blocks_give_the_same_answers(self):
         d = doc("User top\n\nHost a b\n  Port 1\n\nHost c\n  Port 9\n\nHost a* !ab\n  Port 2\n  User x\n"

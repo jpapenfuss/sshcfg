@@ -52,7 +52,7 @@ class PlaceTests(unittest.TestCase):
         text = "#### LAB ####\nHost c\n\nHost x y\n  User u\n\n#### PROD ####\nHost z\n\nHost n\n"
         for more, above in ((set(), "PROD"), ({"x", "y"}, "Host x y")):
             d = doc(text)
-            self.assertTrue(m.join_group(d, "n", 0, more))
+            self.assertEqual(m.join_group(d, ["n"], 0, more=more), [])
             out = "".join(ln.raw for ln in d.lines)
             self.assertEqual(out[out.index("Host n\n") + 8:].split("\n")[0].strip("# "), above)
 
