@@ -18682,8 +18682,7 @@ class App:
 
         No terminal and no askpass, so nothing on the way can ask them anything.
         """
-        docs = [self.main] + [s.doc for s in self.sources]
-        fork = any(ln.key == "forkafterauthentication" for d in docs for ln in d.lines)
+        fork = False
         # it ends up in a shell command without quotes, ssh does that for jump hosts
         folder = tempfile.gettempdir()
         folder = folder if re.fullmatch(r"[\w/.+-]+", folder) else "/tmp"
@@ -18693,6 +18692,11 @@ class App:
         ssh: subprocess.Popen[bytes] | None = None
         try:
             # what's on disk, that's what failed
+            stores = {id(d): s for s, d in self.open_files()}
+            for doc in [self.main] + [s.doc for s in self.sources]:
+                with suppress(OSError):  # gone, then what we have is all there is
+                    doc = Document.from_bytes(stores[id(doc)].live()) if id(doc) in stores else doc
+                fork = fork or any(ln.key == "forkafterauthentication" for ln in doc.lines)
             data = probe_config(self.store.live(), None if self.config_arg else system_config(), fork)
             scratch = scratch_dir(where=folder)
             path = os.path.join(scratch, "config")

@@ -533,6 +533,20 @@ class ScreenTests(FailedCase):
         self.assertFalse(os.path.exists(probe[4]))
         self.assertEqual(self.text(), WEB)
 
+    @since(8, 7)  # ForkAfterAuthentication is from then
+    def test_probe_goes_by_the_saved_file(self):
+        write(os.path.join(self.home, "says"), START + "x\n")
+        t = self.start(WEB + "\nHost tunnel\n  HostName t\n  ForkAfterAuthentication yes\n")
+        t.send("jj", "> tunnel")
+        t.send("d", "Delete tunnel?")
+        t.send("y", "Deleted tunnel")
+        t.send("kkkk\r", "Save first?")
+        t.send("n", "W to find out why")
+        t.send("w", "Find out why?")
+        t.send("y", "Can't tell")
+        # the copy it probes with still has that host, so it still has to keep ssh from going to the background
+        self.assertIn("ForkAfterAuthentication no\n", self.read("probed").split("Host web1")[0])
+
     def test_cancel_connects_nowhere(self):
         t = self.start(WEB)
         t.send("\r", "W to find out why")
