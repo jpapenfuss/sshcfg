@@ -43,7 +43,7 @@ from itertools import chain, count, islice, permutations, takewhile
 from typing import Any, Callable, Container, Dict, Hashable, Iterable, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, \
     TypedDict, Union
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 
 # --- line model ---
 #
@@ -3012,11 +3012,13 @@ def load_includes(doc: Document, ssh_dir: str,
     cases: dict[str, str] = {}  # see one_spelling()
     docs: dict[str, Document] = {}  # one per file, however often and by whatever name ssh reads it
     seen: set[int] = set()  # the ones walk() has been through, by id()
+    inside: list[int] = []  # the ones it's in right now, outermost first
 
     def walk(current: Document, listed: bool, depth: int) -> None:
         """Load everything a file includes, in order. listed is whether its hosts go in the host list."""
         again = id(current) in seen
         seen.add(id(current))
+        inside.append(id(current))
         for block in current.blocks():
             # an Include under some other host only counts for that host, so its hosts aren't ours to list
             here = listed and (block.kind == "preamble" or block.patterns == ["*"] or
@@ -3034,6 +3036,7 @@ def load_includes(doc: Document, ssh_dir: str,
                         notes.append(f"{arg}: unresolved, only ssh knows which file this is")
                     for name in names or []:
                         load(name, here, depth, line, again)
+        inside.pop()
 
     def load(path: str, listed: bool, depth: int, line: Line, again: bool) -> None:
         """One included file and what that includes in turn. ssh skips files that don't exist, so we do too."""
@@ -3049,6 +3052,9 @@ def load_includes(doc: Document, ssh_dir: str,
             except OSError as e:
                 errors.append(f"{path}: {e.strerror}")
                 return
+        if id(docs[real]) in inside:
+            # ssh goes round until it's too deep. Whoever follows our sources would go round forever
+            raise _BadInclude(f"{path}: includes nested too deep")
         sources.append(Source(path, docs[real], listed, line, again))
         walk(docs[real], listed, depth + 1)
 
@@ -3279,15 +3285,15 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
         rows.append(Row(alias, label, block, source, host, user, os.path.basename(key), d, note,
                         groups.get(block.index, "") if alias else "", found["identityfile"]))
 
-    # in how many files each name is
+    # in how many files each name has a block of its own. Host a b here and there doesn't make either one shared
     known = Counter(p for d in {id(d): d for d in [doc] + [s.doc for s in sources if s.listed]}.values()
-                    for p in {p for ln in d.lines if ln.key == "host" for p in split_args(ln.value)})
+                    for p in {ps[0] for ps in (split_args(ln.value) for ln in d.lines if ln.key == "host") if len(ps) == 1})
     # a file that's read twice still has its hosts only once
     once = {id(s.doc): s for s in reversed(sources) if s.listed}
     for path, d in [(None, doc)] + [(s.path, s.doc) for s in sources if once.get(id(s.doc)) is s]:
         # these hosts have a row already, the settings they share get one of their own
         blocks, groups = d.blocks(), block_groups(d)
-        shared = name_lists(blocks, {p for b in blocks for p in b.patterns if known[p] > 1})
+        shared = name_lists(blocks, {p for b in blocks for p in b.patterns if known[p]})
         lists, sharing = {b.index for b in shared}, {p for b in shared for p in b.patterns}
         # the blocks that list a host by name, so not every host tries them all
         named: dict[str | None, list[Block]] = {}
@@ -4234,7 +4240,8 @@ def _read(program: str, text: str) -> Login:
         del options["SessionType"]
         leave_out("-N", "that's only useful together with a tunnel")
     first = [k for k in ("hostname", "user", "port") if k in options]
-    if host and "%h" in (options.get("hostname") or [""])[0].replace("%%", ""):  # it won't be called that in the config
+    # it won't be called that in the config. If it is the name they typed, %h is meant for the config
+    if host and options.get("hostname") != [host] and "%h" in (options.get("hostname") or [""])[0].replace("%%", ""):
         options["hostname"] = [re.sub("%(.)", lambda m: host if m[1] == "h" else m[0], options["hostname"][0])]
     return Login(host, {k: options[k] for k in first + [k for k in options if k not in first]}, dropped)
 
@@ -5166,9 +5173,11 @@ def effective(path: str, doc: Document, name: str, agreed: bool | None = None, u
     if problems:
         raise Rejected(problems[0])
     values = _read_g(out[0])
-    agent = next((o.line for o, _ in lines if o.line.key == "forwardagent"), None)
-    if agent and agent.value.lower() in ("no", "false"):
-        values["forwardagent"] = ["no"]  # see beats()
+    # after a no, ssh -G still shows a later line's path, see beats(). Lines a Match decides on are anybody's guess
+    agent = next((o.line for o, sure in lines if sure and o.line.key == "forwardagent"), None)
+    if agent and [w.lower() for w in split_args(agent.value)] in (["no"], ["false"]) \
+            and values.get("forwardagent") not in (["yes"], ["no"]):
+        values["forwardagent"] = ["no"]
     try:
         defaults = _read_g(_ssh_g(["-F", "/dev/null", "--", host], tty=True).stdout)
     except OSError as e:
@@ -11025,6 +11034,7 @@ DOUBLE_CLICK = 0.4  # seconds
 # clicks and the wheel, and in decimal numbers. Without the second one columns end at 223
 MOUSE_ON, MOUSE_OFF = b"\x1b[?1000h\x1b[?1006h", b"\x1b[?1006l\x1b[?1000l"
 # hints with a name for the key instead of its letter. The last two are for boxes that any key closes
+SMALL = "Terminal too small, needs 60x10"
 NAMED_KEYS = {"Enter": "\n", "Esc": ESC, "Space": " ", "Tab": "\t", "Any": ESC, "Other": ESC}
 NOT_CHECKED = "Not checked by ssh"
 SHARED = "Shared settings"
@@ -12095,6 +12105,11 @@ class App:
         finally:
             del self.layers[self.layers.index(layer):]
 
+    def roomy(self) -> bool:
+        """Whether the window is big enough to paint in. Layers count on that."""
+        h, w = self.scr.getmaxyx()
+        return h >= 10 and w >= 60
+
     def ask(self, typing: bool = False) -> Press | None:
         """Paint every layer and read a key. None if it wasn't one to act on.
 
@@ -12107,14 +12122,13 @@ class App:
         self.caret, self.event, self.doubled = None, None, False
         before, self.spots = self.spots, []
         # too small to show what a key would do, so don't let it do anything
-        h, w = self.scr.getmaxyx()
-        ok = h >= 10 and w >= 60
+        ok = self.roomy()
         if ok:
             for layer in list(self.layers):
                 self.spots = []  # only the top one's count
                 layer.paint()
         else:
-            self.put(0, "Terminal too small, needs 60x10")
+            self.put(0, SMALL)
         self.cursor(1 if self.caret else 0)
         if self.caret:
             self.scr.move(*self.caret)
@@ -12246,7 +12260,8 @@ class App:
             return rows
 
         rows = split(width)
-        while len(rows) > 1 and len(split(width - 1)) == len(rows):  # even lines, not one straggler
+        # even lines, not one straggler. With a hint per row there's nothing left to even out
+        while 1 < len(rows) < footer.count("  ") + 1 and len(split(width - 1)) == len(rows):
             width -= 1
         return list(split(width))
 
@@ -13705,7 +13720,7 @@ class App:
         """Fit it to this machine. here: relative paths may be from the current folder."""
         options, dropped = dict(login.options), list(login.dropped)
         keys = []
-        for path in options.pop("identityfile", []):
+        for path in filter(None, options.pop("identityfile", [])):  # -o 'IdentityFile ""' is no key at all
             if path.lower() != "none" and path[0] not in "/~%$":  # a config is no use with those
                 full = os.path.join("~/.ssh", path)
                 if here and os.path.isfile(path):
@@ -15420,20 +15435,32 @@ class App:
     def new_shared(self) -> None:
         """Ask who it's for, then add an empty shared block and open its form."""
         text = ""
+        said: list[str] | None = []
+
+        def find() -> Block | None:
+            """The block that's for exactly these, if it holds shared settings. With a wildcard next to a name it
+            has a row for each name and none of its own."""
+            lone = {r.block.index for r in self.rows if r.doc is self.doc and not r.alias}
+            return next((b for b in reversed(self.doc.blocks()) if b.kind == "host" and b.patterns == said
+                         and (b.index in lone or not all(map(is_concrete, said)))), None)
+
         while True:
             said = self.type_patterns("New shared settings for", text,
                                       "If hosts have settings in common already, mark them with Space, then press R.")
             if said is None:
                 return
             text = " ".join(map(quote_arg, said))
-            there = next((r for r in self.rows if r.doc is self.doc and not r.alias and r.block.patterns == said), None)
-            if there:
-                self.message(f"{there.label} is there already, these are its settings.")
+            block = find()
+            if block:
+                self.message(f"{' '.join(said)} is there already, these are its settings.")
             elif not self.apply(lambda: self.add_shared(said), None, f"adding shared settings for {text}"):
                 continue
-            row = there or next(r for r in self.rows if r.doc is self.doc and not r.alias and r.block.patterns == said)
-            self.focus, self.filter = row, ""
-            self.edit_block(self.doc, row.block.index, None, at=3)  # not on the address
+            block = block or find()
+            if not block:
+                return
+            self.filter = ""
+            self.focus = next((r for r in self.rows if r.doc is self.doc and r.block.index == block.index), self.focus)
+            self.edit_block(self.doc, block.index, None, at=3)  # not on the address
             return
 
     def add_shared(self, patterns: list[str]) -> None:
@@ -15798,9 +15825,22 @@ class App:
         self.ceiling = self.redos, len(self.redos)
         again = None if at or readonly or goto else self.changed  # doing the same to several hosts is common
         at = at or int(isinstance(index, tuple))  # past Address, that's the one thing hosts never have in common
+        had: list[Line] = []  # every Host line this block has had: an edit or undo can take a block away above it
+
+        def rename() -> None:
+            """Change the aliases, and go where that leaves the block."""
+            nonlocal index
+            assert isinstance(index, int)
+            index = self.edit_patterns(index)
         with self.layer():
             while True:
+                if isinstance(index, int) and had:
+                    now = doc.blocks()
+                    if index >= len(now) or not any(now[index].header is h for h in had):
+                        index = next((b.index for h in reversed(had) for b in now if b.header is h), index)
                 block = self.block(doc, index)
+                if isinstance(index, int) and block.header and not any(block.header is h for h in had):
+                    had.append(block.header)
                 # rebuilt after every action, any edit can add, drop or move rows
                 blocks = self.near(doc, block, alias)
                 known = ours or any(s.doc is doc and s.listed for s in self.sources) and self.reading().reads(doc)
@@ -15867,7 +15907,7 @@ class App:
                     assert isinstance(index, int)  # None is always Host *, and marked ones have their own kind
                     row("Alias", title, "Alias",
                         "The short name you type to connect, as in: ssh web1. A host can have several.",
-                        lambda: self.edit_patterns(index),
+                        rename,
                         lambda: self.message("A host needs an alias. To delete the host, press D in the list."))
                     row(*self.note_row(doc, block, index, alias))
                     if len(block.patterns) > 1:
@@ -16018,8 +16058,11 @@ class App:
         ours = block and (block.header is here.header or (index is None and block.kind == "preamble"))
         return line if ours else None
 
-    def edit_patterns(self, index: int) -> None:
-        """Change the aliases of a Host block. On a rename, offers to update the hosts that jump through it."""
+    def edit_patterns(self, index: int) -> int:
+        """Change the aliases of a Host block. On a rename, offers to update the hosts that jump through it.
+
+        Returns where the block is now: taking a name away can fold a list of names above it into another block.
+        """
         header = self.block(self.doc, index).header
         assert header  # it's a Host block, those have one
         text = header.value
@@ -16028,7 +16071,7 @@ class App:
                                "Separate several with spaces, they all share these settings. "
                                "* and ? are wildcards, !name excludes one.")
             if said is None:
-                return
+                return index
             text = said
             names = split_args(text)
             alias = next((n for n in names if is_concrete(n)), None)
@@ -16084,23 +16127,32 @@ class App:
                 follow = answer == "y"
             also = {id(d): d for d in self.naming(moves) + [d for d, _ in far if follow]}
             if also and not all(map(self.open_file, also.values())):
-                return
+                return index
 
             was_by = self.ledger()
             for was, _ in pairs:
                 was_by.gets(was)  # it reads the blocks only once, so have it do that now
 
+            head: list[Line | None] = []  # its Host line once it's renamed
+
+            def where() -> int:
+                return next((b.index for b in self.doc.blocks() if head and b.header is head[0]), index)
+
             def change() -> None:
                 """Rename the host, and in the Jump through of the ones behind it if they said so."""
-                self.follow_names(lambda: set_patterns(
-                    self.doc, self.doc.blocks()[index], names), moves)
+                def rename() -> None:
+                    set_patterns(self.doc, self.doc.blocks()[index], names)
+                    head[:] = [self.doc.blocks()[index].header]
+                self.follow_names(rename, moves)
                 if stay:
-                    set_values(self.doc, self.doc.blocks()[index], "hostname", [old[0]])
+                    set_values(self.doc, self.doc.blocks()[where()], "hostname", [old[0]])
                 for was, now in pairs if follow else []:
                     blocks = {id(d): d.blocks() for d in [self.doc] + [d for d, _ in far]}  # each one only changes its own line, so these stay good
                     for d, b in [(self.doc, b) for b in behind] + far:
                         point_jump(d, blocks[id(d)][b.index], was, now)
             if self.apply(change, alias, f"renaming {' '.join(block.patterns)}"):
+                index = where()
+                block = self.block(self.doc, index)
                 notes = []
                 if follow:
                     hosts = sum(b.kind == "host" for b in every)
@@ -16140,7 +16192,7 @@ class App:
                     notes.append(f"{self.block_names(stuck)} {were} updated, {fixed}.")
                 if notes:
                     self.message(" ".join(notes), good=follow and not stuck and not wide and not other)
-                return
+                return index
 
     def by_name(self, before: Ledger, old: str, new: str, moved: bool = False) -> str:
         """What's different for a host only because of its new name, in a sentence. Empty if nothing is.
@@ -18566,7 +18618,9 @@ class App:
     def in_a_circle(self, row: Row) -> bool:
         """Whether a host is reached through itself in the saved config, said on screen. ssh would start one ssh after
         the other then, until the machine gives up."""
-        if not row.alias or not any(ln.key in ("proxyjump", "proxycommand") for d in [self.main] + [s.doc for s in self.sources] for ln in d.lines):
+        # unsaved edits say nothing about the saved file
+        if not row.alias or not self.modified() and not any(
+                ln.key in ("proxyjump", "proxycommand") for d in [self.main] + [s.doc for s in self.sources] for ln in d.lines):
             return False  # it's quick, but not free
         try:
             ring = next((h for h in self.effective(row.alias, saved=True).hops if h.circle), None)
@@ -18668,8 +18722,11 @@ class App:
                     self.scr.clear()
                     self.full = False
                 self.scr.erase()
-                for each in list(self.layers):
-                    each.paint()
+                if self.roomy():
+                    for each in list(self.layers):
+                        each.paint()
+                else:
+                    self.put(0, SMALL)
                 self.cursor(0)
                 self.scr.refresh()
                 ready = select.select([pipe, 0], [], [], 0.5)[0]
