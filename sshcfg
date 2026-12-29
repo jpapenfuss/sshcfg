@@ -7928,7 +7928,8 @@ class Tester:
             raise
 
     def load(self, data: bytes, commands: bool, edited: Mapping[str, bytes] = {}) -> None:
-        """Take this version of the config from now on, and forget what ssh -G said about the last one.
+        """Take this version of the config from now on, and forget what ssh -G said about the last one. On an OSError
+        nothing changes.
 
         data is the whole file. commands: they agreed that it may run its commands. edited has the included files with
         unsaved edits by real path, ssh reads those instead of what's on disk.
@@ -7942,10 +7943,17 @@ class Tester:
             except _BadInclude as e:
                 raise OSError(errno.EINVAL, f"can't follow an Include: {e}") from None
             whole = doc.to_bytes()
-        self.data, self.commands, self.edited, self.stands = data, commands, dict(edited), stands
         self.config = os.path.join(self.dir, "config")
-        with open(self.config, "wb") as f:
-            f.write(whole)
+        fresh = self.config + ".new"  # if this fails, all of it stays the old version
+        try:
+            with open(fresh, "wb") as f:
+                f.write(whole)
+            os.replace(fresh, self.config)
+        except OSError:
+            with suppress(OSError):
+                os.unlink(fresh)
+            raise
+        self.data, self.commands, self.edited, self.stands = data, commands, dict(edited), stands
         self.asked: dict[tuple[str, tuple[str, ...]], dict[str, list[str]] | Verdict] = {}
         for t in self.tests:
             t.plan = None
@@ -19966,7 +19974,7 @@ class App:
                 tester.pause()
                 tester.load(data, commands, edited)
         except OSError as e:
-            self.message(f"Still testing the old version, can't write the new one: {e.strerror}")
+            self.message(f"Still testing the old version, can't use the new one: {e.strerror}")
 
     def open_test(self, tester: Tester, t: HostTest, v: Verdict) -> None:
         """Connect to a host that was tested, or open its form if that can't work. The other tests wait."""

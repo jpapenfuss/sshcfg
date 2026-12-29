@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import curses
+import errno
 import os
 import shutil
 import signal
@@ -577,6 +578,31 @@ class ScreenTests(EditCase):
         with mock.patch.object(m.subprocess, "Popen", side_effect=FileNotFoundError(2, "x")):
             tester.pump()
         self.assertIn("ssh not found", tester.tests[0].verdict.why)
+
+    def test_cant_write_the_new_version(self):
+        """Then it's the old one all the way: what ssh reads, what T compares with and what ssh -G said."""
+        old, new = b"Host a\n  HostName 192.0.2.1\n", b"Host a\n  HostName 192.0.2.9\n"
+        tester = m.Tester(old, False, True)
+        self.addCleanup(tester.close)
+        tester.tests = [m.HostTest(m.host_rows(m.Document.from_bytes(old), [])[0])]
+        tester.asked["a", ()] = said = {"hostname": ["192.0.2.1"]}
+        tester.tests[0].plan = plan = object()
+        full = mock.MagicMock()
+        full.return_value.__enter__.return_value = full.return_value
+        full.return_value.__exit__.return_value = False
+        full.return_value.write.side_effect = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        # a full disk still makes the file, or empties the one that's there
+        full.side_effect = lambda path, mode: open(path, mode).close() or mock.DEFAULT
+        with mock.patch.object(m, "open", full, create=True), self.assertRaisesRegex(OSError, "No space left"):
+            tester.load(new, True)
+        with open(tester.config, "rb") as f:
+            self.assertEqual(f.read(), old)
+        self.assertEqual((tester.data, tester.commands, tester.asked, tester.tests[0].plan), (old, False, {("a", ()): said}, plan))
+        tester.load(new, True)
+        with open(tester.config, "rb") as f:
+            self.assertEqual(f.read(), new)
+        self.assertEqual((tester.data, tester.commands, tester.asked, tester.tests[0].plan), (new, True, {}, None))
+        self.assertEqual(sorted(os.listdir(tester.dir)), sorted([m.SCRATCH, "config"]))
 
 
 if __name__ == "__main__":
