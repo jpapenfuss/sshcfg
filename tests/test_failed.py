@@ -569,6 +569,20 @@ class ScreenTests(FailedCase):
         self.assertFalse(os.path.exists(probe[4]))
         self.assertEqual(self.text(), WEB)
 
+    @since(8, 7)  # ForkAfterAuthentication is from then
+    def test_probe_goes_by_the_saved_file(self):
+        write(os.path.join(self.home, "says"), START + "x\n")
+        t = self.start(WEB + "\nHost tunnel\n  HostName t\n  ForkAfterAuthentication yes\n")
+        t.send("jj", "> tunnel")
+        t.send("d", "Delete tunnel?")
+        t.send("y", "Deleted tunnel")
+        t.send("kkkk\r", "Save first?")
+        t.send("n", "W to find out why")
+        t.send("w", "Find out why?")
+        t.send("y", "Can't tell")
+        # the copy it probes with still has that host, so it still has to keep ssh from going to the background
+        self.assertIn("ForkAfterAuthentication no\n", self.read("probed").split("Host web1")[0])
+
     def test_cancel_connects_nowhere(self):
         t = self.start(WEB)
         t.send("\r", "W to find out why")
@@ -582,6 +596,12 @@ class ScreenTests(FailedCase):
         t.send("\x1b", "Q quit")
         with self.assertRaises(ProcessLookupError):
             os.kill(int(self.read("pid")), 0)
+
+    def test_the_wait_follows_the_window(self):
+        t = self.explain(START, "Asking ssh about web1", PROBE_DO="exec sleep 60")
+        t.resize(30, 120)
+        t.until(lambda: t.pump(0.1) or t.spot("Asking ssh about web1")[1] > 30, "the box stayed where it was")
+        t.send("\x1b", "Q quit")
 
     def test_stops_once_logged_in(self):
         self.explain(START + KEYS + IN.format("web1"), "web1 lets you in now", PROBE_DO="exec sleep 60")

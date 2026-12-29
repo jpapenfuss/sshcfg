@@ -11737,6 +11737,7 @@ class App:
             self.message(" ".join(odd + ["It doesn't keep track of which hosts you use until you turn that on under a comma."] * (not self.recent.on)))
         # each file at the last save by id(), to tell what got renamed or deleted since
         self.as_saved = {id(self.doc): list(self.doc.lines)}
+        self.heirs: dict[int, tuple[Line, Line]] = {}  # by id of a renamed Host line: what it replaced, and itself so the id stays its own
         self.errors = 0  # reads in a row without a key, too many mean the terminal is gone
         self.quitting = False  # quit() is asking about unsaved changes
         self.pasting = False  # the last key was a whole paste
@@ -16551,8 +16552,12 @@ class App:
             def change() -> None:
                 """Rename the host, and in the Jump through of the ones behind it if they said so."""
                 def rename() -> None:
+                    """Give the block its new names, and remember which Host line that one took over from."""
+                    was = self.doc.blocks()[index].header
                     set_patterns(self.doc, self.doc.blocks()[index], names)
                     head[:] = [self.doc.blocks()[index].header]
+                    if was and head[0] and head[0] is not was:
+                        self.heirs[id(head[0])] = was, head[0]  # for carry_history()
                 self.follow_names(rename, moves)
                 if stay:
                     set_values(self.doc, self.doc.blocks()[where()], "hostname", [old[0]])
@@ -18910,6 +18915,9 @@ class App:
         other = {ln.key: ln for d in docs.values() for ln in d.lines if ln.kind == "option" and ln.key not in FIELD}
         if not set(other) <= self.asked:
             self.asked, self.old = set(other), outdated(Document(list(other.values())))
+        # ProxyJump has a row, so outdated() never got to see it
+        old = self.old | {NO_JUMP} if any(ln.key == "proxyjump" and _decode(ln, "single").lower() == "none"
+                                          for d in docs.values() for ln in d.lines) and jumps_to_none() else self.old
         found = []
         for p in self.problems:
             text, row = self.blame(p)
@@ -18933,7 +18941,7 @@ class App:
                 [Source(self.config.target, self.main, True)] + [s for s in self.sources if s.doc is not d]
             # what another program writes only gets a mention if it doesn't work
             made = _GENERATED.search(d.top_comment()) if d is not self.main else None
-            more += [f._replace(doc=d) for f in find_mistakes(d, rest, self.old, others) if f.broken or not made]
+            more += [f._replace(doc=d) for f in find_mistakes(d, rest, old, others) if f.broken or not made]
         more += [f for f in find_beaten(self.main, self.sources, self.file_name) if id(f.doc) in docs]
         found += sorted(more, key=lambda f: not f.broken)
         self.counted = self.rows, sum(f.broken for f in found), sum(not f.broken for f in found)
@@ -18952,11 +18960,14 @@ class App:
         """What P opens: every finding, with a way to go there or let sshcfg fix it."""
         at, was, floor = 0, None, len(self.undos)
         ceiling = self.redos, len(self.redos)
+        found: list[Finding] = []
+        stale = True  # P itself always looks, a key file may have changed since the last edit
         with self.layer():
             while True:
                 self.floor = floor  # forms move it
-                found = self.mistakes()
-                at = next((i for i, f in enumerate(found) if (f.where, f.what) == was), at)
+                if stale or self.counted[0] is not self.rows:
+                    found = self.mistakes()
+                at = next((i for i, f in enumerate(found) if (f.where, f.what, id(f.doc)) == was), at)
                 wide = min(20, max((cells(clean(f.where)) for f in found), default=0))
                 heads = ["ssh rejects this" if i < self.rejects else "Doesn't work" if f.broken else "Worth a look"
                          for i, f in enumerate(found)]
@@ -18983,9 +18994,11 @@ class App:
 
                 at, key = self.menu(items, paint, at)
                 f = found[at] if found else None
-                was = (f.where, f.what) if f else None
+                was = (f.where, f.what, id(f.doc)) if f else None  # two files can have the same one
                 if key == ESC:
                     return
+                # nothing else changes what's wrong, and going through a big config takes a while
+                stale = key in ("s", "S", *UNDO, REDO) or f is not None and (key in ("f", "F") and bool(f.fix) or key in ENTER or key == " ")
                 if key in ("s", "S"):
                     self.save()
                 elif key in UNDO:
@@ -19105,8 +19118,7 @@ class App:
 
         No terminal and no askpass, so nothing on the way can ask them anything.
         """
-        docs = [self.main] + [s.doc for s in self.sources]
-        fork = any(ln.key == "forkafterauthentication" for d in docs for ln in d.lines)
+        fork = False
         # it ends up in a shell command without quotes, ssh does that for jump hosts
         folder = tempfile.gettempdir()
         folder = folder if re.fullmatch(r"[\w/.+-]+", folder) else "/tmp"
@@ -19116,6 +19128,11 @@ class App:
         ssh: subprocess.Popen[bytes] | None = None
         try:
             # what's on disk, that's what failed
+            stores = {id(d): s for s, d in self.open_files()}
+            for doc in [self.main] + [s.doc for s in self.sources]:
+                with suppress(OSError):  # gone, then what we have is all there is
+                    doc = Document.from_bytes(stores[id(doc)].live()) if id(doc) in stores else doc
+                fork = fork or any(ln.key == "forkafterauthentication" for ln in doc.lines)
             data = probe_config(self.store.live(), None if self.config_arg else system_config(), fork)
             scratch = scratch_dir(where=folder)
             path = os.path.join(scratch, "config")
@@ -19386,7 +19403,7 @@ class App:
         out: list[str] = []
         for r in rows:
             # below the end of a group it has to say so, or it would pass for part of it
-            after = "No group" if out and out[-1] and not used else ""
+            after = "No group" if out and out[-1] else ""
             out.append("Recently used" if r.alias in used else self.section(r) or rest or after)
         return out
 
@@ -19409,6 +19426,14 @@ class App:
         self.as_saved = {doc: list(d.lines) for doc, d in docs.items()}
         have = {r.alias for r in self.rows}
         now = {id(ln): b for d in docs.values() for b in d.blocks() for ln in b.options + [b.header] if ln}
+        # a rename replaces the Host line, and that can be the only line there is
+        for b in [b for d in docs.values() for b in d.blocks() if b.header]:
+            first = b.header
+            while first and id(first) in self.heirs:
+                first = self.heirs[id(first)][0]
+            if first:
+                now.setdefault(id(first), b)
+        self.heirs = {}
         names = {}
         for b in (b for d in before for b in d.blocks()):
             gone = [p for p in b.patterns if is_concrete(p) and p not in have]
@@ -19535,7 +19560,8 @@ class App:
                         self.settled(f"A double click on a host {list(names.values())[picked]} now.", own.set(key, list(names)[picked]))
 
     def section(self, row: Row) -> str:
-        """The title a row goes under when nothing is ranked. Empty for the config's own hosts."""
+        """The title a row goes under when nothing is ranked: its group or file. Empty for the config's own hosts
+        outside any group."""
         if not row.source:
             return row.group if row.alias else SHARED
         return (f"From {tilde(row.source)}" + f", {row.group}" * bool(row.group) if row.alias else
@@ -19806,18 +19832,29 @@ class App:
         if explain:
             self.explain_failure(row)
 
+    def as_run(self, alias: str, *keys: str) -> dict[str, list[str]]:
+        """The first word of each of these settings, as the ssh that connects to alias has them.
+
+        That one reads the saved file, and only ssh knows where a Match applies. So with unsaved edits or a Match
+        that sets one of them, this asks ssh. Without, or if ssh won't say, it goes by the lines.
+        """
+        lines = [(origin.line, sure) for origin, sure in reach(self.main, self.sources, alias) if origin.line.key in keys]
+        if self.modified() or not all(sure for _, sure in lines):
+            with suppress(NotChecked, Rejected, ValueError):
+                values = self.effective(alias, saved=True).values
+                return {k: values[k][0].split()[:1] for k in keys if values.get(k)}
+        return {line.key: split_args(line.value)[:1] for line, _ in reversed(lines)}
+
     def only_forwards(self, alias: str) -> bool:
         """Whether a host has Session type none, like ssh -N."""
-        types = (split_args(origin.line.value)[:1] for origin, _ in reach(self.main, self.sources, alias) if origin.line.key == "sessiontype")
-        return [t.lower() for t in next(types, [])] == ["none"]
+        return [t.lower() for t in self.as_run(alias, "sessiontype").get("sessiontype", [])] == ["none"]
 
     def may_flash(self, alias: str) -> int:
         """A session shorter than this many seconds likely said something and hung up. Going back would wipe that.
 
         More for a git server or a remote command, there could be a passphrase to type first.
         """
-        got = {origin.line.key: split_args(origin.line.value)[:1] for origin, _ in
-               reversed(reach(self.main, self.sources, alias))}
+        got = self.as_run(alias, "user", "remotecommand")
         return 60 if got.get("user") == ["git"] or got.get("remotecommand", ["none"]) != ["none"] else 5
 
     @contextmanager
@@ -19989,7 +20026,8 @@ class App:
         return [p for p in dict.fromkeys(full) if os.path.isfile(p) or os.path.isfile(p + ".pub")]
 
     def pick_install(self, alias: str, own: list[str]) -> str | None:
-        """Ask which key, the host's own first. None if they back out or there's nothing to pick from."""
+        """Ask which key, the host's own first, or a path, or to make a new one. Doesn't ask if the only key there is
+        isn't the host's. None if they back out."""
         found = [k for k in find_keys(os.path.expanduser("~/.ssh")) if k.path not in own]
         if not own and len(found) == 1:
             return found[0].path

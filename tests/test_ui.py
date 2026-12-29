@@ -121,7 +121,8 @@ class ListTests(UiCase):
 
     @since(8, 7)  # SessionType is from then
     def test_ctrl_c_ends_a_tunnel(self):
-        for more, asks in (("  SessionType none\n", False), ("", True)):  # a connection that hangs is worth explaining
+        # a connection that hangs is worth explaining, and a Match for another host makes it no tunnel
+        for more, asks in (("  SessionType none\n", False), ("", True), ("\nMatch host other\n  SessionType none\n", True)):
             t = self.start("Host bastion\n  HostName h\n" + more, FAKE_DO="trap 'exit 255' INT; echo tunnel up; while :; do sleep 0.1; done")
             t.send("\r")
             t.until(lambda: b"tunnel up" in t.out, "ssh didn't start")
@@ -159,7 +160,18 @@ class ListTests(UiCase):
     def test_how_long_is_short(self):
         app = mock.Mock(sources=[], main=doc("Host hub\n  User git\nHost up\n  RemoteCommand uptime\nHost web up2\n  User git2\n"
                                          "  RemoteCommand none\n"))
+        app.as_run, app.modified.return_value = lambda *a: m.App.as_run(app, *a), False
         self.assertEqual([m.App.may_flash(app, n) for n in ("hub", "up", "web", "other")], [60, 60, 5, 5])
+        app.effective.assert_not_called()  # the lines say it all
+        # ssh reads the saved file, so with unsaved edits only ssh knows. And only ssh knows where a Match applies
+        app.modified.return_value, app.effective.return_value = True, mock.Mock(values={"user": ["me"]})
+        self.assertEqual(m.App.may_flash(app, "hub"), 5)
+        app.modified.return_value, app.main = False, doc("Host a\n  HostName h\nMatch host b\n  User git\n  SessionType none\n")
+        self.assertEqual((m.App.may_flash(app, "a"), m.App.only_forwards(app, "a")), (5, False))
+        app.effective.return_value = mock.Mock(values={"user": ["git"], "sessiontype": ["none"]})
+        self.assertEqual((m.App.may_flash(app, "b"), m.App.only_forwards(app, "b")), (60, True))
+        app.effective.side_effect = m.NotChecked("no ssh")  # then the lines are the best guess
+        self.assertEqual(m.App.may_flash(app, "b"), 60)
 
     def test_ctrl_c_stops_ssh_only(self):
         t = self.start(FAKE_DO="echo ready; exec sleep 20")

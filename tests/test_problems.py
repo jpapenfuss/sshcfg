@@ -564,6 +564,44 @@ class LookTests(Case):
         found.fix.change(d)
         self.assertIn("Host a\n  HostName h\n  ProxyCommand none\nHost *\n", d.to_bytes().decode())
 
+    @staticmethod
+    def app(text: str) -> Any:
+        """Just enough of an App to look for mistakes in a config."""
+        app = m.App.__new__(m.App)
+        app.doc, app.away, app.sources, app.problems = doc(text), None, [], []
+        app.asked, app.old, app.locks, app.rows = set(), set(), {}, []
+        return app
+
+    def test_no_jump_host_is_in_the_list(self):
+        # what P shows, ProxyJump has a row in the form and still has to get there
+        app = self.app("Host a\n  HostName h\n  ProxyJump none\n")
+        for old, there in ((True, True), (False, False)):
+            with mock.patch.object(m, "jumps_to_none", return_value=old):
+                self.assertEqual("jumps through a host called none" in [f.what for f in app.mistakes()], there)
+
+    def test_the_list_only_looks_again_after_a_change(self):
+        app = self.app("Host a\n  HostName h\n  ProxyJump a\n")
+        app.undos, app.redos, app.layers, app.scr = [], [], [], mock.Mock(getmaxyx=lambda: (24, 80))
+
+        def looks(*keys: Any, **does: Any) -> int:
+            """How often P goes through the config when these keys are pressed in it."""
+            with mock.patch.object(app, "mistakes", wraps=app.mistakes) as look, \
+                    mock.patch.object(app, "menu", side_effect=[(0, k) for k in (*keys, m.ESC)]), \
+                    mock.patch.multiple(app, create=True, save=mock.DEFAULT, undo=mock.DEFAULT, redo=mock.DEFAULT,
+                                        open_place=mock.DEFAULT, message=mock.DEFAULT, **does):
+                app.show_problems()
+            return look.call_count
+        self.assertEqual(looks(), 1)
+        self.assertEqual(looks("x", "?", m.curses.KEY_RESIZE, "f", "j"), 1)  # that one has no fix, so F only says so
+        for key in ("s", "u", m.REDO, "\r", " "):
+            self.assertEqual(looks("x", key, "x"), 2, key)
+
+        def new_rows(*_: Any) -> tuple[int, str]:
+            """A key in the list that ends with other rows, like a Ctrl-C that saved."""
+            app.rows = []
+            return 0, "x"
+        self.assertEqual(looks(menu=mock.Mock(side_effect=lambda *a, **k: new_rows() if app.menu.call_count < 3 else (0, m.ESC))), 3)
+
     def test_unedited_copy(self):
         f = self.one("Host a\n  HostName h\n  User x\nHost b\n  user x\n  hostname h\n")
         self.assertEqual((f.where, f.places[0].key), ("a, b", "hostname"))
@@ -732,6 +770,16 @@ class ScreenTests(EditCase):
         t.send("\r", "Which one?")
         t.send("\r", "> Port 5")
         self.assertIn("Top of file", t.redraw())
+
+    def test_back_on_the_one_they_opened(self):
+        # the same finding in two files reads the same, but for the line under the list
+        inc = write(os.path.join(self.home, "work"), "Host *\n  ForwardAgent yes\n")
+        t = self.start(f"Include {inc}\n\nHost a\n  HostName h\n\nHost *\n  ForwardAgent yes\n")
+        t.send("p", "Worth a look")
+        t.send("j", "Defaults, line 2 of ~/work")
+        t.send("\r", "> Forward agent")
+        t.send("\x1b", "Enter go to it")
+        self.assertIn("Defaults, line 2 of ~/work", t.redraw())
 
     def test_nothing_wrong(self):
         t = self.start("Host a\n  Port 5\n")
