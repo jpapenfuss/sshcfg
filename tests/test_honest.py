@@ -206,6 +206,16 @@ class ScreenTests(EditCase):
         t.send("\r", "leads back here")
         self.assertEqual(t.connects(), [])
 
+    def test_a_circle_goes_by_the_saved_file(self):
+        text = "Host a\n  HostName h\n  ProxyCommand ssh -W %h:%p a\n"
+        t = self.edit("a", text)
+        self.pick(t, "Proxy command", "x")
+        t.wait_for("unsaved changes")
+        t.send("\x1b", "Q quit")
+        t.send("\r", "Save first?")
+        t.send("n", "leads back here")  # ssh would read the file, and that still has it
+        self.assertEqual((t.connects(), self.text()), ([], text))
+
     def test_a_wildcard_alias_gains_something(self):
         t = self.start("Host db-*\n  User postgres\n")
         t.send("a", "New host")
