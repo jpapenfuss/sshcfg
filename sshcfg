@@ -4287,8 +4287,8 @@ def suggest_alias(doc: Document, login: Login, taken: set[str]) -> str:
 
 
 def leads_to(row: Row) -> str:
-    """The address a row connects to, in lowercase. Without a HostName that's the alias."""
-    return (row.hostname or row.alias or "").replace("%h", row.alias or "").lower()
+    """The address a row connects to, in lowercase and with a % still doubled. Without a HostName that's the alias."""
+    return re.sub("%(.)", lambda m: (row.alias or "") if m[1] == "h" else m[0], row.hostname or row.alias or "").lower()
 
 
 def find_login(rows: list[Row], login: Login) -> Row | None:
