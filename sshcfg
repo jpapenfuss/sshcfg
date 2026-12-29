@@ -9516,14 +9516,17 @@ def _sync(folder: str) -> None:
 
 
 def _dress(temp: str, path: str, mode: int) -> None:
-    """Give the new version of a file the mode and the group of the one it replaces. mode is from _new_mode()."""
+    """Give the new version of a file the mode and the group of the one it replaces. mode is from _new_mode(), or the old one's.
+
+    Without the group it's not for whoever has the folder's group instead.
+    """
     if mode & 0o070:
         try:
             group = os.stat(path).st_gid
             if os.stat(temp).st_gid != group:
                 os.chown(temp, -1, group)
-        except OSError:  # gone, or a group we aren't in. Then it's not for whoever has the folder's
-            mode &= 0o707 if not mode & 0o004 else 0o777
+        except OSError:  # gone, or a group we aren't in. A save taken back can have the bit to write
+            mode &= 0o707 if not mode & 0o004 else 0o757
     os.chmod(temp, mode)
 
 
