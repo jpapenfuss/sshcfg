@@ -9,7 +9,7 @@ import unittest
 from typing import Any
 from unittest import mock
 
-from helpers import doc, load, write
+from helpers import doc, load, since, write
 from test_edit import EditCase
 from test_failed import START, FailedCase
 from test_ui import UiCase
@@ -172,12 +172,14 @@ class EffectiveTests(unittest.TestCase):
             ours, theirs = self.forwards(f"{match}\n  ForwardAgent no\nHost a\n  ForwardAgent yes\n")
             self.assertEqual((ours, theirs), (["yes"], "yes"), match)
 
+    @since(8, 2)  # a path there is that new
     def test_a_no_before_a_path(self):
         # ssh -G shows the path, and doesn't forward
         for no in ("no", "No", '"no"', "false"):
             ours, theirs = self.forwards(f"Host a\n  ForwardAgent {no}\nHost *\n  ForwardAgent /tmp/agent.sock\n")
             self.assertEqual((ours, theirs), (["no"], "/tmp/agent.sock"), no)
 
+    @since(8, 2)  # a path there is that new
     def test_a_path(self):
         self.assertEqual(self.forwards("Host a\n  ForwardAgent /tmp/agent.sock\nHost *\n  ForwardAgent no\n")[0],
                          ["/tmp/agent.sock"])
