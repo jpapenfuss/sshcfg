@@ -5202,6 +5202,8 @@ def _origins(lines: list[tuple[Origin, bool]], values: dict[str, list[str]], nam
                 here.append(mine[0])
             else:
                 named = [o for o in mine if value in split_args(o.line.value)]
+                # the second time ssh lists a value it's from the next line that has it
+                named = named[min(got[:n].count(value), len(named) - 1):]
                 # ssh rewrites forwards, so those only go by position
                 here.append(named[0] if named else mine[n] if len(mine) == len(got) and alone[key] == got else None)
         found[key] = here
