@@ -1277,12 +1277,15 @@ def alias_error(alias: str) -> str | None:
 
 
 def odd_character(alias: str) -> str:
-    """The first character that makes ssh refuse to connect to a name, "" without one. OpenSSH does that since 9.6."""
+    """The first character that makes ssh refuse to connect to a name, "" without one. OpenSSH does that since 9.6.
+
+    A - only counts at the start, so "-" back means that.
+    """
     def odd(c: str) -> bool:
         """A Mac also takes some bytes of other letters for control characters, so it's fine with \u00e9 but not \u00e0."""
-        return c in "'`\"$\\;&<>|(){}" + CURLY or c.isspace() or not c.isprintable() or \
+        return c in "'`\"$\\;&<>|(){}," + CURLY or c.isspace() or not c.isprintable() or \
             sys.platform == "darwin" and any(0x80 <= b <= 0xa0 or b == 0xad for b in c.encode("utf-8", "surrogateescape"))
-    return next(filter(odd, alias), "")
+    return "-" if alias.startswith("-") else next(filter(odd, alias), "")
 
 
 def refuses_name(alias: str) -> bool:
@@ -1297,12 +1300,14 @@ def refuses_name(alias: str) -> bool:
 
 def name_character(c: str) -> str:
     """What to call one in a sentence."""
-    return "a space" if c == " " else c if c.isprintable() and c else "an invisible character" if c else "a character it doesn't take"
+    return "a space" if c == " " else "a comma" if c == "," else c if c.isprintable() and c else "an invisible character" if c else "a character it doesn't take"
 
 
 def name_refused(alias: str) -> str:
     """What to say about a host with a name ssh won't take."""
-    return f"ssh refuses to connect to a name with {name_character(odd_character(alias))} in it. Rename {alias} with E."
+    c = odd_character(alias)
+    return f"ssh refuses to connect to a name {'that starts with -' if c == '-' else f'with {name_character(c)} in it'}. " \
+        f"Rename {alias} with E."
 
 
 def insert_index(doc: Document, alias: str) -> int:
@@ -6071,7 +6076,8 @@ def _find_names(s: Survey) -> Iterator[Finding]:
 
             def unquote(doc: Document, i: int = b.index, names: list[str] = plain) -> None:
                 set_patterns(doc, doc.blocks()[i], names)
-            yield Finding(True, name, f"has {name_character(odd_character(bad))} in its alias",
+            yield Finding(True, name, "has - at the start of its alias" if odd_character(bad) == "-" else
+                          f"has {name_character(odd_character(bad))} in its alias",
                           "Those are curly quotes, ssh takes them as part of the name." if plain != b.patterns else
                           "A Mac's ssh refuses to connect to a name with that letter in it. Rename it." if odd_character(bad).isalpha() else
                           "ssh refuses to connect to a name like that since OpenSSH 9.6. Rename it.", place,
