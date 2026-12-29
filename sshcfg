@@ -12911,8 +12911,8 @@ class App:
         was are the lines before undo.
         """
         values = [_decode(ln, _rules(ln.key)[0]) for ln in line_diff(was, self.doc.lines)[0] if ln.key == "identityfile"]
-        files = {v for v in values if os.path.expanduser(v) in self.made}
-        return f" The key file{'s stay' if files - {values[0]} else ' stays'}." if files else ""
+        files = {os.path.expanduser(v) for v in values} & self.made
+        return f" The key file{'s are' if len(files) > 1 else ' is'} still on disk." if files else ""
 
     def step_forward(self, steps: int = 1) -> None:
         """step_back() the other way."""
