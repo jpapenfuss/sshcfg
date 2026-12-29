@@ -2630,15 +2630,22 @@ class MovePlan:
         return parts, new
 
 
-def join_group(doc: Document, alias: str, group: int) -> bool:
+def join_group(doc: Document, alias: str, group: int, closed: bool = False) -> bool:
     """Move a host that was just added to the end of a group, -1 for above all groups.
 
+    closed is for the hosts in no group below that group's "end of" heading instead.
     False if it had to stay where it is, because something above that group would beat it.
     """
     plan = MovePlan(doc, {next(b.index for b in doc.blocks() if alias in b.patterns)})
-    at = plan.end_of(group)
+    if closed:
+        low = next(i + 1 for i, p in enumerate(plan.anchors) if p.kind == "close" and p.group == group)
+        high = next((i for i in range(low, len(plan.anchors)) if plan.anchors[i].kind == "heading"), len(plan.anchors))
+        at = max((i + 1 for i in range(low, high) if plan._is_host(plan.anchors[i])), default=low)
+        there = list(range(low, high + 1))
+    else:
+        at, there = plan.end_of(group), [n for n in range(plan.start + 1) if plan.group_at(n) == group]
     if at > plan.start:  # it's as far down as it can be
-        at = max((n for n in range(plan.start + 1) if plan.group_at(n) == group), default=-1)
+        at = max((n for n in there if n <= plan.start), default=-1)
     if at < 0:
         return False
     doc.lines[:] = plan.take(at)
@@ -13681,8 +13688,8 @@ class App:
         """Ask for an alias or a whole ssh command, until one works or they back out. Then open the new host's form."""
         name = ""
         while True:
-            group = self.group_here()
-            into = [fit(group_titles(self.doc)[group], 20)] if group is not None and group >= 0 else []
+            here = self.group_here()
+            into = [fit(group_titles(self.doc)[here[0]], 20)] if here and here[0] >= 0 and not here[1] else []
             into += [fit(self.file_name(self.doc), 30)] if self.away else []
             where = f" in {', '.join(into)}" if into else ""
             name = self.prompt(f"New host{where}: alias, a short name you make up", name, "Alias",
@@ -14071,25 +14078,32 @@ class App:
 
     # order and groups
 
-    def group_here(self) -> int | None:
+    def group_here(self) -> tuple[int, bool] | None:
         """Where a new host belongs going by the highlighted one: its group's number, -1 for above all groups.
 
-        None if there's nothing to go by.
+        With True it's in no group, below the "end of" heading of that one. None if there's nothing to go by.
         """
         row = self.focus
         if not row or row.doc is not self.doc or not row.alias or not any(r.group for r in self.rows if r.doc is self.doc):
             return None
-        return next((p.group for p in split_parts(self.doc) if p.block and p.block.header is row.block.header), None)
+        closed = -1
+        for part in split_parts(self.doc):
+            if part.kind in ("heading", "close"):
+                closed = part.group if part.kind == "close" else -1
+            elif part.block and part.block.header is row.block.header:
+                return (closed, True) if part.group < 0 <= closed else (part.group, False)
+        return None
 
     def in_group(self, change: Change, *names: str) -> Change:
         """The edit that adds these hosts, and then puts them in the group they're in now."""
-        group = self.group_here()
+        here = self.group_here()
 
         def both() -> None:
             """Add them, then move them one by one, so they keep their order."""
             change()
+            group, closed = here or (-1, False)
             for name in names:
-                if group is not None and not join_group(self.doc, name, group) and group >= 0:
+                if here and not join_group(self.doc, name, group, closed) and group >= 0 and not closed:
                     self.message(f"{name} isn't in {group_titles(self.doc)[group]}: a wildcard or Match above that "
                                  "group could override its settings.")
         return both

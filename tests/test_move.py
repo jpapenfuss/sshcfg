@@ -328,6 +328,23 @@ class ScreenTests(BulkCase):
         self.back(t, "Q quit")
         self.assertEqual(self.saved(t), GROUPED.replace("#### LAB", "Host web9x\n\n#### LAB"))
 
+    def test_new_host_stays_below_the_end_of_a_group(self):
+        text = GROUPED.replace("#### LAB", "#### end of PROD ####\n\nHost loose\n  Port 5\n\n#### LAB")
+        t = self.start(text)
+        self.pick(t, "loose", "a")
+        t.wait_for("New host: alias")  # it's in no group
+        t.send("loose2\r", "Address")
+        self.back(t, "Q quit")
+        self.assertEqual(self.saved(t), text.replace("#### LAB", "Host loose2\n\n#### LAB"))
+
+    def test_new_host_above_all_groups(self):
+        text = GROUPED.replace("#### LAB", "#### end of PROD ####\n\nHost loose\n  Port 5\n\n#### LAB")
+        t = self.marked("a", text)  # on jump
+        t.wait_for("New host: alias")
+        t.send("jump2\r", "Address")
+        self.back(t, "Q quit")
+        self.assertEqual(self.saved(t), text.replace("#### PROD", "Host jump2\n\n#### PROD"))
+
     def test_filter(self):
         t = self.marked("/group:prod\t", GROUPED)
         t.wait_for("Esc show all")
