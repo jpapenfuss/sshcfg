@@ -6551,7 +6551,8 @@ def _find_risks(s: Survey) -> Iterator[Finding]:
         said = _decode(line, "single")
         if said.lower() not in ("yes", "no", "true", "false") and not re.match(r"[$/~%]", said):
             yield Finding(True, s.spots([line]), f"{_setting(line)} is neither yes nor no",
-                          "ssh takes anything else for the path of an agent's socket, and there's none by that name.",
+                          "ssh takes anything else for the path of an agent's socket, and looks for it in the folder it's "
+                          "started from. For a socket, write the full path.",
                           [s.place(line)], Fix("turns it off", f"{_label(line)} is off now", _swap(line, "no")))
             continue
         if s.broad(line) and _decode(line, "single").lower() not in ("no", "false"):
