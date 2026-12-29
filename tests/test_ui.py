@@ -216,7 +216,7 @@ class ListTests(UiCase):
     def test_signals_clean_up(self):
         for sig in (signal.SIGHUP, signal.SIGTERM):
             t = self.start()
-            self.assertEqual(len(self.temps()), 1)
+            self.assertEqual(self.temps(), [])  # only once there's an edit
             os.kill(t.pid, sig)
             self.assertEqual(t.wait_exit(), 128 + sig)
             self.assertEqual(self.temps(), [])

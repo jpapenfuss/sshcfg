@@ -1,4 +1,4 @@
-"""Drives without locks: a lease next to the working copy says who has it open."""
+"""Drives without locks: a file next to the config says who is editing, and nobody else gets to until it's gone."""
 from __future__ import annotations
 
 import errno
@@ -13,15 +13,24 @@ from typing import Any
 from unittest import mock
 
 import helpers
-from helpers import SCRIPT, doc, load, write
+from helpers import SCRIPT, Tui, doc, load, write
 from test_edit import EditCase
-from test_saving import SaveCase, read
+from test_saving import SaveCase, no_root, read
 
 m = load()
+LOCK = ".config.sshcfg.lock"
+THEIRS = {"user": "dana", "machine": "laptop", "boot": "x", "pid": 1, "started": "", "token": "aaaaaaaa", "id": "1"}
 
 
 def no_locks() -> Any:
     return mock.patch.object(m.fcntl, "flock", side_effect=OSError(errno.ENOTSUP, "Operation not supported"))
+
+
+def lease(folder: str, quiet: float = 0, **said: object) -> str:
+    """Somebody else's, last renewed that many seconds ago."""
+    path = write(os.path.join(folder, LOCK), json.dumps({**THEIRS, **said}), 0o644)
+    os.utime(path, (time.time() - quiet,) * 2)
+    return path
 
 
 class LeaseCase(SaveCase):
@@ -31,176 +40,228 @@ class LeaseCase(SaveCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.addCleanup(m.Lease.held.clear)
+        self.lock = os.path.join(self.dir, LOCK)
 
-    def open(self, text: str = "Host b\n", path: str = "") -> m.Store:
-        s = self.store(*[path] * bool(path))
+    def edited(self, text: str = "Host b\n") -> m.Store:
+        """A session with an edit."""
+        s = self.store()
         s.write(doc(text))
         return s
 
-    def edit_lease(self, s: m.Store, quiet: float = 0, **said: object) -> None:
-        """Make it another machine's, last renewed that long ago."""
-        m.Lease.held.clear()
-        path = s.lease.path
-        said = {**json.loads(read(path)), "boot": "another", "machine": "laptop", **said}
-        with open(path, "w") as f:
-            json.dump(said, f)
-        os.utime(path, (time.time() - quiet,) * 2)
-
-    def look(self) -> tuple[m.Store, list[m.Leftover], bool, list[str]]:
-        """What another session finds."""
-        s = self.store()
-        found, busy, unsure = s.leftovers()
-        s.close()  # or the next look finds this one
-        return s, found, busy, unsure
-
     def files(self) -> list[str]:
         return sorted(os.listdir(self.dir))
+
+    def held(self, s: m.Store) -> m.Holder:
+        """An edit has to fail. Returns who's in the way."""
+        with self.assertRaises(m.Held) as e:
+            s.write(doc("Host mine\n"))
+        return e.exception.who
 
 
 class LeaseTests(LeaseCase):
     def test_none_where_locks_work(self):
         mock.patch.stopall()
         with mock.patch.object(m.fcntl, "flock"):
-            s = self.open()
-        self.assertIsNone(s.lease)
-        self.assertEqual([n for n in self.files() if "lease" in n], [])
+            self.edited()
+        self.assertFalse(os.path.exists(self.lock))
 
-    def test_private_and_gone_after_closing(self):
-        s = self.open()
-        self.assertEqual(os.stat(s.lease.path).st_mode & 0o777, 0o600)
-        s.close()
+    def test_only_while_there_are_edits(self):
+        s = self.store()
+        s.rest()
+        self.assertEqual(self.files(), ["config"])
+        s.write(doc("Host b\n"))
+        self.assertTrue(os.path.exists(self.lock))
+        s.write(doc("Host a\n"))  # undone
+        s.rest()
+        self.assertEqual(self.files(), ["config"])
+        s.write(doc("Host b\n"))
+        s.rest()  # not with edits in it
+        self.assertTrue(os.path.exists(self.lock))
+        os.unlink(s.save(doc("Host b\n")))
+        s.rest()
         self.assertEqual(self.files(), ["config"])
         self.assertEqual(m.Lease.held, [])
 
-    def test_running_here(self):
-        other = self.open()
-        self.assertEqual(self.look()[1:], ([], True, []))
-        os.utime(other.lease.path, (1, 1))  # stopped with ctrl-z since yesterday, and still there
-        self.assertEqual(self.look()[1:], ([], True, []))
+    def test_everybody_can_read_it(self):
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        self.edited()
+        self.assertEqual(os.stat(self.lock).st_mode & 0o777, 0o644)
+        said = json.loads(read(self.lock))
+        self.assertEqual((said["pid"], said["user"]), (os.getpid(), m.user_name(os.geteuid())))
 
-    def test_died_here(self):
-        dead = self.open()
-        child = subprocess.Popen(["true"])
-        child.wait()
-        said = json.loads(read(dead.lease.path))
-        for change in ({"pid": child.pid}, {"started": "another time"}):
-            with self.subTest(change):
-                with open(dead.lease.path, "w") as f:
-                    json.dump({**said, **change}, f)
-                _, found, busy, unsure = self.look()
-                self.assertEqual(([f.data for f in found], [f.who.quiet for f in found], busy, unsure), ([b"Host b\n"], [0], False, []))
+    def test_somebody_else_is_editing(self):
+        """Another user on another machine, that's what this is for."""
+        s = self.store()
+        lease(self.dir)
+        who = self.held(s)
+        self.assertEqual((who.state, who.who(), who.machine), ("here", "dana", "laptop"))
+        self.assertEqual(json.loads(read(self.lock))["user"], "dana")
+        with self.assertRaises(m.Held):
+            s.save(doc("Host mine\n"))
+        self.assertEqual(read(self.path), "Host a\n")
 
-    def test_left_with_edits(self):
-        s = self.open()
-        self.assertTrue(s.leave())
-        self.assertEqual([f.data for f in self.look()[1]], [b"Host b\n"])
+    def test_loading_what_they_saved_is_fine(self):
+        s = self.store()
+        lease(self.dir)
+        s.write(doc("Host theirs\n"), loading=True)
 
-    def test_elsewhere(self):
-        """Three missed renewals are fine, after that somebody gets asked."""
-        s = self.open()
-        for quiet, there in ((0, True), (115, True), (-500, True), (130, False), (90000, False)):
-            with self.subTest(quiet):
-                self.edit_lease(s, quiet)
-                _, found, busy, unsure = self.look()
-                self.assertEqual((busy, len(found), unsure), (there, int(not there), []))
-                for f in found:
-                    self.assertEqual((f.who.machine, f.who.quiet >= 120), ("laptop", True))
-        self.assertTrue(os.path.exists(s.copy))
-
-    def test_age_goes_by_the_drives_clock(self):
-        s = self.open()
-        self.edit_lease(s)
-        with mock.patch.object(m.time, "time", return_value=time.time() + 5000):
-            self.assertTrue(self.look()[2])
-
-    def test_cant_tell_the_time_there(self):
-        s = self.open()
-        self.edit_lease(s, 5000)
-        with mock.patch.object(m.Lease, "now", return_value=None):
-            self.assertEqual(self.look()[1:], ([], False, [s.copy]))
-
-    def test_no_edits_to_ask_about(self):
-        """Nobody gets asked, and it stays for a while in case that one is only asleep."""
-        s = self.open("Host a\n")
-        self.edit_lease(s, 5000)
-        self.assertEqual(self.look()[1:], ([], False, []))
-        self.assertTrue(os.path.exists(s.copy))
-        self.edit_lease(s, 8 * 86400)
-        self.assertEqual(self.look()[1:], ([], False, []))
-        self.assertFalse(os.path.exists(s.copy) or os.path.exists(s.lease.path))
-
-    def test_older_version_or_junk(self):
-        s = self.open()
-        for text in ("", "[]", "{}", '{"boot": 1, "pid": "x"}', "nope"):
-            with self.subTest(text):
-                m.Lease.held.clear()
-                write(s.lease.path, text, 0o600)
-                self.assertEqual(self.look()[1:], ([], False, [s.copy]))
-        os.unlink(s.lease.path)
-        self.assertEqual(self.look()[1:], ([], False, [s.copy]))
+    def test_another_of_ours(self):
+        self.edited()
+        self.assertEqual(self.held(self.store()).who(), m.ANOTHER_SSHCFG_OF_YOURS)
 
     def test_locks_work_only_for_us(self):
-        """The other machine couldn't lock it, so getting the lock here means nothing."""
-        s = self.open()
-        self.edit_lease(s)
+        """The other machine has none on this drive, so its file counts here too."""
+        lease(self.dir)
         with mock.patch.object(m.fcntl, "flock"):
-            self.assertEqual(self.look()[1:], ([], True, []))
+            self.held(self.store())
 
-    def test_woke_up_while_they_were_asked(self):
-        s = self.open()
-        self.edit_lease(s, 5000)
-        mine, (old,), _, _ = self.look()
-        os.utime(s.lease.path)
-        mine.forget(old)
-        self.assertEqual(read(s.copy), "Host b\n")
+    def test_three_missed_renewals_are_fine(self):
+        s = self.store()
+        for quiet, state in ((0, "here"), (115, "here"), (-500, "here"), (130, "silent"), (90000, "silent")):
+            with self.subTest(quiet):
+                lease(self.dir, quiet)
+                self.assertEqual(self.held(s).state, state)
 
-    def test_woke_up_after_somebody_decided(self):
-        s = self.open()
-        said = read(s.lease.path)
-        self.edit_lease(s, 5000)
-        mine, (old,), _, _ = self.look()
-        mine.forget(old)
-        self.assertFalse(os.path.exists(s.copy))
-        self.assertFalse(s.taken)
-        s.write(doc("Host c\n"))
-        self.assertTrue(s.taken)
-        self.assertEqual((read(s.copy), read(s._base(s.copy))), ("Host c\n", "Host a\n"))
-        self.assertNotEqual(read(s.lease.path), "")
-        self.assertEqual(json.loads(said)["pid"], json.loads(read(s.lease.path))["pid"])
-        self.assertEqual(self.look()[1:], ([], True, []))
+    def test_age_goes_by_the_drives_clock(self):
+        s = self.store()
+        lease(self.dir)
+        with mock.patch.object(m.time, "time", return_value=time.time() + 5000):
+            self.assertEqual(self.held(s).state, "here")
 
-    def test_somebody_cleaned_up_only_the_lease(self):
-        s = self.open()
-        os.unlink(s.lease.path)
-        s.write(doc("Host c\n"))
-        self.assertFalse(s.taken)
-        self.assertTrue(os.path.exists(s.lease.path))
+    def test_take_over(self):
+        s = self.store()
+        lease(self.dir, 500)
+        s.reserve(self.held(s))
+        s.write(doc("Host mine\n"))
+        self.assertEqual(json.loads(read(self.lock))["pid"], os.getpid())
+        self.assertEqual([n for n in self.files() if "lock-" in n], [])
 
-    def test_orphans_go(self):
-        old, new = (os.path.join(self.dir, f".config.sshcfg.lease-{n * 8}") for n in "ab")
-        for path in (old, new):
-            write(path, "{}", 0o600)
-        os.utime(old, (1, 1))
-        self.look()
-        self.assertEqual((os.path.exists(old), os.path.exists(new)), (False, True))
-        os.utime(new, (1, 1))
-        m.Store.traces(self.path, {})
-        self.assertFalse(os.path.exists(new))
+    def test_too_late_to_take_over(self):
+        for change in ({}, {"id": "2", "user": "kim"}):
+            with self.subTest(change):
+                s = self.store()
+                lease(self.dir, 500)
+                who = self.held(s)
+                lease(self.dir, 0, **change)
+                with self.assertRaises(m.Held):
+                    s.reserve(who)
+                self.assertEqual(json.loads(read(self.lock)), {**THEIRS, **change})
+
+    def test_only_one_takes_over(self):
+        """The slower one looked before the faster one was done, and must not remove the new one."""
+        lease(self.dir, 500)
+        who = m.Lease.holder(self.lock)
+        first = m.Lease.take(self.lock, anyway=who)
+        m.Lease._clear(self.lock, who)
+        self.assertEqual(read(self.lock).encode(), first.said)
+
+    def test_many_at_once(self):
+        got, start = [], threading.Barrier(8)
+
+        def grab() -> None:
+            start.wait()
+            try:
+                got.append(m.Lease.take(self.lock))
+            except m.Held:
+                pass
+        threads = [threading.Thread(target=grab) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(len(got), 1)
+
+    def test_died_here(self):
+        """The process is gone, so there's no need to wait or to ask."""
+        child = subprocess.Popen(["true"])
+        child.wait()
+        for change in ({"pid": child.pid, "started": ""}, {"pid": os.getpid(), "started": "another time"}):
+            with self.subTest(change):
+                s = self.store()
+                lease(self.dir, 0, boot=m.this_boot(), **change)
+                s.write(doc("Host mine\n"))
+                s.close()
+
+    def test_stopped_here(self):
+        """With ctrl-z since yesterday, and it's still there."""
+        self.edited()
+        os.utime(self.lock, (1, 1))
+        self.assertEqual(self.held(self.store()).state, "here")
+
+    def test_woke_up_after_somebody_took_over(self):
+        s = self.edited()
+        lease(self.dir)
+        self.assertEqual(self.held(s).user, "dana")
+        with self.assertRaises(m.Held):
+            s.save(doc("Host b\n"), b"Host a\n")
+        s.close()
+        self.assertEqual(json.loads(read(self.lock)), THEIRS)
+
+    def test_junk_counts_until_its_old(self):
+        s = self.store()
+        for text in ("", "[]", "{}", '{"boot": 1, "pid": "x"}', "nope", "[" * 5000):
+            with self.subTest(text[:20]):
+                write(self.lock, text)
+                self.assertEqual(self.held(s).state, "here")
+                os.utime(self.lock, (1, 1))
+                self.assertEqual(self.held(s).state, "silent")
+
+    def test_no_control_characters_from_others(self):
+        lease(self.dir, user="\x1b[31mdana\n", machine="x" * 5000)
+        who = self.held(self.store())
+        self.assertNotIn("\x1b", who.who())
+        self.assertLess(len(who.machine), 61)
+
+    @no_root
+    def test_one_we_cant_read(self):
+        path = lease(self.dir)
+        os.chmod(path, 0)
+        self.assertEqual(self.held(self.store()).state, "here")
+
+    def test_links_and_fifos(self):
+        s = self.store()
+        other = write(os.path.join(self.dir, "other"), "mine")
+        for make in (lambda: os.symlink(other, self.lock), lambda: os.mkfifo(self.lock)):
+            make()
+            self.held(s)
+            os.unlink(self.lock)
+        self.assertEqual(read(other), "mine")
+
+    def test_leftovers(self):
+        s = self.edited()
+        self.assertEqual(self.store().leftovers(), ([], True))
+        s._unlock()
+        s.release_lease()  # died, and somebody cleared the file
+        found, busy = self.store().leftovers()
+        self.assertEqual(([f.data for f in found], busy), ([b"Host b\n"], False))
+        for f in found:
+            s.release(f)
+
+    def test_quit_with_edits_kept(self):
+        self.assertTrue(self.edited().leave())
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_somebody_just_starting(self):
+        """It has a copy for a moment, and asks about Match exec with it."""
+        s = self.store()
+        self.assertEqual(self.store().leftovers(), ([], False))
+        self.assertTrue(os.path.exists(s.copy))
 
     def test_renewed_while_the_main_thread_is_busy(self):
         with mock.patch.object(m.Lease, "EVERY", 0.05):
-            s = self.open()
-            os.utime(s.lease.path, (1, 1))
+            self.edited()
+            os.utime(self.lock, (1, 1))
             threading.Thread(target=m.Lease._keep, daemon=True).start()  # an earlier test's is asleep
             end = time.monotonic() + 10
-            while os.stat(s.lease.path).st_mtime < 1000 and time.monotonic() < end:
+            while os.stat(self.lock).st_mtime < 1000 and time.monotonic() < end:
                 time.sleep(0.02)
-        self.assertGreater(os.stat(s.lease.path).st_mtime, 1000)
+        self.assertGreater(os.stat(self.lock).st_mtime, 1000)
 
     def test_keeper_takes_no_signals(self):
         """One that lands there would end up in the main thread, right through signals_held()."""
-        self.open()
-        self.assertEqual([t.name for t in threading.enumerate()].count("lease"), 1)
+        self.edited()
+        self.assertIn("lease", [t.name for t in threading.enumerate()])
         got = []
         old = signal.signal(signal.SIGTERM, lambda *_: got.append(1))
         self.addCleanup(signal.signal, signal.SIGTERM, old)
@@ -209,6 +270,10 @@ class LeaseTests(LeaseCase):
             time.sleep(0.2)
             self.assertEqual(got, [])
         self.assertEqual(got, [1])
+
+    def test_history_doesnt_wait_for_a_lock_that_never_comes(self):
+        with mock.patch.object(m.time, "sleep", side_effect=AssertionError("waits")), m.Kept._locked(self.dir):
+            pass
 
 
 class JournalTests(LeaseCase):
@@ -225,6 +290,12 @@ class JournalTests(LeaseCase):
         write(self.path, "Host b\n")
         return m.Journal.start(s, [m.Swap(s.target, b"Host a\n", b"Host b\n", 0o600), m.Swap(other, b"Host y\n", b"Host z\n", 0o600)])
 
+    def die(self, journal: m.Journal) -> None:
+        """Its process is another one by now."""
+        said = json.loads(read(journal.lease.path))
+        m.Lease.held.clear()
+        write(journal.lease.path, json.dumps({**said, "started": "another time"}))
+
     def test_going_on(self):
         self.cut_off()
         with self.assertRaises(BlockingIOError):
@@ -234,20 +305,15 @@ class JournalTests(LeaseCase):
         journal = self.cut_off()
         os.unlink(journal.path)
         config = os.path.realpath(self.path)
-        self.assertIsNone(m.Journal.find(config))
-        self.assertTrue(os.path.exists(journal.lease.path))  # still going on
-        m.Lease.held.clear()
-        write(journal.lease.path, "{}", 0o600)
+        with self.assertRaises(BlockingIOError):  # still going on
+            m.Journal.find(config)
+        self.die(journal)
         self.assertIsNone(m.Journal.find(config))
         self.assertFalse(os.path.exists(journal.lease.path))
 
     def test_cut_off(self):
         journal = self.cut_off()
-        with open(journal.lease.path) as f:
-            said = json.load(f)
-        m.Lease.held.clear()
-        with open(journal.lease.path, "w") as f:
-            json.dump({**said, "started": "another time"}, f)
+        self.die(journal)
         found = m.Journal.find(os.path.realpath(self.path))
         self.assertEqual({s for _, s in found.states()}, {"old", "new"})
         found.settle(True)
@@ -255,62 +321,91 @@ class JournalTests(LeaseCase):
         self.assertEqual(os.listdir(os.path.dirname(journal.path)), [])
 
 
-class HistoryTests(LeaseCase):
-    def test_doesnt_wait_for_a_lock_that_never_comes(self):
-        with mock.patch.object(m.time, "sleep", side_effect=AssertionError("waits")), m.Kept._locked(self.dir):
-            pass
-
-
 class ScreenTests(EditCase):
-    def test_says_whose_edits_they_are(self):
-        for name, text in ((".config.sshcfg-aaaaaaaa", "Host web1\n  Port 99\n"), (".config.sshcfg.base-aaaaaaaa", "Host web1\n"),
-                           (".config.sshcfg.lease-aaaaaaaa", '{"machine": "laptop", "boot": "x", "pid": 1, "started": ""}')):
-            write(os.path.join(self.ssh_dir, name), text, 0o600)
-        os.utime(os.path.join(self.ssh_dir, ".config.sshcfg.lease-aaaaaaaa"), (time.time() - 310,) * 2)
-        t = self.start("Host web1\n", "Unsaved edits from")
-        t.wait_for("They're from sshcfg on laptop, last heard from 5 minutes ago")
-        t.send("c", "Your unsaved edits are back")
-        self.assertEqual([n for n in os.listdir(self.ssh_dir) if "aaaaaaaa" in n], [])
+    """The real program on a drive without locks."""
+    TEXT = "Host web1\n  Port 22\n"
 
-
-    def test_wakes_up_after_they_decided(self):
-        """Two sessions on a drive without locks. The second one takes over while the first is stopped."""
+    def setUp(self) -> None:
+        super().setUp()
         with open(SCRIPT, encoding="utf-8") as f:
             source = f.read()
-        source = source.replace('\nVERSION = ', "\ndef _none(*_): raise OSError(errno.ENOTSUP, 'none')\nfcntl.flock = _none\nVERSION = ", 1)
-        script = write(os.path.join(self.home, "nolocks"), source, 0o700)
-        with mock.patch.object(helpers, "SCRIPT", script):
-            t = self.start("Host web1\n  Port 22\n")
-            self.pick(t, "web1", "e")
-            self.pick(t, "Port")
-            self.type(t, "99")
-            t.wait_for("unsaved changes")
-            t.send("\x1b", "Q quit")
-            lease = os.path.join(self.ssh_dir, next(n for n in os.listdir(self.ssh_dir) if ".lease-" in n))
-            os.kill(t.pid, signal.SIGSTOP)
-            try:
-                with open(lease) as f:
-                    said = json.load(f)
-                write(lease, json.dumps({**said, "boot": "another"}), 0o600)
-                os.utime(lease, (time.time() - 200,) * 2)
-                other = self.start(None, "last heard from 3 minutes ago")
-                other.send("t", "Throw them away?")
-                other.send("t", "Threw the old edits away")
-                other.send("q")
-                self.assertEqual(other.wait_exit(), 0)
-                self.assertFalse(os.path.exists(lease))
-            finally:
-                os.kill(t.pid, signal.SIGCONT)
-            self.pick(t, "web1", "e")
-            self.pick(t, "Port")
-            self.type(t, "98")
-            t.wait_for("Another sshcfg brought back these edits or threw them away")
-            t.send("\x1b", "Q quit")
-            t.send("s", "Save these changes?")
-            t.send("y", "Saved")
-            self.assertIn("Port 98", self.text())
-            t.send("q")
-            self.assertEqual((t.wait_exit(), self.temps()), (0, []))
+        none = "\ndef _none(*_): raise OSError(errno.ENOTSUP, 'none')\nfcntl.flock = _none\nVERSION = "
+        patch = mock.patch.object(helpers, "SCRIPT", write(os.path.join(self.home, "nolocks"), source.replace("\nVERSION = ", none, 1), 0o700))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.lock = os.path.join(self.ssh_dir, LOCK)
+
+    def port(self, t: Tui, port: str, says: str) -> None:
+        """Change it in the form, back to the list after."""
+        self.pick(t, "web1", "e")
+        self.pick(t, "Port")
+        self.type(t, port)
+        t.wait_for(says)
+
+    def back(self, t: Tui) -> None:
+        """To the list."""
+        for _ in range(5):
+            if "Q quit" in t.redraw():
+                return
+            t.send("\x1b")
+
+    def test_somebody_else_is_editing(self):
+        write(self.config, self.TEXT)
+        path = lease(self.ssh_dir)
+        t = self.start(None, "dana is editing the config on laptop.")
+        self.port(t, "99", "dana is editing the config on laptop. You can look around and connect")
+        self.back(t)
+        self.assertNotIn("unsaved changes", t.redraw())
+        os.unlink(path)  # done
+        self.port(t, "99", "unsaved changes")
+        self.back(t)
+        self.save(t)
+        t.until(lambda: not os.path.exists(self.lock), "still locked after saving")
+        self.assertIn("Port 99", self.text())
+
+    def test_take_over(self):
+        write(self.config, self.TEXT)
+        lease(self.ssh_dir, 200)
+        t = self.start(None)
+        for answer, says in (("c", "Port"), ("t", "unsaved changes")):
+            self.port(t, "99", "Take over editing the config?")
+            t.wait_for("minutes ago. It may have crashed")
+            t.send(answer, says)
+            self.back(t)
+        self.assertNotEqual(json.loads(read(self.lock))["user"], "dana")
+
+    def test_undo_after_saving_is_an_edit_too(self):
+        t = self.start(self.TEXT)
+        self.port(t, "99", "unsaved changes")
+        self.back(t)
+        self.save(t)
+        t.until(lambda: not os.path.exists(self.lock), "still locked after saving")
+        lease(self.ssh_dir)
+        t.send("u", "dana is editing the config on laptop")
+        self.assertNotIn("unsaved changes", t.redraw())
+
+    def test_wakes_up(self):
+        """Two sessions, and the second takes over while the first is stopped."""
+        t = self.start(self.TEXT)
+        self.port(t, "99", "unsaved changes")
+        self.back(t)
+        os.kill(t.pid, signal.SIGSTOP)
+        try:
+            said = json.loads(read(self.lock))
+            write(self.lock, json.dumps({**said, "boot": "another"}))
+            os.utime(self.lock, (time.time() - 200,) * 2)
+            other = self.start(None, "Take over editing the config?")  # it's one of ours, so it asks right away
+            other.send("t", "Unsaved edits from")
+            other.send("c", "Your unsaved edits are back")
+        finally:
+            os.kill(t.pid, signal.SIGCONT)
+        t.send("s", "Another sshcfg of yours is editing the config on")
+        self.assertNotIn("Port 99", self.text())
+        other.send("sy", "Saved")
+        other.until(lambda: not os.path.exists(self.lock), "still locked after saving")
+        self.assertIn("Port 99", self.text())
+        other.send("q")
+        self.assertEqual(other.wait_exit(), 0)
 
 
 if __name__ == "__main__":

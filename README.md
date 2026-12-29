@@ -520,8 +520,6 @@ If the config changed in the meantime, your edits go on top of the new version. 
 
 If it dies in the middle of saving several files, some are new and some old. Each one is whole, and a host that was moving is in both rather than in neither. The next time you open that config, sshcfg asks in the terminal whether to finish the save or take it back. What it needs for that is in `~/.local/state/sshcfg` (or `$XDG_STATE_HOME/sshcfg`) until the save is done, readable only for you. If sshcfg can't use that file, it says which one it is. Until you delete it, you can only save one file at a time.
 
-Some network drives have no file locks, and with those sshcfg can't tell a session that's still open from one that died. There it keeps a third file, `.config.sshcfg.lease-*`, with the name of the machine, and renews it every 30 seconds. After two minutes without that, the next sshcfg you open asks about the edits. If the other machine was only asleep, it still has them when it wakes up, and says so if you decided about them elsewhere.
-
 ### If something else edits the config
 
 You can open the same config in two windows, sshcfg just mentions it. When the file changes on disk, it says so at your next key or when you come back from ssh:
@@ -531,6 +529,15 @@ You can open the same config in two windows, sshcfg just mentions it. When the f
 - If both changed the same host, or ssh rejects the result, they can't be combined. You can carry on, and `S` asks before it overwrites. The backup keeps the other version.
 
 The same goes for included files, each on its own. One without any edits of yours just gets read again. In a form you only get a message. Go back to the list to deal with it.
+
+
+### If several people share it
+
+Some network drives have no file locks. Several people or machines can have the same config open there, so only one of them gets to edit at a time. With your first unsaved edit sshcfg puts `.config.sshcfg.lock` next to the config, with your user name and the machine's, readable for everybody who can read that folder. It's gone as soon as you save, undo everything or quit.
+
+While it's there, others can look around and connect, and sshcfg tells them who is editing. It renews the file every 30 seconds. After about two minutes without that, it asks the next one who wants to edit whether to take over. If your machine was only asleep, your edits are still there when it wakes up, but you can't save them until the other one is done.
+
+Where locks work, sshcfg doesn't make this file, but goes by one from another machine.
 
 ### Match exec
 
