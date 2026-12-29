@@ -74,6 +74,15 @@ class ReadTests(unittest.TestCase):
             self.assertEqual((f.kind, f.host, f.address, f.port), (kind, "web1", "10.0.0.5", "2222"), reason)
             self.assertIn(reason, words(f)[0])
 
+    def test_the_reason_counts_not_the_name(self):
+        for name in ("refused.example.com", "timed-out.lab", "no-route.lab", "notknown.example.com", "prohibited.lab"):
+            for reason, kind in (("Operation timed out", "timeout"), ("Connection refused", "refused"),
+                                 ("No route to host", "route")):
+                f = read(START + f"ssh: connect to host {name} port 22: {reason}\n")
+                self.assertEqual((f.kind, f.address, f.said), (kind, name, f"ssh: connect to host {name} port 22: {reason}"))
+        for reason in ("Name does not resolve", "Try again"):  # not everyone's resolver says "not known"
+            self.assertEqual(read(START + f"ssh: Could not resolve hostname web1: {reason}\n").kind, "name", reason)
+
     def test_name(self):
         for reason in ("nodename nor servname provided, or not known", "Name or service not known",
                        "Temporary failure in name resolution"):

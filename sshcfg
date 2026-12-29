@@ -6857,7 +6857,7 @@ def before_peer(log: str) -> str:
 
 
 def _why_unreachable(text: str) -> str:
-    """Which kind of failure an error from connecting is. Empty if it's none we know."""
+    """Which kind of failure ssh's reason for not connecting is, without the host's name. Empty if it's none we know."""
     for kind, words in (("name", r"could not resolve|not known|name resolution|no address associated"),
                         ("refused", "refused"), ("timeout", "timed out"),
                         ("route", "no route|unreachable|host is down|can't assign"),
@@ -6994,9 +6994,9 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         f.kind = "bind"
     elif m := said(r"^(?:ssh: connect to host (.*) port (\d+)|ssh: Could not resolve hostname (.*?)): (.*)$"):
         f.address, f.port = m[1] or m[3], m[2] or f.port
-        f.kind = _why_unreachable(f.said) or "other"
-    elif at and said("^channel \\d+: open failed: (.*)$"):
-        f.kind = _why_unreachable(f.said) or "other"
+        f.kind = "name" if m[3] else _why_unreachable(m[4]) or "other"  # the reason alone, the host's name is no clue
+    elif at and (m := said("^channel \\d+: open failed: (.*)$")):
+        f.kind = _why_unreachable(m[1]) or "other"
         m = re.search(r"^debug1: channel_connect_stdio_fwd: (.*):(\d+)", now, re.M)
         if m:
             f.address, f.port = m[1], m[2]
