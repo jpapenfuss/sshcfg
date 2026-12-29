@@ -3980,7 +3980,10 @@ class Login(NamedTuple):
         """user@host:port"""
         get = {k: v[0] for k, v in self.options.items()}
         host, port = get["hostname"].replace("%%", "%"), get.get("port", "22")
-        return (get["user"] + "@" if "user" in get else "") + (
+        user = get.get("user", "")
+        if "%%" in user and user_fills_in():
+            user = user.replace("%%", "%")  # literal_user() doubled it
+        return (user + "@" if "user" in get else "") + (
             host if port == "22" else f"[{host}]:{port}" if ":" in host else f"{host}:{port}")
 
 

@@ -149,6 +149,13 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(options("ssh-copy-id -i ~/.ssh/k.pub -p 23 h"),
                          {"hostname": ["h"], "port": ["23"], "identityfile": ["~/.ssh/k"]})
 
+    def test_text_shows_the_user_as_typed(self):
+        for fills, typed in ((True, "a%b"), (False, "a%b"), (False, "a%%b")):
+            with mock.patch.object(m, "user_fills_in", return_value=fills):
+                login = m.read_command(f"ssh '{typed}@h'")
+                self.assertEqual(login.options["user"], ["a%%b" if fills else typed])
+                self.assertEqual(login.text, f"{typed}@h")
+
     def test_address_given_as_an_option(self):
         login = m.read_command("ssh -o HostName=10.0.0.1 web")
         self.assertEqual((login.name, login.options), ("web", {"hostname": ["10.0.0.1"]}))
