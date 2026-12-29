@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import curses
 import os
 import unittest
+from typing import Any
+from unittest import mock
 
 from helpers import Tui, doc, load, since, write
 from test_focus import ABC, ListCase
+from test_help import Screen
 
 m = load()
 
@@ -53,6 +57,71 @@ class WordsTests(unittest.TestCase):
         for key in ("user", "localforward", "compression", "proxyjump", "proxycommand", "port"):
             values = [v for ln in m.origins(d, block, key, "web1") for v in [m._decode(ln, m._rules(key)[0])]]
             self.assertEqual(values, m.inherited(d, block, key, "web1")[0], key)
+
+
+class CostTests(unittest.TestCase):
+    """What stays the same between two keys gets worked out once. On a config with thousands of hosts it's what you wait for."""
+
+    def test_changes_screen_diffs_an_edit_once(self):
+        d = doc("".join(f"Host h{i}\n  User u\n" for i in range(9)))
+        app = m.App.__new__(m.App)
+        app.undos, app.redos, app.saved, app.doc, app.away, app.layers = [], [], 0, d, [], []
+        app.good, app.bad, app.dim = 1, 2, 3
+        for i in range(5):
+            before = list(d.lines)
+            d.lines[i * 2 + 1] = m.parse_line(f"  User u{i}\n")
+            app.undos.append(m.Step(before, [], f"User on h{i}", None, None, d))
+        change = app.undos.pop()
+        after = list(d.lines)
+        d.lines[:] = change.before
+        app.redos.append(m.Undone(change, after, (), []))
+        app.open_files, app.file_name = lambda: [], lambda d: "config"
+        seen, diffs = [], []
+
+        def menu(items: list[Any], paint: object, at: int) -> tuple[int, str]:
+            """Any key the list doesn't take makes it build the rows again."""
+            seen.append([(i.text, i.head, i.help) for i in items])
+            diffs.append(diff.call_count)
+            return at, "x" if len(seen) < 3 else m.ESC
+        app.menu = menu
+        with mock.patch.object(m, "line_diff", wraps=m.line_diff) as diff:
+            app.show_changes()
+        self.assertEqual([[text for text, _, _ in rows] for rows in seen],
+                         [["User on h4: u to u4"] + [f"User on h{i}: u to u{i}" for i in (3, 2, 1, 0)]] * 3)
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0][1][2], [[("-  User u", 2)], [("+  User u3", 1)]])
+        # only the newest ends in the lines being edited, which change in place
+        self.assertEqual(diffs, [5, 6, 7])
+
+    def test_confirm_wraps_once_per_width(self):
+        screen = Screen(lambda: None)
+        app = m.App.__new__(m.App)
+        app.scr, app.layers, app.spots, app.region, app.anchor, app.bottom, app.note = screen, [], [], (1, 20), 0, 0, ""
+        app.accent = app.dim = app.warn = 0
+        app.good, app.bad, app.h, app.v, app.corners = 1, 2, "-", "|", "++++"
+        keys = [curses.KEY_DOWN, curses.KEY_DOWN, curses.KEY_RESIZE, curses.KEY_DOWN, "y"]
+        wraps, shown = [], []
+
+        def ask(typing: bool = False) -> str | int:
+            """Paint like the real one, then the next key. The window gets narrower before the third."""
+            if len(wraps) == 2:
+                screen.cols = 50
+            screen.erase()
+            app.layers[-1].paint()
+            wraps.append(wrap.call_count)
+            shown.append(["".join(row).rstrip() for row in screen.grid])
+            return keys[len(wraps) - 1]
+        app.ask = ask
+        lines = [f"line {i} " + "word " * 20 for i in range(40)]
+        with mock.patch.object(m, "wrap", wraps=m.wrap) as wrap:
+            self.assertEqual(app.confirm("Save?", lines, {"y": "save", "n": "cancel"}), "y")
+        self.assertEqual(wraps[0], wraps[1])
+        self.assertGreater(wraps[2], wraps[1])  # another width, so it wraps again
+        self.assertEqual(wraps[2:], [wraps[2]] * 3)
+        self.assertIn("line 0 word", "\n".join(shown[0]))
+        self.assertIn("1-", "\n".join(shown[0]))
+        self.assertIn("2-", "\n".join(shown[1]))  # and it still scrolls
+        self.assertNotEqual(shown[3], shown[4])
 
 
 class HistoryCase(ListCase):

@@ -12678,6 +12678,7 @@ class App:
         footer = "  ".join(f"{key.upper()} {what}" for key, what in actions.items())
         top: int | None = None  # not known before the first draw
         page = 1
+        laid: tuple[int, int, list[tuple[str, int]]] | None = None  # the rows, and the widths they're for
 
         def folded(width: int) -> Iterator[tuple[str, int]]:
             """The lines wrapped to width, each part with its attribute."""
@@ -12687,10 +12688,13 @@ class App:
 
         def draw() -> None:
             """The box and the part of the text that fits, with a count if there's more."""
-            nonlocal top, page
+            nonlocal top, page, laid
             w = self.scr.getmaxyx()[1] - 6
-            wide = min(w, max([40, len(footer)] + [cells(part) for part, _ in folded(w)]))
-            rows = list(folded(wide))
+            if not laid or laid[0] != w:  # wrapping a long diff takes a while, and this runs for every key
+                rows = list(folded(w))
+                wide = min(w, max([40, len(footer)] + [cells(part) for part, _ in rows]))
+                laid = w, wide, rows if wide == w else list(folded(wide))
+            _, wide, rows = laid
             if len(rows) + 4 > self.region[1]:  # rather cover what's below than show it three lines at a time
                 self.region, self.anchor = (1, self.scr.getmaxyx()[0] - 1), 0
             y, x, page, width = self.box(title, len(rows), wide, footer, near=False)
@@ -13034,6 +13038,7 @@ class App:
     def show_changes(self) -> None:
         """Every change since the last save, and a way back to before any of them."""
         at = None
+        known: dict[tuple[object, ...], tuple[Item, object]] = {}  # rows from the last pass, a diff of a big file takes a while
         while True:
             entries = [(u.change, [(u.change.doc, u.change.before, u.after)] + [
                 (d, was, after) for (d, was), (_, after) in zip(u.change.others, u.others)]) for u in self.redos]
@@ -13047,8 +13052,14 @@ class App:
                 older = " U still undoes older changes." if self.undos else ""
                 self.message(f"Nothing changed since the last save.{older}")
                 return
-            items = []
+            items, last, known = [], known, {}
             for n, (change, edits) in enumerate(entries):
+                # the lists are in there too, so the ids stay theirs. The newest ends in lines that change under us
+                same = (id(change), n < undone, *(i for d, was, after in edits for i in (id(d), id(was), id(after))))
+                if same in last and not any(after is d.lines for d, _, after in edits):
+                    known[same] = last[same]
+                    items.append(last[same][0])
+                    continue
                 diff: list[Text] = []
                 for d, was, after in edits[::-1]:  # the one it's about last, that one names it
                     went, came = line_diff(was, after)
@@ -13058,6 +13069,7 @@ class App:
                 items.append(Item(in_words(change.what, went, came),
                                   "Undone, Ctrl-R redoes them" if n < undone else "Not saved yet",
                                   "What it changed", diff))
+                known[same] = items[-1], (change, edits)
             # they went back past a save and then changed something else, so that save isn't on the way anymore
             astray = self.saved <= len(self.undos) and any(
                 Document(now.get(id(d), d.lines)).to_bytes() != s.original for s, d in self.open_files())
