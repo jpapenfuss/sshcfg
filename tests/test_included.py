@@ -385,6 +385,23 @@ class MoveFileTests(IncludedCase):
         self.assertEqual(self.text(), self.full + "\n# by hand\nHost db1\n  User admin\n")
         self.assertEqual(read(self.work), "Host db2\n  Port 1\n")
 
+    def test_only_the_arrows_leave_the_file(self):
+        t = self.both("Host only\n  Port 1\n")  # one place in each file, so every step is 1
+        self.pick(t, "only", "m")
+        t.wait_for("~/work > Move only")
+        for key in ("\x1b[H", "\x1b[5~", "\x15", "\x02"):  # Home, PgUp, Ctrl-U, Ctrl-B
+            t.send(key)
+            t.settle()
+            self.assertIn("~/work > Move only", t.redraw(), repr(key))
+        t.send(ESC, "Enter connect")
+        self.pick(t, "a", "m")
+        t.wait_for("~/.ssh/config > Move a")
+        for key in ("\x1b[F", "\x1b[6~", "\x04", "\x06"):
+            t.send(key)
+            t.settle()
+            self.assertIn("~/.ssh/config > Move a", t.redraw(), repr(key))
+        t.send("j", "~/work > Move a")
+
     def test_pick_the_file(self):
         t = self.both()
         self.pick(t, "a", "mf")

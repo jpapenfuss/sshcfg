@@ -14353,9 +14353,10 @@ class App:
                     "\x15": -half, "\x04": half, curses.KEY_HOME: -len(places), curses.KEY_END: len(places),
                     "\t": next((i for i in stops if i > n), n) - n,
                     curses.KEY_BTAB: next((i for i in reversed(stops) if i < n), n) - n}.get(key)
-            if step == 1 and n + 1 == len(places) and here + 1 < len(files) and key != "\t":
+            # only one step at a time leaves the file, not Home or a page that happens to be that short
+            if key in (curses.KEY_DOWN, "j", CTRL_N, WHEEL_DOWN) and n + 1 == len(places) and here + 1 < len(files):
                 return at, curses.KEY_DOWN
-            if step == -1 and not n and here and key != curses.KEY_BTAB:
+            if key in (curses.KEY_UP, "k", CTRL_P, WHEEL_UP) and not n and here:
                 return at, curses.KEY_UP
             if step is not None:
                 at = places[max(0, min(n + step, len(places) - 1))]
