@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import io
 import itertools
 import json
 import os
@@ -198,6 +199,22 @@ class SaveTests(JournalCase):
         with mock.patch.object(m, "_read_or_none", read_or_none), mock.patch.object(m.Store, "_move", staticmethod(move)):
             self.assertRaisesRegex(m.SaveCutOff, "may be saved", self.save)
 
+    def test_journal_that_wouldnt_go_doesnt_block_the_next_save(self):
+        """Every save of several files after it failed until a restart."""
+        real = os.unlink
+
+        def fail(path: str) -> None:
+            if path == self.journal:
+                raise OSError(errno.EIO, "no")
+            real(path)
+        with mock.patch.object(os, "unlink", fail):
+            self.save()
+        self.assertEqual(self.now(), NEW)
+        self.assertEqual(self.files("journal"), [os.path.basename(self.journal)])
+        self.save()
+        self.assertEqual(self.now(), NEW)
+        self.assertEqual(self.files("journal"), [])
+
     def test_not_over_an_unfinished_one(self):
         write(self.journal, "{}")
         with self.assertRaises(m.SaveCutOff):
@@ -299,6 +316,13 @@ class KilledTests(JournalCase):
         for old in found:
             again.forget(old)
 
+    def test_no_save_over_one_that_got_cut_off(self):
+        self.cut_off(finish=1)
+        before = self.now()
+        self.assertRaisesRegex(m.SaveCutOff, "an earlier save isn't finished", self.save)
+        self.assertEqual(self.now(), before)
+        self.assertEqual([s for _, s in self.find().states()], ["new", "old", "old"])
+
     def test_somebody_elses_change_stays(self):
         for finish, want in ((True, NEW), (False, OLD)):
             self.fresh()
@@ -389,6 +413,17 @@ class KilledTests(JournalCase):
         write(path, "", 0o644)
         with self.assertRaises(PermissionError):
             self.find()
+
+    def test_a_file_that_cant_be_read_just_before_the_question(self):
+        # find() could read it a moment ago
+        journal = mock.Mock(states=mock.Mock(side_effect=PermissionError(errno.EACCES, "Permission denied", "/there/work")))
+        err = io.StringIO()
+        with mock.patch.object(m.Journal, "find", return_value=journal), mock.patch("builtins.input", return_value=""), \
+                mock.patch.object(sys, "stdout", io.StringIO()), mock.patch.object(sys, "stderr", err):
+            m.settle_save("/there/config")
+        self.assertEqual(err.getvalue(), "sshcfg: a save of several files got cut off, and sshcfg can't read "
+                                         "/there/work: Permission denied.\n")
+        journal.release.assert_called_once_with()
 
 
 class OrderTests(unittest.TestCase):

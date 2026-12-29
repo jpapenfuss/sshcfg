@@ -342,7 +342,7 @@ sshcfg never deletes, moves or renames key files. "Not used by any host" is only
 
 Fingerprints come from the `.pub` file next to a key. Without one you only see what the first few bytes of the key give away, unless your agent has it.
 
-The agent is the one your defaults name under `Agent socket`, otherwise the one from `$SSH_AUTH_SOCK`. An `Agent socket` set on a single host doesn't count here.
+The agent is the one your defaults name under `Agent socket`, otherwise the one from `$SSH_AUTH_SOCK`. An `Agent socket` set on a single host doesn't count here. Neither does one in your defaults that depends on the host, like `~/.agents/%h.sock`: the screen then shows no agent.
 
 ## Making a key
 

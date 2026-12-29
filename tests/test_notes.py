@@ -236,8 +236,8 @@ class NoteUiTests(EditCase):
         t = self.start(f"Include {inc}\n")
         t.wait_for("# ask Kim")
         t.send("ej", "> Note ask Kim")
-        t.send("\r", "This one is read-only.")
-        t.send("x", "This one is read-only.")
+        t.send("\r", "~/work is read-only here: you can't write there.")
+        t.send("x", "~/work is read-only here: you can't write there.")
 
     def test_long_note(self):
         t = self.start(f"# {LONG} {LONG}\n# {LONG}\nHost web\n  Port 1\n")

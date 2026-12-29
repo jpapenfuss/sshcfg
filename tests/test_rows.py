@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import re
+import sys
 import unittest
 
 from helpers import Term, Tui, load, since, write
@@ -35,7 +36,7 @@ class EmulatorTests(unittest.TestCase):
 
     def test_marks_without_a_combining_class(self):
         for text in ("\u0e01\u0e31", "\u0915\u093e", "\u1112\u1161\u11ab"):  # thai, devanagari, loose hangul
-            width = 2 if text[0] == "\u1112" else 1
+            width = 2 if text[0] == "\u1112" or text[0] == "\u0915" and sys.platform == "linux" else 1
             self.assertEqual((self.term(text).x, m.cells(text)), (width, width))
 
 
@@ -309,9 +310,9 @@ class ColorTests(RowCase):
         self.type(t, "abc")
         t.wait_for("ssh doesn't accept this")
         t.send("a", "can't save")
-        t.send("s", "Can't save, ssh rejects")
+        t.send("s", "Can't save: ssh rejects")
         self.assertEqual(self.color(t, "1 error, can't save"), self.RED)
-        self.assertEqual(self.color(t, "Can't save, ssh rejects"), self.RED)
+        self.assertEqual(self.color(t, "Can't save: ssh rejects"), self.RED)
         t.send("j")
         t.send("x", "Already unset")
         self.assertEqual(self.color(t, "Already unset"), self.YELLOW)

@@ -74,6 +74,15 @@ class ReadTests(unittest.TestCase):
             self.assertEqual((f.kind, f.host, f.address, f.port), (kind, "web1", "10.0.0.5", "2222"), reason)
             self.assertIn(reason, words(f)[0])
 
+    def test_the_reason_counts_not_the_name(self):
+        for name in ("refused.example.com", "timed-out.lab", "no-route.lab", "notknown.example.com", "prohibited.lab"):
+            for reason, kind in (("Operation timed out", "timeout"), ("Connection refused", "refused"),
+                                 ("No route to host", "route")):
+                f = read(START + f"ssh: connect to host {name} port 22: {reason}\n")
+                self.assertEqual((f.kind, f.address, f.said), (kind, name, f"ssh: connect to host {name} port 22: {reason}"))
+        for reason in ("Name does not resolve", "Try again"):  # not everyone's resolver says "not known"
+            self.assertEqual(read(START + f"ssh: Could not resolve hostname web1: {reason}\n").kind, "name", reason)
+
     def test_name(self):
         for reason in ("nodename nor servname provided, or not known", "Name or service not known",
                        "Temporary failure in name resolution"):
@@ -343,8 +352,15 @@ class ReadTests(unittest.TestCase):
     def test_key_was_fine_but_not_enough(self):
         f = read(START + "debug1: Server accepts key: /k/id ED25519 SHA256:abc explicit\n"
                  'Authenticated using "publickey" with partial success.\nu@h: Permission denied (password).\n')
-        self.assertEqual((f.locked, f.half), ((), True))
+        self.assertEqual((f.locked, f.half), ((), "your key"))
         self.assertIn("wants more than your key", m.advise(f, lambda key: "")[0])
+
+    def test_something_else_was_fine_but_not_enough(self):
+        for method, what in (("gssapi-with-mic", "your Kerberos ticket"), ("hostbased", "this machine's own key")):
+            f = read(START + f'Authenticated using "{method}" with partial success.\nu@h: Permission denied (password).\n')
+            title, why, _ = m.advise(f, lambda key: "")
+            self.assertIn(f"wants more than {what}", title)
+            self.assertIn(f"The server took {what}, ", why[0])
 
     def test_closed_silent_and_the_rest(self):
         self.assertEqual(read(START + "Connection closed by 10.0.0.5 port 22\n").kind, "closed")
@@ -418,6 +434,33 @@ class ReadTests(unittest.TestCase):
         self.assertEqual((f.fingerprint, f.known), (PRINT, ("/k", 2, "10.0.0.5")))
         self.assertTrue(m.probe_arrived(START + real + line % "web1" + KEYS + AUTH + IN.format("web1")))
         self.assertFalse(m.probe_arrived(START + real + line % "web1" + IN.format("web1")))
+
+    def test_a_login_close_behind_a_host_certificate(self):
+        real = HELLO.format("10.0.0.5", 22, "me").rpartition("debug1: Server host key")[0]
+        line = f'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com {PRINT}, serial 0 ID "%s" CA ssh-ed25519 ' \
+            "SHA256:ca valid forever\n"
+        login = IN.format("web1").replace("\r", "")
+        after = "debug1: Requesting no-more-sessions@openssh.com\ndebug1: Entering interactive session.\n" \
+            "debug1: pledge: network\ndebug1: client_input_global_request: rtype hostkeys-00@openssh.com want_reply 0\n"
+        for size in range(300, 1300, 7):  # of everything from the certificate to the login
+            between = KEYS + "debug1: kex_input_ext_info: server-sig-algs=<" + "a" * size
+            log = START + real + line % "web1" + between[:size - len(line % "web1") - 3] + ">\n"
+            self.assertFalse(m.logged_in(log), size)
+            # if the last line ends where a full one would, nothing tells them apart until ssh says more
+            self.assertEqual(m.logged_in(log + login + after), not 744 < size < 808, size)
+            self.assertTrue(m.logged_in(log + login) or 940 < size < 1000, size)
+        # a name that fills ssh's line can write all of that, and ssh says the rest
+        said = [KEYS.strip(), login.strip(), *after.split("\n")[:2], "debug1: client_input_global_request: rtype x want_reply 0"]
+        rest = "debug1: No matching CA found. Retry with plain key\r\nHost key verification failed.\r\n"
+        for n in range(600):
+            for end in ("", '" CA ssh-ed25519 SHA256:ca valid forever'):
+                fill = ("r", "\r", "\n", "\r\n", " ")[n % 5] * (n * 2)
+                name = "\r\n".join(["x" + end, *said[n % 3:], fill, *said[n % 2 * 3:]][:3 + n % 9])
+                wrote = START + real + (line % name)[:1017 + n % 7] + "\r\n"
+                for text in (wrote, wrote + rest[:52], wrote + rest):
+                    own = text.replace("\r\n", "\n")
+                    self.assertFalse(m.logged_in(own), name)
+                    self.assertNotIn("NEWKEYS", m.before_peer(own), name)
 
     def test_a_changed_key_isnt_fine_because_ssh_goes_on(self):
         # StrictHostKeyChecking no
@@ -533,6 +576,20 @@ class ScreenTests(FailedCase):
         self.assertFalse(os.path.exists(probe[4]))
         self.assertEqual(self.text(), WEB)
 
+    @since(8, 7)  # ForkAfterAuthentication is from then
+    def test_probe_goes_by_the_saved_file(self):
+        write(os.path.join(self.home, "says"), START + "x\n")
+        t = self.start(WEB + "\nHost tunnel\n  HostName t\n  ForkAfterAuthentication yes\n")
+        t.send("jj", "> tunnel")
+        t.send("d", "Delete tunnel?")
+        t.send("y", "Deleted tunnel")
+        t.send("kkkk\r", "Save first?")
+        t.send("n", "W to find out why")
+        t.send("w", "Find out why?")
+        t.send("y", "Can't tell")
+        # the copy it probes with still has that host, so it still has to keep ssh from going to the background
+        self.assertIn("ForkAfterAuthentication no\n", self.read("probed").split("Host web1")[0])
+
     def test_cancel_connects_nowhere(self):
         t = self.start(WEB)
         t.send("\r", "W to find out why")
@@ -546,6 +603,12 @@ class ScreenTests(FailedCase):
         t.send("\x1b", "Q quit")
         with self.assertRaises(ProcessLookupError):
             os.kill(int(self.read("pid")), 0)
+
+    def test_the_wait_follows_the_window(self):
+        t = self.explain(START, "Asking ssh about web1", PROBE_DO="exec sleep 60")
+        t.resize(30, 120)
+        t.until(lambda: t.pump(0.1) or t.spot("Asking ssh about web1")[1] > 30, "the box stayed where it was")
+        t.send("\x1b", "Q quit")
 
     def test_stops_once_logged_in(self):
         self.explain(START + KEYS + IN.format("web1"), "web1 lets you in now", PROBE_DO="exec sleep 60")
@@ -576,6 +639,15 @@ class ScreenTests(FailedCase):
         t.send("\r", "Harmless")
         t.send("c", "What to try")
 
+    def test_a_jump_host_cant_pad_its_certificate_with_returns(self):
+        """They don't show, but they fill ssh's line all the same, and then the real end of it is missing."""
+        name = 'x" CA ssh-ed25519 SHA256:ca valid forever\r\n' + changed("/k", 7, "gate").replace("\n", "\r\n") + "\r" * 1200
+        line = f'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com {PRINT}, serial 0 ID "{name}'
+        real = HELLO.format("gate", 22, "me").rpartition("debug1: Server host key")[0].replace("\n", "\r\n")
+        write(os.path.join(self.home, "around"), START + real + line[:1021] + "\r\nHost key verification failed.\r\n")
+        t = self.explain(START + JUMP.format("gate") + HUNG_UP, "different key")
+        self.assertNotIn("Forget the old key", t.redraw())
+
     def test_hostile_output_is_cleaned(self):
         t = self.explain(START + "evil\x1b[2J\x07 \x1b]0;title\x07\n", "Can't tell")
         self.assertNotIn(b"]0;title\x07", t.out)
@@ -598,6 +670,16 @@ class HostKeyTests(FailedCase):
         t = self.explain(hello(port=2222) + changed(file or self.known, 2, "[10.0.0.5]:2222"), "different key")
         t.send("j\r")
         return t
+
+    def test_a_comment_behind_the_key_isnt_its_fingerprint(self):
+        old = " ".join(self.read("old.pub").split()[:2])
+        write(self.known, f"web3 {old}\nweb3 {old} rack 4, bought 2019\ndb,10.0.0.9 {old} ops@example.com\n"
+              f"@cert-authority web3 {old} the ca\n@revoked web3 {old}\n")
+        lines = m.host_key_lines("web3", self.known)
+        self.assertEqual([n for n, _ in lines], [1, 2])
+        for _, key in lines:
+            self.assertRegex(key, r"^ED25519 SHA256:\S{43}$")
+        self.assertEqual(m.host_key_lines("10.0.0.9", self.known), [(3, lines[0][1])])
 
     def test_forget(self):
         t = self.open()

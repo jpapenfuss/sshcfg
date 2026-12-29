@@ -141,6 +141,53 @@ class FileTests(FileCase):
         b.move({"secret": "still-secret"})
         self.assertNotIn("secret", str(self.json(self.state)))
 
+    def uses(self) -> dict[str, int]:
+        """How often each host was used, as the next sshcfg reads it."""
+        return {alias: times for alias, (_, times) in self.history().hosts.items()}
+
+    def used(self, **times: int) -> Any:
+        """A history with that many connections to each host."""
+        h = self.history()
+        for alias, n in times.items():
+            for _ in range(n):
+                h.used(alias)
+        return h
+
+    def test_move_renames_and_forgets(self):
+        self.used(a=2, b=1, c=1).move({"a": "x", "b": None})
+        self.assertEqual(self.uses(), {"x": 2, "c": 1})
+
+    def test_move_adds_up_with_what_the_new_name_has(self):
+        h = self.used(a=2, b=1)
+        last = h.hosts["b"][0]
+        h.move({"a": "b"})
+        self.assertEqual(self.uses(), {"b": 3})
+        self.assertEqual(self.history().hosts["b"][0], last)
+
+    def test_move_swaps_two_names(self):
+        self.used(a=2, b=1).move({"a": "b", "b": "a"})
+        self.assertEqual(self.uses(), {"a": 1, "b": 2})
+
+    def test_move_two_names_into_one(self):
+        self.used(a=2, b=1).move({"a": "c", "b": "c"})
+        self.assertEqual(self.uses(), {"c": 3})
+
+    def test_move_forgets_the_last_host_of_a_config(self):
+        self.used(a=1).move({"a": None})
+        self.assertEqual(self.json(self.state), {"hosts": {}})
+
+    def test_move_without_any_of_ours_writes_nothing(self):
+        h = self.used(a=1)
+        before = os.stat(self.state).st_mtime_ns, self.json(self.state)
+        h.move({"b": "c", "d": None})
+        self.assertEqual((os.stat(self.state).st_mtime_ns, self.json(self.state)), before)
+
+    def test_move_looks_at_the_history_once(self):
+        h = self.used(a=1)
+        with mock.patch.object(m.History, "all_hosts", side_effect=m.History.all_hosts) as looked:
+            h.move({f"gone{i}": None for i in range(50)})
+        self.assertLessEqual(looked.call_count, 1)
+
     @unittest.skipIf(os.geteuid() == 0, "root reads everything")
     def test_the_old_order_outlives_a_bad_moment(self):
         write(self.state, '{"order": "name", "history": true, "hosts": {}}', 0)

@@ -369,6 +369,16 @@ class ScreenTests(EditCase):
         self.assertNotIn("open to others", t.redraw())
         t.send("f", "Nothing to fix")
 
+    def test_install_a_key_without_a_file(self):
+        t = self.keys("Host web1\n\nHost *\n  IdentityFile ~/.ssh/key_%h\n  IdentityFile loose_key\n")
+        t.resize(30, 120)
+        for name, why in (("key_%h", "Only ssh knows which file this is. The name depends on the host."),
+                          ("loose_key", "ssh looks for it in the folder you run it from. It needs the whole "
+                                        "path.")):
+            self.pick(t, name, "y")
+            t.wait_for(f"{name} can't be installed on a server. {why}")
+            self.assertNotIn("..", t.screen())
+
     def test_agent(self):
         sock = self.agent()
         t = self.keys(SSH_AUTH_SOCK=sock)
@@ -420,6 +430,25 @@ class ScreenTests(EditCase):
         d = doc(f"Include {there}\n\nHost *\n  IdentityAgent /main\n")
         order = m.Order(d, "config", m.load_includes(d, self.ssh_dir)[0])
         self.assertEqual(m.App.key_agent(mock.Mock(main=d, near=order.near)), ("/included", ""))
+
+    def test_agent_that_depends_on_the_host(self):
+        """With no host to fill in, a path made up from %h is one ssh never opens."""
+        by_host = "Agent socket in your defaults depends on the host, so no agent is shown."
+        unknown = "Can't tell which ssh-agent your defaults mean."
+        for value, want in (("/agents/%h.sock", ("", by_host)), ("/agents/%r@%n.sock", ("", by_host)),
+                            ("/agents/%p", ("", by_host)), ("/agents/%C.sock", ("", by_host)),
+                            ("/agents/%%h.sock", ("/agents/%h.sock", "")), ("/agents/%i", (f"/agents/{os.getuid()}", "")),
+                            ("/agents/%Z", ("", unknown)), ("$SSHCFG_NOT_SET_ANYWHERE", ("", unknown))):
+            d = doc(f"Host *\n  IdentityAgent {value}\n")
+            order = m.Order(d, "config", [])
+            self.assertEqual(m.App.key_agent(mock.Mock(main=d, near=order.near)), want, value)
+
+    def test_agent_that_depends_on_the_host_on_screen(self):
+        t = self.keys(TEXT + "\nHost *\n  IdentityAgent ~/.agents/%h.sock\n", SSH_AUTH_SOCK=self.agent())
+        t.wait_for("Agent socket in your defaults depends on the host")
+        self.assertNotIn("~", t.lines()[1])  # fits the line it has
+        t.send("a")
+        self.assertNotIn("start the program", t.redraw())
 
     def test_dead_agent_from_the_defaults(self):
         t = self.keys("Host a\n\nHost *\n  IdentityAgent ~/gone.sock\n", SSH_AUTH_SOCK=self.agent())
@@ -563,7 +592,7 @@ class ScreenTests(EditCase):
         shutil.copy(self.ssh_dir + "/id_b.pub", self.ssh_dir + "/id_a.pub")
         t = self.keys(SSH_AUTH_SOCK=sock)
         self.pick(t, "id_a", "a")
-        t.wait_for("id_a isn't, A adds it")
+        t.wait_for("id_a isn't. A adds it")
         self.assertIn(b, self.held(sock))
 
     def test_one_key_in_two_formats(self):
@@ -605,6 +634,8 @@ class ScreenTests(EditCase):
                 os.replace(path + "-cert.pub", path + ".pub")
                 sock = self.agent()
                 t = self.keys(SSH_AUTH_SOCK=sock)
+                if "hunter22" in more:  # nothing but the certificate to go by until it's unlocked, and the type says so
+                    t.wait_for("ECDSA-CERT 256")
                 self.pick(t, "id_c", "a")
                 if "hunter22" in more:
                     t.wait_for("Enter passphrase")
@@ -650,6 +681,19 @@ class ScreenTests(EditCase):
                 run = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], capture_output=True, stdin=subprocess.DEVNULL)
                 if why != "line break at the end":  # some versions put up with that
                     self.assertEqual(run.returncode == 0, not why)
+
+    def test_a_certificate_reads_like_ssh_keygen_shows_it(self):
+        ca = keygen(self.home + "/ca")
+        for kind, *more in (("ed25519",), ("rsa", "", "-b", "3072"), ("ecdsa", "", "-b", "384")):
+            with self.subTest(kind=kind):
+                path = keygen(f"{self.ssh_dir}/id_{kind}", kind, *more)
+                subprocess.run(["ssh-keygen", "-q", "-s", ca, "-I", "x", "-n", "me", path + ".pub"], check=True, stdin=subprocess.DEVNULL)
+                cert, own = m.load_public(path + "-cert.pub"), m.load_public(path + ".pub")
+                said = subprocess.run(["ssh-keygen", "-lf", path + "-cert.pub"], check=True, capture_output=True, text=True,
+                                      stdin=subprocess.DEVNULL).stdout.split()
+                self.assertEqual(cert.kind, f"{said[-1].strip('()')} {said[0]}")
+                self.assertEqual((cert.print, cert.kind), (said[1], own.kind.replace(" ", "-CERT ")))
+                self.assertTrue(cert.certificate and m.signed_for(cert, own))
 
     def test_a_pub_thats_not_whole(self):
         with open(keygen(self.ssh_dir + "/id_a") + ".pub") as f:

@@ -83,6 +83,19 @@ class HeadingTests(unittest.TestCase):
         self.assertEqual(m.group_titles(doc(text)), [])
         self.assertEqual(moved(text, "web1", 1), "#### web2 ####\nHost web2\n\n#### web1 ####\nHost web1\n  User x\n")
 
+    def test_a_label_stays_one_when_its_alias_goes(self):
+        text = "# ----- web1 -----\nHost web1 www\n  User x\n\nHost db1\n"
+        d = doc(text)
+        m.set_patterns(d, d.blocks()[1], ["www"])
+        self.assertEqual(d.to_bytes().decode(), "# ----- www -----\nHost www\n  User x\n\nHost db1\n")
+        self.assertEqual(m.block_groups(d), {})
+        d = doc(text.replace("web1 www", "web1 *.lan www"))
+        m.set_patterns(d, d.blocks()[1], ["*.lan", "www"])  # the name of a host says more than a wildcard
+        self.assertEqual(d.to_bytes().decode(), "# ----- www -----\nHost *.lan www\n  User x\n\nHost db1\n")
+        d = doc(text)
+        m.set_patterns(d, d.blocks()[1], ["web1"])  # still its label
+        self.assertEqual(d.to_bytes().decode(), "# ----- web1 -----\nHost web1\n  User x\n\nHost db1\n")
+
     def test_end_of_a_group(self):
         text = "#### a ####\nHost x\n\n#### end a ####\n\nHost y\n"
         self.assertEqual(m.block_groups(doc(text)), {1: "a"})
@@ -99,6 +112,17 @@ class HeadingTests(unittest.TestCase):
             d = doc(f"{old}\nHost a\n")
             m.rename_group(d, 0, "stage")
             self.assertEqual(d.to_bytes().decode(), f"{new}\nHost a\n")
+
+    def test_rename_leaves_a_bare_end_alone(self):
+        for old in ("d", "en", "E", "prod"):  # all but the last are in the word end
+            d = doc(f"# --- {old} ---\n\nHost a\n\n# --- end ---\n\nHost b\n")
+            m.rename_group(d, 0, "work")
+            self.assertEqual(d.to_bytes().decode(), "# --- work ---\n\nHost a\n\n# --- end ---\n\nHost b\n", old)
+        for close in ("end of PROD", "End prod", "/prod"):
+            d = doc(f"# --- prod ---\n\nHost a\n\n# --- {close} ---\n\nHost b\n")
+            m.rename_group(d, 0, "work")
+            self.assertEqual(d.to_bytes().decode(), f"# --- work ---\n\nHost a\n\n# --- {close[:-4]}work ---\n\nHost b\n")
+            self.assertEqual(m.block_groups(d), {1: "work"})
 
     def test_rename_refuses(self):
         for name in ("", "lab", "x" * 50, "----"):
@@ -165,6 +189,48 @@ class MoveTests(unittest.TestCase):
                 self.assertEqual(*notes, text)
 
 
+class JoinTests(unittest.TestCase):
+    """join_group(), for hosts that were just added."""
+
+    def joined(self, text: str, names: list[str], group: int, closed: bool = False) -> tuple[list[str], list[str]]:
+        """Who had to stay outside, and the Host lines of the file afterwards."""
+        d = doc(text)
+        for name in names:
+            m.add_host(d, name)
+        out = m.join_group(d, names, group, closed)
+        return out, [" ".join(b.patterns) for b in d.blocks()[1:]]
+
+    def test_together_in_the_order_asked_for(self):
+        out, hosts = self.joined(GROUPED, ["lost", "web5", "new1"], 1)  # add_host put web5 first, above web*
+        self.assertEqual(out, [])
+        self.assertEqual(hosts, ["jump", "web1", "web2", "nas", "lost", "web5", "new1", "web*", "*"])
+
+    def test_same_place_as_one_alone(self):
+        for group in (-1, 0, 1):
+            _, hosts = self.joined(GROUPED, ["lost", "new1"], group)
+            _, one = self.joined(GROUPED, ["lost"], group)
+            self.assertEqual([h for h in hosts if h != "new1"], one, group)
+            self.assertEqual(hosts.index("new1"), hosts.index("lost") + 1, group)
+
+    def test_says_who_stays_outside(self):
+        text = "Host *.lab\n  User l\n\n#### PROD ####\n\nHost web1\n"
+        out, hosts = self.joined(text, ["a.lab", "b"], 0)
+        self.assertEqual(out, ["a.lab"])
+        self.assertEqual(hosts, ["a.lab", "*.lab", "web1", "b"])
+
+    def test_stays_where_a_wildcard_of_the_group_needs_it(self):
+        text = "#### PROD ####\n\nHost web1\n\nHost web*\n  User w\n\nHost db1\n"
+        out, hosts = self.joined(text, ["web5", "new1"], 0)
+        self.assertEqual(out, [])
+        self.assertEqual(hosts, ["web1", "web5", "web*", "db1", "new1"])
+
+    def test_below_the_end_of_a_group(self):
+        text = "#### PROD ####\n\nHost web1\n\n#### end of PROD ####\n\nHost loose\n\n#### LAB ####\n\nHost nas\n"
+        out, hosts = self.joined(text, ["a", "b"], 0, True)
+        self.assertEqual(out, [])
+        self.assertEqual(hosts, ["web1", "loose", "a", "b", "nas"])
+
+
 class BetweenFilesTests(unittest.TestCase):
     def test_random_files(self):
         """Nothing gets lost or mixed up on the way from one file to another."""
@@ -220,6 +286,15 @@ class OrderTests(unittest.TestCase):
         found, _ = changes("Host *.lab\n  User x\nHost web*\n  User y\n", "web*", 0)
         self.assertEqual(found, {"User y, was x": ["other names that match both web* and *.lab"]})
 
+    def test_names_nobody_wrote_down_past_a_third_wildcard(self):
+        # the first name both match is one a?b has already. ab and axxb aren't
+        said = {"User u2, was u1": ["other names that match both a* and *b"]}
+        for third in ("a?b", "ab", "a??*b"):
+            found, _ = changes(f"Host {third}\n  User u0\nHost a*\n  User u1\nHost *b\n  User u2\n", "a*", 2)
+            self.assertEqual(found, said, third)
+        found, _ = changes("Host a?b\n  User u1\nHost a*\n  User u1\nHost *b\n  User u2\n", "a*", 2)
+        self.assertEqual(found, said)
+
     def test_very_long_wildcards(self):
         a, b = "x*" * 300, "*x" * 300
         name = m._common_name(a, b)
@@ -254,6 +329,27 @@ class OrderTests(unittest.TestCase):
         for header in ("originalhost host1", "originalhost user", "!localuser host", "final originalhost tagged"):
             self.assertEqual(changes(f"Host a\n  HostName x\n  User u\nMatch {header}\n  Port 2\n", "a", 1), ({}, []), header)
         self.assertEqual(len(changes("Host a\n  HostName x\nMatch final host=h1\n  Port 2\n", "a", 1)[1]), 1)
+
+    def test_behind_an_include_only_what_applies(self):
+        inc = doc("User top\nHost a b\n  Port 1\nHost !a *\n  Port 2\n  Compression yes\nMatch all\n  Port 3\nHost b\n")
+        main = doc("Host a\n  Include x x\nHost b\n  Include x\nHost *\n  Port 9\n")
+        first, second = (ln for ln in main.lines if ln.key == "include")
+        check = m.OrderCheck(main, [m.Source("x", inc, False, first), m.Source("x", inc, False, first),
+                                    m.Source("x", inc, False, second)])
+        for name, gets in (("a", {"user": ["top"], "port": ["1"]}), ("c", {"port": ["9"]}),
+                           ("b", {"user": ["top"], "port": ["1"], "compression": ["yes"]})):
+            wins = check.wins(check.reach.blocks(name), name)
+            self.assertEqual({k: [ln.value for ln in v] for k, v in wins.items()}, gets, name)
+
+    def test_words_of_a_match(self):
+        line = doc("Match Final !Host=Web1,DB* user git OriginalHost Web2 exec \"test -f x\" all\n").lines[0]
+        self.assertEqual(m.match_words(line), {"final", "host", "user", "originalhost", "exec", "all"})
+        # the names keep their case, with = or without
+        self.assertEqual(m.match_names(line, ("host", "originalhost")), [["Web1", "DB*"], ["Web2"]])
+        self.assertEqual(m.match_names(line, ("originalhost",)), [["Web2"]])
+        self.assertEqual(m.match_names(doc("Match host\n").lines[0], ("host",)), [[""]])
+        self.assertEqual(m.match_asks(line), m.match_asks(doc("Match exec x host y user z\n").lines[0]))
+        self.assertEqual(m.match_asks(doc("Match all\n").lines[0]), [])
 
     def test_taking_out_of_sendenv(self):
         found, _ = changes("Host a\n  SendEnv -LC_*\nHost *\n  SendEnv LANG LC_*\n", "a", 1)
@@ -327,6 +423,33 @@ class ScreenTests(BulkCase):
         t.send("web9x\r", "Address")
         self.back(t, "Q quit")
         self.assertEqual(self.saved(t), GROUPED.replace("#### LAB", "Host web9x\n\n#### LAB"))
+
+    def test_new_host_stays_below_the_end_of_a_group(self):
+        text = GROUPED.replace("#### LAB", "#### end of PROD ####\n\nHost loose\n  Port 5\n\n#### LAB")
+        t = self.start(text)
+        self.pick(t, "loose", "a")
+        t.wait_for("New host: alias")  # it's in no group
+        t.send("loose2\r", "Address")
+        self.back(t, "Q quit")
+        self.assertEqual(self.saved(t), text.replace("#### LAB", "Host loose2\n\n#### LAB"))
+
+    def test_new_host_above_all_groups(self):
+        text = GROUPED.replace("#### LAB", "#### end of PROD ####\n\nHost loose\n  Port 5\n\n#### LAB")
+        t = self.marked("a", text)  # on jump
+        t.wait_for("New host: alias")
+        t.send("jump2\r", "Address")
+        self.back(t, "Q quit")
+        self.assertEqual(self.saved(t), text.replace("#### PROD", "Host jump2\n\n#### PROD"))
+
+    def test_new_host_that_cant_join_the_group(self):
+        text = "#### PROD ####\nHost web1\n\nHost w*\n  User u\n\n#### LAB ####\nHost nas\n"
+        t = self.start(text)
+        self.pick(t, "nas", "a")
+        t.wait_for("New host in LAB")
+        t.send("w9\r", "Address")
+        t.wait_for("w9 isn't in LAB: a wildcard or Match above that group could override its settings.")
+        self.back(t, "Q quit")
+        self.assertEqual(self.saved(t), text.replace("Host w*", "Host w9\n\nHost w*"))
 
     def test_filter(self):
         t = self.marked("/group:prod\t", GROUPED)

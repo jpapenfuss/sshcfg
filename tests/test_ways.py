@@ -225,6 +225,21 @@ class CommandTests(WaysCase):
         with mock.patch.dict(os.environ, PATH=self.dir):
             self.assertIn("can't run ssh", self.ways(CONFIG).plan(m.Way(user="root")).notes[0])
 
+    @since(8, 7)
+    def test_ssh_refuses_the_plain_command_but_not_this_one(self):
+        text = "Host web1\n  IdentityFile ~/.ssh/id_work\n  ForkAfterAuthentication yes\n"
+        args, got = self.result(text, m.Way(do="run", command="id", key=self.new))
+        self.assertEqual((got["identityfile"], got["forkafterauthentication"]), ([self.new], ["no"]))
+        args, got = self.result(text, m.Way(do="run", command="id"))
+        self.assertEqual(args, ["ssh", "-F", self.config, "-o", "ForkAfterAuthentication=no", "--", "web1", "id"])
+        # nothing about this one stops the fork, so ssh still can't say
+        ways = self.ways(text)
+        plan = ways.plan(m.Way(user="root"))
+        self.assertEqual(plan.notes, ["ssh couldn't check this, it says: Cannot fork into background without a command "
+                                      "to execute. The config may have a say in it."])
+        self.assertEqual((plan.args, plan.error), (["ssh", "-F", self.config, "-l", "root", "-o", "ControlPath=none", "--", "web1"], ""))
+        self.assertEqual(ways.plan(m.Way()), m.Plan(["ssh", "-F", self.config, "--", "web1"]))
+
     def sftp(self, args: list[str]) -> list[str]:
         """The ssh command sftp makes of it."""
         stub = write(os.path.join(self.dir, "stub"), '#!/bin/sh\nprintf "%s\\0" "$@" >&2\n', 0o700)
@@ -244,6 +259,15 @@ class CommandTests(WaysCase):
                 self.assertEqual(got["hostname"], ["10.0.0.5"])
                 self.assertEqual(got["identityfile"], [way.key or "~/.ssh/id_work"])
                 self.assertNotIn("remotecommand", got)
+
+    def test_sftp_with_one_key_on_a_host_that_wants_a_terminal(self):
+        for tty in ("yes", "force"):
+            ways = self.ways(f"Host web1\n  User deploy\n  IdentityFile ~/.ssh/id_work\n  RequestTTY {tty}\n")
+            plan = ways.plan(m.Way(do="browse", key=self.new))
+            self.assertEqual((plan.args[0], plan.error, plan.notes), ("sftp", "", []), tty)
+            got = self.said(self.sftp(plan.args))
+            self.assertEqual((got["identityfile"], got["user"]), ([self.new], ["deploy"]))
+            self.assertNotIn(got["requesttty"][0], ("yes", "true", "force"))
 
     def test_quick_with_many_hosts(self):
         text = "".join(f"Host h{i}\n  HostName 10.0.0.{i % 250}\n  User u{i}\n" for i in range(1000)) + CONFIG
@@ -265,9 +289,17 @@ class TextTests(unittest.TestCase):
                             ("-L 1:db:2", "1:db:2"), ("8080 localhost:80", "8080:localhost:80"),
                             ("127.0.0.1:1:h:2", "127.0.0.1:1:h:2"), ("1:[::1]:2", "1:[::1]:2")):
             self.assertEqual(m.way_forward(given), want)
-        for bad in ("", "x", "0", "70000", "1:h:99999", "1:h"):
+        for bad in ("", "x", "0", "70000", "1:h:99999", "1:h", "8080::80", "8080 :80", ":80", "1:h:"):
             with self.assertRaises(ValueError, msg=bad):
                 m.way_forward(bad)
+        # a name from /etc/services works wherever a number does, and the message says which part is wrong
+        self.assertEqual(m.way_forward("http"), "http:localhost:http")
+        self.assertEqual(m.way_forward("8080:http"), "8080:localhost:http")
+        for bad, port in (("70000", "70000"), ("1:h:99999", "99999"), ("nosuchport:h:80", "nosuchport"), ("0:80", "0")):
+            with self.assertRaisesRegex(ValueError, f"^{port} isn't a port\\. "):
+                m.way_forward(bad)
+        with self.assertRaisesRegex(ValueError, "^Type a port"):
+            m.way_forward("db1:80")
 
     def test_shell_gets_the_same_arguments(self):
         home = os.path.expanduser("~")
@@ -364,6 +396,14 @@ class ScreenTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("User deploy", "User ops").replace("Jump bastion", "Jump none"))
 
+    def test_directly_keeps_its_name_in_the_picker(self):
+        t = self.open()
+        self.choose(t, "Jump through", "( ) nothing, directly")
+        self.pick(t, "Jump through")
+        t.wait_for("Enter select")
+        self.assertIn("(*) nothing, directly", t.screen())
+        self.assertNotIn(") none", t.screen())
+
     def test_one_undo_step_and_what_else_changes(self):
         t = self.open(host="db1")
         self.choose(t, "User", "( ) ops")
@@ -406,7 +446,7 @@ class ScreenTests(EditCase):
         self.pick(t, "( ) Only its forwards")
         t.wait_for("Enter accept")
         self.type(t, "99999")
-        t.wait_for("Ports go from 1 to 65535")
+        t.wait_for("99999 isn't a port. A port is a number from 1 to 65535")
         self.type(t, "5432")
         t.wait_for("ssh -F ~/.ssh/config -N -L localhost:5432:localhost:5432 -- bastion")
         t.send("\r", "stay open until you press Ctrl-C")
@@ -420,6 +460,53 @@ class ScreenTests(EditCase):
         self.assertNotIn("Forward a port", t.redraw())
         t.send("\r", "another way")
         self.assertEqual(t.connects(), [])
+
+    def test_sftp_leaves_a_picked_port_out(self):
+        write(os.path.join(self.bin, "sftp.sh"), 'echo "$@"\n')
+        os.symlink(STUB, os.path.join(self.bin, "sftp"))
+        t = self.open(host="bastion")
+        self.pick(t, "Forward a port")
+        t.wait_for("Enter accept")
+        self.type(t, "5432")
+        t.wait_for("-L localhost:5432")
+        self.assertIn("P put in config", t.screen())
+        self.pick(t, "( ) Browse files")
+        t.wait_for("sftp -F")
+        self.assertNotIn("P put in config", t.redraw())  # it opens no forwards, so there's none to keep
+        t.send("p", "Nothing to put in the config")
+        self.pick(t, "( ) Connect as usual")  # the port is still picked
+        t.wait_for("-L localhost:5432")
+        self.assertIn("P put in config", t.screen())
+
+    def test_a_kept_port_stays_on_this_machine(self):
+        for text, kept in ((CONFIG, "5432 localhost:5432"), (CONFIG + "  GatewayPorts yes\n", "localhost:5432 localhost:5432")):
+            with self.subTest(kept):
+                t = self.open(text, host="bastion")
+                self.pick(t, "Forward a port")
+                t.wait_for("Enter accept")
+                self.type(t, "5432")
+                t.wait_for("-L localhost:5432")
+                t.send("p", "Put this in the config for bastion?")
+                self.assertIn(f"Local forwards: {kept} ", t.screen() + " ")
+
+    def test_no_key_files_in_the_config(self):
+        t = self.open("Host web1\n  HostName 10.0.0.5\n  IdentityFile none\n")
+        self.assertRegex(t.screen(), r"Key +none\b")
+
+    def test_a_command_that_turns_up_later_does_not_run(self):
+        ran, other = os.path.join(self.home, "ran"), os.path.join(self.home, "other")
+        text = f'Match exec "touch {ran}"\n  Compression yes\n' + CONFIG
+        t = self.start(text, "[y/N]")
+        t.send("y\r", "Q quit")
+        self.pick(t, "web1", "w")
+        t.wait_for("another way")
+        self.choose(t, "User", "( ) ops")
+        self.assertNotIn("couldn't check", t.redraw())
+        write(self.config, f'Match exec "touch {other}"\n  Compression yes\n' + text)
+        self.choose(t, "Jump through", "( ) nothing, directly")
+        self.assertIn("ssh couldn't check this, there's a Match exec nobody agreed to run", t.redraw())
+        self.assertTrue(os.path.exists(ran))
+        self.assertFalse(os.path.exists(other))
 
     def test_x_takes_a_choice_back(self):
         t = self.open()
@@ -450,7 +537,7 @@ class ScreenTests(EditCase):
     def test_not_a_single_host(self):
         t = self.start(CONFIG)
         self.pick(t, "Defaults", "w")
-        t.wait_for("can't connect, it isn't a single host")
+        t.wait_for("can't connect because it isn't a single host")
 
     def test_small_screen(self):
         t = self.open()

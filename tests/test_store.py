@@ -29,9 +29,9 @@ class StoreTests(unittest.TestCase):
         self.dir = os.path.realpath(tmp.name)
         self.path = os.path.join(self.dir, "config")
 
-    def store(self, path: str | None = None) -> m.Store:
-        """A Store for the config, or for another file."""
-        s = m.Store(path or self.path)
+    def store(self, path: str | None = None, token: str = "") -> m.Store:
+        """A Store for the config, or for another file. token is as for Store."""
+        s = m.Store(path or self.path, token)
         self.addCleanup(s.close)
         return s
 
@@ -62,6 +62,57 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(os.path.islink(self.path))
         self.assertEqual(read(real), NEW)
         self.assertTrue(re.match(re.escape(self.dir) + r"/dots/\.sshconf\.bak-", backup))
+
+    def test_token_taken_where_the_link_goes(self):
+        """This copy gets another name, but the session's other files still go by the same token."""
+        for name in ("A", "B"):
+            write(f"{self.dir}/{name}/config", f"Host {name}\n")
+        link = f"{self.dir}/link"
+        os.symlink("A/config", link)
+        s = self.store(link, "abcd1234")
+        self.assertEqual(s.copy, f"{self.dir}/A/.config.sshcfg-abcd1234")
+        taken = write(f"{self.dir}/B/.config.sshcfg-abcd1234", "Host theirs\n")
+        os.unlink(link)
+        os.symlink("B/config", link)
+        self.assertTrue(s.follow())
+        self.assertRegex(s.copy, re.escape(self.dir) + r"/B/\.config\.sshcfg-(?!abcd1234)[a-z0-9_]{8}$")
+        self.assertEqual((read(taken), read(s.copy), s.wanted), (b"Host theirs\n", b"Host A\n", "abcd1234"))
+
+    def test_name_too_long_for_our_files(self):
+        path = write(os.path.join(self.dir, "c" * 240), OLD)
+        with self.assertRaisesRegex(OSError, "its name is too long for the working copy and the backups sshcfg makes of it"):
+            m.Store(path)
+        self.assertEqual(os.listdir(self.dir), ["c" * 240])
+        self.store(write(os.path.join(self.dir, "c" * 230), OLD)).save(doc("Host b\n"))
+
+    def test_dots_behind_a_linked_folder(self):
+        """The kernel, and so ssh -F, goes up from where the link points, not from where it is."""
+        write(f"{self.dir}/sub/config", "Host kernel\n")
+        write(self.path, "Host text\n")
+        os.makedirs(f"{self.dir}/sub/deeper")
+        os.symlink("sub/deeper", f"{self.dir}/link")
+        given = f"{self.dir}/link/../config"
+        self.assertEqual(read(given), b"Host kernel\n")
+        s = self.store(given)
+        self.assertEqual((s.original, s.path, s.target), (b"Host kernel\n",) + (f"{self.dir}/sub/config",) * 2)
+        s.save(doc("Host mine\n"))
+        self.assertEqual((read(given), read(self.path)), (b"Host mine\n", b"Host text\n"))
+        self.assertEqual(len(s.backups()), 1)
+        self.assertEqual(m.Store.places(given), [(f"{self.dir}/sub", "config")])
+        self.assertEqual(m.Ways(doc(""), given, "a", None).config, f"{self.dir}/sub/config")
+
+    def test_path_is_tidy(self):
+        """Dots, doubled slashes and a relative path come out as abspath() has them, links stay."""
+        write(f"{self.dir}/real/config", OLD)
+        os.symlink("real", f"{self.dir}/folder")
+        for given in ("folder/config", "./folder//config", "folder/./config/", "real/../folder/config", "folder/x/../config"):
+            self.assertEqual(m.true_path(f"{self.dir}/{given}"), f"{self.dir}/folder/config", given)
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.dir)
+        self.assertEqual(m.true_path("folder/../real/config"), f"{self.dir}/real/config")
+        self.assertEqual(m.true_path("../" * 50 + "etc"), "/etc")
+        self.assertEqual(m.true_path("nothing/here/../yet"), f"{self.dir}/nothing/yet")
 
     def test_link_that_goes_elsewhere(self):
         for name in ("A", "B"):
@@ -176,6 +227,22 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(len(self.temps()), 1)
         s.close(), s.close()
         self.assertEqual(self.temps(), [])
+
+    def test_copy_went_missing(self):
+        """A new one takes its place. Without the folder, it goes to the temp one."""
+        elsewhere = tempfile.TemporaryDirectory()
+        self.addCleanup(elsewhere.cleanup)
+        path = write(os.path.join(elsewhere.name, "config"), OLD)
+        s = self.store(path)
+        was = s.copy
+        os.unlink(was)
+        s.write(doc("Host b\n"))
+        self.assertEqual((s.copy, read(s.copy), read(s._base(s.copy)), s.behind), (was, NEW, OLD, False))
+        elsewhere.cleanup()
+        with mock.patch.object(m.tempfile, "tempdir", self.dir):
+            s.write(doc("Host c\n"))
+        self.assertEqual((os.path.dirname(s.copy), read(s.copy), read(s._base(s.copy))), (self.dir, b"Host c\n", OLD))
+        self.assertRegex(os.path.basename(s.copy), rf"^\.config\.sshcfg-{s._tag()}[a-z0-9_]{{8}}$")
 
     def test_failed_swap_leaves_live_file(self):
         write(self.path, OLD)

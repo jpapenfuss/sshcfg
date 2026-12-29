@@ -319,6 +319,36 @@ class OutsideTests(EditCase):
         write(work, "Host w3\n")
         t.send("j", "w3")
 
+    def unreadable(self, name: str, cols: int = 80) -> str:
+        """The title row with an unsaved change and an included file called name that can't be read."""
+        work = write(os.path.join(self.home, name), "Host w1\n")
+        self.addCleanup(os.chmod, work, 0o600)
+        t = self.start(f"Include {work}\nHost a\nHost b\n")
+        t.resize(24, cols)
+        t.send("d", "Delete")
+        t.send("y", "U undo")
+        os.chmod(work, 0)
+        t.send("j")
+        t.until(lambda: "w1" not in t.redraw(), "still there")
+        os.chmod(work, 0o600)  # the next one writes it again
+        return t.lines()[0]
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_unreadable_file_with_a_wide_name(self):
+        name = "\u914d\u7f6e\u6587\u4ef6\u914d\u7f6e\u6587\u4ef6.conf"
+        self.assertRegex(self.unreadable(name, 100), f"^ sshcfg  ~/.ssh/config +can't read {name}, unsaved changes  [?] help$")
+        # len() says it fits in 80, but these take two columns each
+        self.assertEqual(self.unreadable(name), f" sshcfg  ~/.ssh/config  can't read {name[:-4]}~, unsaved changes  ? help")
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
+    def test_unreadable_file_with_a_long_name(self):
+        for cols in (60, 80, 120):
+            with self.subTest(cols):
+                row = self.unreadable("x" * 70 + ".conf", cols)
+                title = "~/~" if cols == 60 else "~/.ssh/config"  # no room for both there
+                self.assertRegex(row, f"^ sshcfg  {title}  can't read x+~, unsaved changes  [?] help$")
+                self.assertEqual(len(row), cols - 2)
+
     def test_no_temporary_folder(self):
         tmp = os.path.join(self.home, "tmp")
         os.mkdir(tmp)

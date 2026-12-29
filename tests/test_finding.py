@@ -172,6 +172,13 @@ class MarkTests(unittest.TestCase):
         text = f"Host {'a' * 60}zz\n  HostName {'b' * 60}\n"
         self.assertEqual(self.marked(text, "zz", 40), [])
 
+    def test_cut_off_before_wide_characters(self):
+        """What's left of the line is ASCII then, and the ~ got the underline."""
+        text = "Host gateway\n  HostName 10.0.0.1\n  User We\u65e5\u672c\n"
+        self.assertEqual(self.marked(text, "user:\u65e5\u672c", 10), [])
+        self.assertEqual(self.marked(text, "user:\u65e5\u672c", 22), [["\u65e5"]])
+        self.assertEqual(self.marked(text, "user:we", 10), [["We"]])
+
 
 class HistoryTests(unittest.TestCase):
     def setUp(self):
@@ -226,6 +233,28 @@ class HistoryTests(unittest.TestCase):
         os.unlink(self.file)
         os.mkfifo(self.file)
         self.assertEqual(self.history().hosts, {})
+
+    def test_change_counts_once_if_the_damaged_copy_wont_go(self):
+        """It went in, counted as failed, and went in again with the next one."""
+        write(self.file, "{}")
+        write(self.file + ".broken", "x")
+        kept, real = m.Kept(self.file), os.unlink
+        kept.forget = True
+
+        def unlink(path: str) -> None:
+            if path.endswith(".broken"):
+                raise PermissionError(13, "Permission denied")
+            real(path)
+
+        def more(raw: dict[str, Any]) -> None:
+            raw["n"] = raw.get("n", 0) + 1
+        with mock.patch.object(m.os, "unlink", unlink):
+            self.assertEqual(kept.update(more), "Permission denied")
+        self.assertEqual(kept.raw, {"n": 1})
+        self.assertEqual(kept.update(more), "")
+        with open(self.file) as f:
+            self.assertEqual(json.load(f), {"n": 2})
+        self.assertEqual(os.listdir(os.path.dirname(self.file)), ["state.json"])
 
     @unittest.skipIf(os.geteuid() == 0, "root can write anywhere")
     def test_unwritable_lasts_for_the_session(self):
@@ -408,6 +437,56 @@ class OrderTests(ListCase):
         t.wait_exit()
         t = self.start(None)
         self.assertIn("> a", t.redraw())
+
+    def test_no_group_in_any_order(self):
+        # a host below the end of a group never passes for part of it
+        t = self.start("Host a\n  User me\n\n#### PROD ####\n\nHost p1\n  User root\n\n#### end of PROD ####\n\n"
+                       "Host c1\n  User root\n")
+        self.connect(t, "a")
+        t.send("/user:root", "Tab keep filter")
+        t.send("\t", "Q quit")
+        self.assertEqual(self.names(t), ["PROD", "p1", "No", "c1"])
+        t.send("\x1b")
+        self.order(t, "jj", "Recently used hosts go first.")
+        self.assertEqual(self.names(t), ["Recently", "a", "PROD", "p1", "Other", "c1"])
+        t.send("/user:root", "Tab keep filter")
+        t.send("\t", "Q quit")
+        self.assertEqual(self.names(t), ["PROD", "p1", "No", "c1"])
+
+    def renamed(self, text: str, port: str = "") -> dict[str, int]:
+        """Connect to a, rename it to z, maybe give it another port, and save. What the history counts after that."""
+        t = self.start(text)
+        self.connect(t, "a")
+        self.pick(t, "a", "e")
+        self.pick(t, "Alias")
+        self.type(t, "z")
+        t.wait_for("> Alias")
+        if port:
+            self.pick(t, "Port")
+            self.type(t, port)
+            t.wait_for("> Port")
+        self.save(t)
+        return self.counts()
+
+    def test_history_follows_a_host_without_settings(self):
+        self.assertEqual(self.renamed("Host a\n\nHost b\n  User y\n"), {"z": 1})
+        self.assertEqual(self.text(), "Host z\n\nHost b\n  User y\n")
+
+    def test_history_follows_a_rename_with_every_setting_changed(self):
+        self.assertEqual(self.renamed("Host a\n  Port 1\n\nHost b\n  User y\n", "2"), {"z": 1})
+        self.assertEqual(self.text(), "Host z\n  Port 2\n\nHost b\n  User y\n")
+
+    def test_history_of_a_deleted_host_goes_to_nobody(self):
+        t = self.start("Host b\n  User y\n\nHost a\n")
+        self.pick(t, "a", "")
+        self.connect(t, "a")
+        t.send("d", "Delete a?")
+        t.send("y", "Deleted a")
+        t.send("a", "New host")
+        self.type(t, "z")
+        t.wait_for("> Address")
+        self.save(t)
+        self.assertEqual((self.counts(), self.text()), ({}, "Host b\n  User y\n\nHost z\n"))
 
     def test_off_and_on(self):
         t = self.start(HOSTS)

@@ -112,6 +112,27 @@ class MergeTests(unittest.TestCase):
         self.both(text, text.replace("Port 2", "Port 20"), text.replace("Port 3", "Port 30"),
                   text.replace("Port 2", "Port 20").replace("Port 3", "Port 30"))
 
+    def test_names_that_read_the_same(self):
+        """A host called Defaults counted as Host *, and Host "a b" as Host a b."""
+        for one, two in (("Host *", "Host Defaults"), ("Host Defaults", "Host *"), ("Host a b", 'Host "a b"'),
+                         ('Host "a b"', "Host a b"), ("Match all", "Host Match all")):
+            with self.subTest(one=one, two=two):
+                base = f"{A}\n{one}\n  User d\n\n{two}\n  Port 1\n"
+                gone, edited = base.replace(f"{one}\n  User d\n\n", ""), base.replace("Port 1\n", "Port 9\n")
+                self.both(base, gone, edited, gone.replace("Port 1\n", "Port 9\n"))
+                self.both(base, edited, gone, gone.replace("Port 1\n", "Port 9\n"))
+                self.clash(base, gone, base.replace("User d", "User e"), "Defaults" if one == "Host *" else one.split(None, 1)[1].strip('"'))
+
+    def test_many_hosts_removed_stays_quick(self):
+        """Went over the whole config again for every host that one of them removed."""
+        def config(skip: int = 0) -> str:
+            return "".join(f"Host h{n}\n  Port 1\n\n" for n in range(3000) if n < 10 or n % 3 >= skip) + "Host *\n  User x\n"
+        mine = config().replace("Host h5\n  Port 1", "Host h5\n  ProxyCommand ssh -W %h:%p h7")
+        start = time.process_time()
+        self.both(config(), mine, config(1), config(1).replace("Host h5\n  Port 1", "Host h5\n  ProxyCommand ssh -W %h:%p h7"))
+        self.assertLess(time.process_time() - start, 3)
+        self.clash(config(), mine.replace("h7\n", "h12\n"), config(1), "h12")
+
     def test_deleted_and_moved(self):
         # to a diff a move is a delete and an add, and only the delete is the same
         base = ABC + "\nHost d\n"
@@ -329,6 +350,45 @@ class LeftoverTests(SaveCase):
             self.assertEqual([f.data for f in self.look()[1]], [b"Host b\n"])
             s = self.store(other)  # same name, different config
             self.assertEqual(s.leftovers(), ([], False, []))
+
+    @no_root
+    def test_half_written_files_in_the_temp_folder(self):
+        """What write() dies over there has the config's tag, or nobody could tell whose it is."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(m.tempfile, "tempdir", tmp):
+            os.chmod(self.dir, 0o500)
+            self.addCleanup(os.chmod, self.dir, 0o700)
+            s = self.store()
+            self.assertEqual(os.path.dirname(s.copy), tmp)
+            made, real = [], m.tempfile.mkstemp
+            with mock.patch.object(m.tempfile, "mkstemp", lambda *args, **kwargs: made.append(real(*args, **kwargs)) or made[-1]):
+                s.write(doc("Host b\n"))
+                s.rebase(b"Host a\n")
+                os.unlink(s._temp(b"for ssh to check", os.path.dirname(s.copy)))
+            self.assertEqual(len(made), 3)
+            for n, (_, path) in enumerate(made):
+                self.assertRegex(path, re.escape(f"{tmp}/.config.sshcfg-{s._tag()}") + r"[a-z0-9_]{8}\.tmp$")
+                half = write(path[:-len("12345678.tmp")] + f"half{n}000.tmp", "Host half\n", 0o600)
+                os.utime(half, (1, 1))
+            fresh = write(f"{tmp}/.config.sshcfg-{s._tag()}fresh000.tmp", "Host half\n", 0o600)
+            other = write(f"{tmp}/.config.sshcfg-half0000.tmp", "Host half\n", 0o600)  # of a config that lives here
+            os.utime(other, (1, 1))
+            m.Store.traces(self.path, {})
+            left = sorted(n for n in os.listdir(tmp) if n.endswith(".tmp"))
+            self.assertEqual(left, sorted(map(os.path.basename, (fresh, other))))
+            half = write(f"{tmp}/.config.sshcfg-{s._tag()}half0000.tmp", "Host half\n", 0o600)
+            os.utime(half, (1, 1))
+            self.assertEqual(s.leftovers(), ([], False, []))
+            self.assertEqual(sorted(n for n in os.listdir(tmp) if n.endswith(".tmp")), left)
+
+    def test_config_in_the_temp_folder(self):
+        """Then its files are next to it, named as anywhere else."""
+        with mock.patch.object(m.tempfile, "tempdir", self.dir):
+            s = self.store()
+            path = s._temp(b"Host half\n", self.dir)
+            self.assertRegex(s.copy + " " + path, r"/\.config\.sshcfg-[a-z0-9_]{8} .*/\.config\.sshcfg-[a-z0-9_]{8}\.tmp$")
+            os.utime(path, (1, 1))
+            self.assertEqual(s.leftovers(), ([], False, []))
+            self.assertFalse(os.path.exists(path))
 
     def test_folder_went_read_only(self):
         s = self.store()

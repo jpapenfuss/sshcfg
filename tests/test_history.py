@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import curses
 import os
 import unittest
+from typing import Any
+from unittest import mock
 
 from helpers import Tui, doc, load, since, write
 from test_focus import ABC, ListCase
+from test_help import Screen
 
 m = load()
 
@@ -13,9 +17,9 @@ WILD = "Host web*\n  User top\n  LocalForward 1 a:1\n\nHost web1\n  User deploy\
        "Host *\n  Compression yes\n  LocalForward 2 b:2\n"
 
 
-def words(what: str, before: str, after: str) -> str:
-    """How the history puts an edit called what."""
-    return m.in_words(what, *m.line_diff(doc(before).lines, doc(after).lines))
+def words(edit: Any, before: str, after: str) -> str:
+    """How the history puts an edit. Just a name is one of a setting."""
+    return m.in_words(m.Edit(edit) if isinstance(edit, str) else edit, *m.line_diff(doc(before).lines, doc(after).lines))
 
 
 class WordsTests(unittest.TestCase):
@@ -29,23 +33,50 @@ class WordsTests(unittest.TestCase):
                 ("Local forwards on a", a + "  LocalForward 1 b:2\n", a, "Local forwards on a: removed 1 b:2"),
                 ("User and Port on a", a, "Host a\n  User y\n  Port 22\n",
                  "User and Port on a: User x to y, Port set to 22"),
-                ("User on top of file", "User x\n", "", "User at the top of the file: unset, was x"),
+                (m.Edit("User on top of file", "User at the top of the file", "setting"), "User x\n", "", "User at the top of the file: unset, was x"),
                 ("Compress traffic on Defaults", "", "Host *\n  Compression yes\n",
                  "Compress traffic on Defaults: set to yes")):
             self.assertEqual(words(what, before, after), text)
 
     def test_hosts(self):
         for what, before, after, text in (
-                ("adding z", "Host a\n", "Host a\n\nHost z\n", "Added z"),
-                ("deleting a", "Host a\n  Port 1\n", "", "Deleted a"),
-                ("copying a", "Host a\n  Port 1\n", "Host a\n  Port 1\n\nHost b\n  Port 1\n", "Copied a to b"),
-                ("removing b", "Host a b\n", "Host a\n", "Removed b, its settings stay for a"),
-                ("renaming a", "Host a\nHost b\n  ProxyJump a\n", "Host z\nHost b\n  ProxyJump z\n",
+                (m.Edit("", "Added z"), "Host a\n", "Host a\n\nHost z\n", "Added z"),
+                (m.Edit("", "Deleted a"), "Host a\n  Port 1\n", "", "Deleted a"),
+                (m.Edit("", "Copied a to b"), "Host a\n  Port 1\n", "Host a\n  Port 1\n\nHost b\n  Port 1\n", "Copied a to b"),
+                (m.Edit("", "Removed b", "remove", "b"), "Host a b\n", "Host a\n", "Removed b, its settings stay for a"),
+                (m.Edit("", "Renamed a to z", "rename"), "Host a\nHost b\n  ProxyJump a\n", "Host z\nHost b\n  ProxyJump z\n",
                  "Renamed a to z and updated 1 jump")):
             self.assertEqual(words(what, before, after), text)
 
+    def test_hosts_with_lines_above_that_follow_them(self):
+        shared = "Host web1 db1\n  User x\n\nHost web1\n  Port 1\n\nHost db1\n"
+        for what, before, after, text in (
+                (m.Edit("", "Renamed web1 to web9", "rename"), shared, shared.replace("web1", "web9"), "Renamed web1 to web9"),
+                (m.Edit("", "Renamed gw to gw2", "rename"), "Host * !gw\n  ProxyJump gw\n\nHost gw\n  Port 1\n",
+                 "Host * !gw2\n  ProxyJump gw2\n\nHost gw2\n  Port 1\n", "Renamed gw to gw2 and updated 1 jump"),
+                (m.Edit("", "Copied web1 to web2"), shared, "Host web1 web2 db1\n  User x\n\nHost web1\n  Port 1\n\nHost web2\n  Port 1\n\n"
+                 "Host db1\n", "Copied web1 to web2"),
+                (m.Edit("", "Removed b", "remove", "b"), "Host x b\n  User u\nHost a b\n", "Host x\n  User u\nHost a\n",
+                 "Removed b, its settings stay for x a"),  # it was on both lines
+                (m.Edit("", "Removed b", "remove", "b"), "Host * !b\n  User u\nHost a b\n", "Host *\n  User u\nHost a\n",
+                 "Removed b, its settings stay for a")):
+            self.assertEqual(words(what, before, after), text)
+
+    def test_jumps_by_command_count_too(self):
+        for before, text in (("Host a\nHost b\n  ProxyCommand ssh -W %h:%p a\n", "Renamed a to z and updated 1 jump"),
+                             ("Host a\nHost b\n  ProxyJump a\nHost c\n  ProxyCommand ssh -W %h:%p a\n",
+                              "Renamed a to z and updated 2 jumps")):
+            self.assertEqual(words(m.Edit("", "Renamed a to z", "rename"), before, before.replace("Host a", "Host z").replace(" a\n", " z\n")), text)
+
     def test_other_wording_is_left_alone(self):
         self.assertEqual(words("5 hosts from hosts.txt", "", "Host a\n"), "5 hosts from hosts.txt")
+
+    def test_edits_in_a_form(self):
+        app = m.App.__new__(m.App)
+        app.doc = doc("User x\nHost a b\n")
+        for index, alias, edit in ((0, None, ("User on top of file", "User at the top of the file")), (1, None, ("User on a b", "")),
+                                   (1, "a", ("User on a", "")), (None, None, ("User on Defaults", ""))):
+            self.assertEqual(app.on("User", index, alias), m.Edit(*edit, "setting"))
 
     def test_origins_agree_with_inherited(self):
         d = doc("ProxyCommand x\n" + WILD + "  ProxyJump j\n  User u\n")
@@ -53,6 +84,80 @@ class WordsTests(unittest.TestCase):
         for key in ("user", "localforward", "compression", "proxyjump", "proxycommand", "port"):
             values = [v for ln in m.origins(d, block, key, "web1") for v in [m._decode(ln, m._rules(key)[0])]]
             self.assertEqual(values, m.inherited(d, block, key, "web1")[0], key)
+
+    def test_a_none_that_ssh_passes_over(self):
+        for key in ("ConnectTimeout", "ServerAliveInterval", "ForwardX11Timeout"):
+            d = doc(f"Host a\n  HostName h\n\nHost a*\n  {key} none\n\nHost *\n  {key} NONE\n  {key} 5\n  {key} 6\n")
+            block = d.blocks()[1]
+            self.assertEqual(m.inherited(d, block, key.lower(), "a"), (["5"], "Defaults"), key)
+            self.assertEqual([ln.raw for ln in m.origins(d, block, key.lower(), "a")], [f"  {key} 5\n"], key)
+        d = doc("Host a\n\nHost *\n  Port none\n  Port 5\n")  # only for those three
+        self.assertEqual(m.inherited(d, d.blocks()[1], "port", "a")[0], ["none"])
+
+
+class CostTests(unittest.TestCase):
+    """What stays the same between two keys gets worked out once. On a config with thousands of hosts it's what you wait for."""
+
+    def test_changes_screen_diffs_an_edit_once(self):
+        d = doc("".join(f"Host h{i}\n  User u\n" for i in range(9)))
+        app = m.App.__new__(m.App)
+        app.undos, app.redos, app.saved, app.doc, app.away, app.layers = [], [], 0, d, [], []
+        app.good, app.bad, app.dim = 1, 2, 3
+        for i in range(5):
+            before = list(d.lines)
+            d.lines[i * 2 + 1] = m.parse_line(f"  User u{i}\n")
+            app.undos.append(m.Step(before, [], m.Edit(f"User on h{i}"), None, None, d))
+        change = app.undos.pop()
+        after = list(d.lines)
+        d.lines[:] = change.before
+        app.redos.append(m.Undone(change, after, (), []))
+        app.open_files, app.file_name = lambda: [], lambda d: "config"
+        seen, diffs = [], []
+
+        def menu(items: list[Any], paint: object, at: int) -> tuple[int, str]:
+            """Any key the list doesn't take makes it build the rows again."""
+            seen.append([(i.text, i.head, i.help) for i in items])
+            diffs.append(diff.call_count)
+            return at, "x" if len(seen) < 3 else m.ESC
+        app.menu = menu
+        with mock.patch.object(m, "line_diff", wraps=m.line_diff) as diff:
+            app.show_changes()
+        self.assertEqual([[text for text, _, _ in rows] for rows in seen],
+                         [["User on h4: u to u4"] + [f"User on h{i}: u to u{i}" for i in (3, 2, 1, 0)]] * 3)
+        self.assertEqual(seen[0], seen[1])
+        self.assertEqual(seen[0][1][2], [[("-  User u", 2)], [("+  User u3", 1)]])
+        # only the newest ends in the lines being edited, which change in place
+        self.assertEqual(diffs, [5, 6, 7])
+
+    def test_confirm_wraps_once_per_width(self):
+        screen = Screen(lambda: None)
+        app = m.App.__new__(m.App)
+        app.scr, app.layers, app.spots, app.region, app.anchor, app.bottom, app.note = screen, [], [], (1, 20), 0, 0, ""
+        app.accent = app.dim = app.warn = 0
+        app.good, app.bad, app.h, app.v, app.corners = 1, 2, "-", "|", "++++"
+        keys = [curses.KEY_DOWN, curses.KEY_DOWN, curses.KEY_RESIZE, curses.KEY_DOWN, "y"]
+        wraps, shown = [], []
+
+        def ask(typing: bool = False) -> str | int:
+            """Paint like the real one, then the next key. The window gets narrower before the third."""
+            if len(wraps) == 2:
+                screen.cols = 50
+            screen.erase()
+            app.layers[-1].paint()
+            wraps.append(wrap.call_count)
+            shown.append(["".join(row).rstrip() for row in screen.grid])
+            return keys[len(wraps) - 1]
+        app.ask = ask
+        lines = [f"line {i} " + "word " * 20 for i in range(40)]
+        with mock.patch.object(m, "wrap", wraps=m.wrap) as wrap:
+            self.assertEqual(app.confirm("Save?", lines, {"y": "save", "n": "cancel"}), "y")
+        self.assertEqual(wraps[0], wraps[1])
+        self.assertGreater(wraps[2], wraps[1])  # another width, so it wraps again
+        self.assertEqual(wraps[2:], [wraps[2]] * 3)
+        self.assertIn("line 0 word", "\n".join(shown[0]))
+        self.assertIn("1-", "\n".join(shown[0]))
+        self.assertIn("2-", "\n".join(shown[1]))  # and it still scrolls
+        self.assertNotEqual(shown[3], shown[4])
 
 
 class HistoryCase(ListCase):
@@ -185,6 +290,20 @@ class HistoryTests(HistoryCase):
         t = self.start(ABC)
         t.send("h", "Nothing changed since the last save.")
 
+    def test_names_the_host_not_a_line_it_shares(self):
+        t = self.start("Host web1 db1\n  User x\n\nHost web1\n  Port 1\n\nHost db1\n  Port 2\n")
+        self.pick(t, "web1", "e")
+        self.pick(t, "Alias")
+        self.type(t, "web9")
+        t.wait_for("> Alias web9")
+        self.back(t)
+        t.send("c", "Copy web9")
+        self.type(t, "web2")
+        t.wait_for("> Address")
+        self.back(t)
+        t.send("h", "Not saved yet")
+        self.assertEqual(self.rows(t)[:3], ["Not saved yet", "Copied web9 to web2", "Renamed web1 to web9"])
+
     def test_lists_them_with_their_diff(self):
         t = self.three()
         self.assertEqual(self.rows(t)[:4], ["Not saved yet", "Deleted c", "Port on b: 2 to 22", "Port on a: 1 to 11"])
@@ -242,7 +361,7 @@ class HistoryTests(HistoryCase):
         body = "".join(f"  LocalForward {n} a:1\n" for n in range(10, 40))
         t = self.start(f"Host a\n{body}\nHost b\n")
         self.drop(t, "a")
-        t.send("h", "more lines, press Enter to see them")
+        t.send("h", "more lines. Press Enter to see them")
         for size in (14, 60), (10, 60), (50, 200):
             t.resize(*size)
             t.pump(0.3)

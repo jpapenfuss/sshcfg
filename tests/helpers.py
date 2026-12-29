@@ -224,7 +224,8 @@ class Term:
     def draw(self, c: str) -> None:
         """Put one character at the cursor and move on."""
         inside = self.y < self.rows and self.x < self.cols
-        if unicodedata.category(c)[0] == "M" or "\u1160" <= c <= "\u11ff":  # goes on top of the one before
+        beside = sys.platform == "linux" and unicodedata.category(c) == "Mc"  # gets a column of its own there
+        if unicodedata.category(c)[0] == "M" and not beside or "\u1160" <= c <= "\u11ff":  # goes on top of the one before
             if inside and self.x:
                 row = self.grid[self.y]
                 row[self.x - (2 if row[self.x - 1] == "" and self.x > 1 else 1)] += c

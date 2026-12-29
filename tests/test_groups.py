@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import time
 import unittest
 
 from helpers import doc, load, write
@@ -47,10 +48,33 @@ class PlaceTests(unittest.TestCase):
         self.assertLess(out.index("Host a\n"), out.index("Host a b"))
         self.assertLess(out.index("Host c"), out.index("Host a\n"))
 
+    def test_a_new_host_goes_above_what_hosts_of_another_file_share(self):
+        text = "#### LAB ####\nHost c\n\nHost x y\n  User u\n\n#### PROD ####\nHost z\n\nHost n\n"
+        for more, above in ((set(), "PROD"), ({"x", "y"}, "Host x y")):
+            d = doc(text)
+            self.assertEqual(m.join_group(d, ["n"], 0, more=more), [])
+            out = "".join(ln.raw for ln in d.lines)
+            self.assertEqual(out[out.index("Host n\n") + 8:].split("\n")[0].strip("# "), above)
+
     def test_no_blank_line_on_top(self):
         d = doc("Host a\n\n#### LAB ####\nHost c\n")
         plan = m.MovePlan(d, {1})
         self.assertTrue(plan.take(plan.end_of(0))[0].raw.startswith("####"))
+
+    def test_where_each_group_ends(self):
+        d = doc("Host z\n\nHost a\n\nHost a*\n\n#### ONE ####\nHost b\n\nHost c\n\nHost *.c\n\n#### end ####\n\nHost d\n\n"
+                "#### TWO ####\n\n#### THREE ####\nHost *.e\n\n#### FOUR ####\nHost e\n\nHost *\n")
+        plan = m.MovePlan(d, {1})
+        # anchors: a, a*, ONE, b, c, *.c, end, d, TWO, THREE, *.e, FOUR, e, *. Without a group it's above the first heading
+        self.assertEqual([plan.end_of(g) for g in range(-1, 4)], [1, 5, 9, 10, 13])
+        self.assertEqual(m.MovePlan(doc("#### ONE ####\nHost b\n\nHost c\n"), {1}).end_of(-1), 0)
+
+    def test_and_that_in_no_time(self):
+        d = doc("".join(f"Host h{n}\n  Port 1\n\n" for n in range(20000)))
+        plan = m.MovePlan(d, {1})
+        start = time.monotonic()
+        self.assertEqual(plan.end_of(-1), 19999)
+        self.assertLess(time.monotonic() - start, 1)
 
 
 class HeadingTests(unittest.TestCase):

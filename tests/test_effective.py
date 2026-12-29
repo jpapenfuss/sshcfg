@@ -49,6 +49,13 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual([self.origin(found, "localforward", f"{n} [a]:80") for n in (80, 81, 82)],
                          [(None, 2), (None, 3), (None, 6)])
 
+    def test_a_value_thats_there_twice(self):
+        # ssh sends A once but lists it for both lines
+        found = self.ask("Host a\n  SendEnv A B\nHost *\n  SendEnv A\n")
+        got = [(s.value, s.origin and s.origin.lineno) for s in found.settings if s.key == "sendenv"]
+        self.assertEqual(got, [("A", 2), ("B", 2), ("A", 4)][:len(got)])
+        self.assertGreater(len(got), 1)
+
     def test_ignore_unknown_too(self):
         found = self.ask("IgnoreUnknown Foo\nHost a\n  Foo 1\n")
         self.assertEqual(self.origin(found, "ignoreunknown"), (None, 1))
@@ -246,6 +253,25 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual((found.values["port"], found.unread), (["22"], path))
         self.assertEqual(os.listdir(self.dir), before)
 
+    def test_line_of_a_value_without_a_newline_at_the_end(self):
+        """L in V. Behind the system-wide file our last line gets a newline it didn't have."""
+        path = self.file("sys", "Host *\n  Compression yes\n")
+        for text in ("Host a\n  Port 2222\n", "Host a\n  Port 2222", "Host a\r\n  Port 2222"):
+            app = m.App.__new__(m.App)
+            app.store = m.Store(self.file("c", text.encode()))
+            self.addCleanup(app.store.close)
+            app.doc, app.config_arg, said = app.store.load(), None, []
+            app.message = lambda text, good=False, bad=False: said.append(text)
+            app.show_line = lambda doc, line, alias, back: said.append(f"opens line {doc.lineno(line)}")
+            with mock.patch.object(m, "system_config", return_value=path), \
+                    mock.patch.object(m.App, "sources", new=[], create=True):
+                port = next(s for s in app.effective("a").settings if s.key == "port")
+                app.show_origin(port.origin, "a")
+                self.assertEqual(said, ["opens line 2"], text)
+                # a line that changed since ssh looked is still not ours
+                app.show_origin(port.origin._replace(line=m.parse_line("  Port 23\n")), "a")
+                self.assertEqual(said[-1], "That's Host a, line 2, which isn't part of this config.")
+
     def test_system_wide_file_we_cant_read_safely(self):
         for text in (f'Match exec "touch {self.marker}"\n', "Include %h\n", "Include conf.d/*\n"):
             self.assertIsNone(m.with_system(doc("Host a\n"), self.file("sys", text), self.dir), text)
@@ -389,7 +415,7 @@ class ViewTests(EditCase):
     @since(8, 6)
     def test_jumps_through_itself(self):
         t = self.open("Host b\n  Compression yes\nHost *\n  ProxyJump b\n", "b")
-        t.wait_for("it's set to jump through itself")
+        t.wait_for("It's set to jump through itself")
 
     def test_unchecked(self):
         marker = os.path.join(self.home, "marker")
@@ -426,6 +452,65 @@ class ViewTests(EditCase):
     def test_pub_only(self):
         write(os.path.join(self.ssh_dir, "id_work.pub"), "x")
         self.open("Host web1\n  IdentityFile ~/.ssh/id_work\n").wait_for("only the .pub is here")
+
+    def test_help_for_a_key_that_isnt_there(self):
+        """The same sentence with and without colours."""
+        write(os.path.join(self.ssh_dir, "id_half.pub"), "x")
+        for env in ({}, {"TERM": "xterm-256color"}, {"TERM": "xterm-256color", "NO_COLOR": "1"}):
+            t = self.start("Host web1\n  IdentityFile ~/.ssh/id_gone\n  IdentityFile ~/.ssh/id_half\n", **env)
+            t.resize(40, 110)
+            t.send("V", self.SEEN)
+            self.pick(t, "Key 1", "")
+            self.assertEqual(self.row(t, "Key 1"), "Key 1 ~/.ssh/id_gone not found from Host web1, line 2")
+            self.assertIn("ssh skips it because the file isn't there.", t.screen(), env)
+            self.assertNotIn("your agent holds the private part", t.screen(), env)
+            self.pick(t, "Key 2", "")
+            self.assertIn("ssh can use this one if your agent holds the private part.", t.screen(), env)
+            self.assertNotIn("ssh skips it", t.screen(), env)
+            t.close()
+
+    def test_keyword_in_quotes(self):
+        """ssh takes "Compression" yes. One host spelling it that way must not change what the others read."""
+        t = self.start('Host web1\n  "Compression" yes\n  "TCPKeepAlive" no\n\nHost web2\n  HostName x\n')
+        t.resize(60, 110)
+        for host, lines in (("web1", ("line 2", "line 3")), ("web2", ("", ""))):
+            self.pick(t, host, "V")
+            t.wait_for(f"{host}, {self.SEEN}")
+            self.pick(t, "Compress traffic", "")
+            self.assertIn(m.FIELD["compression"].help[:40], t.screen())
+            self.assertNotIn("sshcfg doesn't know", t.screen())
+            self.assertIn(lines[0], self.row(t, "Compress traffic"))
+            t.send("/tcpkeepalive\r", "> TCPKeepAlive")  # no row in the form, so the label is the keyword
+            self.assertIn("── TCPKeepAlive ──", t.screen())
+            self.assertNotIn("sshcfg doesn't know", t.screen())
+            self.assertIn(lines[1], self.row(t, "TCPKeepAlive"))
+            t.send("\x1b", "Q quit")
+
+    def test_lookup_set_in_a_match_block(self):
+        t = self.open("Host web1\n  HostName 10.0.0.5\n\nMatch all\n  CanonicalizeHostname yes\n")
+        t.resize(40, 110)
+        t.wait_for(self.SEEN)
+        self.pick(t, "Name lookup", "")
+        self.assertEqual(self.row(t, "Name lookup"),
+                         "Name lookup ssh asks DNS first not done here from Match all, line 5")
+        self.assertIn("From Match all, line 5: CanonicalizeHostname yes", t.screen())
+
+    def test_where_a_line_is(self):
+        d = doc("Port 1\n\nHost a b\n  Port 2\n\nMatch host x user y\n  Port 3\n\nHost *\n  Port 4\n")
+        said = []
+        for path in (None, os.path.expanduser("~/inc")):  # never opened
+            for block in d.blocks():
+                line = block.options[0]
+                origin = m.Origin(path, block, d.lineno(line), line)
+                said.append((m.App.origin_text(None, origin), m.App.origin_text(None, origin, True)))
+        self.assertEqual(said[:4], [
+            ("the top of the file, line 1",) * 2, ("Host a b, line 4",) * 2, ("Match host x user y, line 7",) * 2,
+            ("Defaults, line 10",) * 2])
+        self.assertEqual(said[4:], [
+            ("~/inc, line 1", "~/inc, line 1"), ("~/inc, line 4, under Host a b", "~/inc, line 4"),
+            ("~/inc, line 7, under Match host x user y", "~/inc, line 7"),
+            ("~/inc, line 10, under Host *", "~/inc, line 10")])
+        self.assertEqual(m.App.origin_text(None, None), "")
 
     def test_small_ascii_screen(self):
         t = self.start(BASE.replace("10.0.0.5", "x" * 200), LC_ALL="C")

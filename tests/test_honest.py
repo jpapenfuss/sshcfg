@@ -34,7 +34,7 @@ class SeveralValuesTests(unittest.TestCase):
 
     def test_in_words(self):
         old, new = (doc(f"Host a\n  SetEnv A=1 B={n}\n").lines[1] for n in (2, 3))
-        self.assertEqual(m.in_words("Set variables on a", [old], [new]), "Set variables on a: A=1 B=2 to A=1 B=3")
+        self.assertEqual(m.in_words(m.Edit("Set variables on a"), [old], [new]), "Set variables on a: A=1 B=2 to A=1 B=3")
 
 
 class LoopTests(Case):
@@ -83,6 +83,18 @@ class QuietTests(Case):
         self.none(two + "Match originalhost b\n  Port 2222\n")
         self.none(two, "Host b\n  Port 2222\n")
         self.assertTrue(self.find(two + "Match user root\n  Port 2222\n"))
+
+    def test_the_name_they_type_can_tell_copies_apart(self):
+        two = "Host a\n  HostName x.com\nHost b\n  HostName x.com\n"
+        key = "  IdentityFile ~/.ssh/%n\n"
+        for text in (two + "Host *\n" + key, key.strip() + "\n" + two, two + "Match user git\n" + key,
+                     two.replace("x.com\n", "x.com\n  RemoteCommand tenant-shell %n\n"),
+                     two.replace("x.com\n", "x.com\n  ControlPath ~/.ssh/s-%k\n")):
+            self.none(text)
+        self.none(two, "Host *\n" + key)
+        for text in (two + "Host *\n  IdentityFile ~/.ssh/%%n\n", two + "Host *\n  IdentityFile ~/.ssh/%h\n",
+                     two + "Host c\n" + key):
+            self.assertEqual(self.one(text).what, "have exactly the same settings", text)
 
     def test_unknown_token_in_a_key(self):
         path = self.key("a%b")
@@ -178,6 +190,13 @@ class ScreenTests(EditCase):
         self.type(t, "web-old")
         t.wait_for("goes by the name")
 
+    def test_renaming_away_from_a_match_with_an_equals_sign(self):
+        t = self.start("Match originalhost=Web1\n  User deploy\n\nHost Web1\n  HostName 10.0.0.1\n")
+        self.pick(t, "Web1", "e")
+        self.pick(t, "Alias")
+        self.type(t, "web-old")
+        t.wait_for("goes by the name")
+
     def test_a_timeout_of_none(self):
         t = self.edit("a", "Host a\n  HostName h\nHost *\n  ConnectTimeout 5\n")
         self.pick(t, "Connect timeout")
@@ -205,6 +224,16 @@ class ScreenTests(EditCase):
         t = self.start("Host gw\n  HostName h\n\nMatch originalhost *\n  ProxyJump gw\n")
         t.send("\r", "leads back here")
         self.assertEqual(t.connects(), [])
+
+    def test_a_circle_goes_by_the_saved_file(self):
+        text = "Host a\n  HostName h\n  ProxyCommand ssh -W %h:%p a\n"
+        t = self.edit("a", text)
+        self.pick(t, "Proxy command", "x")
+        t.wait_for("unsaved changes")
+        t.send("\x1b", "Q quit")
+        t.send("\r", "Save first?")
+        t.send("n", "leads back here")  # ssh would read the file, and that still has it
+        self.assertEqual((t.connects(), self.text()), ([], text))
 
     def test_a_wildcard_alias_gains_something(self):
         t = self.start("Host db-*\n  User postgres\n")
@@ -288,7 +317,9 @@ class FileTests(EditCase):
     def test_group_is_kept_or_shut_out(self):
         path, temp = write(self.home + "/f", "x"), write(self.home + "/t", "x")
         group = os.stat(path).st_gid
-        for fails, mode, want in ((False, 0o640, 0o640), (True, 0o640, 0o600), (True, 0o644, 0o644)):
+        # the last three are a save taken back, that gets the old mode as it was
+        for fails, mode, want in ((False, 0o640, 0o640), (True, 0o640, 0o600), (True, 0o644, 0o644),
+                                  (False, 0o664, 0o664), (True, 0o664, 0o644), (True, 0o660, 0o600)):
             with mock.patch.object(m.os, "chown", side_effect=OSError if fails else None) as chown, \
                     mock.patch.object(m.os, "stat", side_effect=lambda p, *a, **k: mock.Mock(st_gid=group + (p == path))):
                 m._dress(temp, path, mode)

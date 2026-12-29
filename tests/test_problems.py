@@ -87,6 +87,19 @@ class IgnoredTests(Case):
             with self.subTest(name):
                 refused = m.INVALID_NAME in m._ssh_g(["-F", "/dev/null", "--", name]).stderr
                 self.assertLessEqual(refused, bool(m.odd_character(name)))
+        for name in ("a,b", "-a", "a-b", "a b"):  # these it asks ssh about, so the answer is this ssh's
+            with self.subTest(name):
+                refused = m.INVALID_NAME in m._ssh_g(["-F", "/dev/null", "--", name]).stderr
+                self.assertLessEqual(refused, bool(m.odd_character(name)))
+                self.assertEqual(m.refuses_name(name), refused)
+        self.assertEqual(m.odd_character("a-b"), "")
+
+    def test_what_it_says_about_such_a_name(self):
+        self.assertEqual(m.name_refused("a,b"), "ssh refuses to connect to a name with a comma in it. Rename a,b with E.")
+        self.assertEqual(m.name_refused("-a"), "ssh refuses to connect to a name that starts with -. Rename -a with E.")
+        self.assertEqual(m.name_refused("a b"), "ssh refuses to connect to a name with a space in it. Rename a b with E.")
+        self.assertEqual(self.one("Host -a\n  Port 5\n").what, "has - at the start of its alias")
+        self.none("Host a-b\n  Port 5\n")
 
     def test_options_where_the_first_doesnt_win(self):
         for a, b in (("StreamLocalBindMask 0111", "StreamLocalBindMask 0177"), ("ForwardAgent yes", "ForwardAgent /two.sock"),
@@ -167,8 +180,14 @@ class IgnoredTests(Case):
         self.assertEqual([x.what for x in found], [f"Include {path} only counts for web1"], f)
         self.assertIn("prod never gets", found[0].why)
         found[0].fix.change(d)
-        self.assertEqual(d.to_bytes().decode(), f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n\n")
+        self.assertEqual(d.to_bytes().decode(), f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n")
         self.assertEqual(m.find_mistakes(d, m.load_includes(d, self.home)[0], set()), [])
+        # the blank line above it doesn't stay behind as a second one
+        for eol in ("\n", "\r\n"):
+            d = doc((text + "\nHost web2\n").replace("\n", eol))
+            m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix.change(d)
+            self.assertEqual(d.to_bytes().decode(),
+                             f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n\nHost web2\n".replace("\n", eol))
         # the comment about it goes along
         d = doc(text.replace("\nInclude", "\n# work\nInclude"))
         m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix.change(d)
@@ -283,6 +302,15 @@ class IgnoredTests(Case):
         self.none("Host ?.com\n  User x\nHost *.com\n  User y\nHost a*\n  User z\nHost *.org !a.b.org\n  User p\n"
                   "Host *.b.org\n  User q\n")
 
+    def test_a_wildcard_that_skips_some_lengths_covers_nothing(self):
+        # node and node12 get x, node1 gets y
+        self.none("Host node node??*\n  User x\nHost node*\n  User y\n")
+        self.none("Host a a? a???*\n  User x\nHost a*\n  User y\n")
+        reach = m.Reach(doc("Host node node??*\nHost node?*\nHost n*\nHost node node? node??*\n").blocks())
+        self.assertEqual([b.index for b in reach.covering("node*")], [0, 3, 4])
+        self.assertEqual([b.index for b in reach.covering("node?*")], [0, 2, 3, 4])
+        self.assertIn("is ignored", self.one("Host node node? node??*\n  User x\nHost node*\n  User y\n").what)
+
     def test_exclusions(self):
         self.none("Host * !b\n  User x\nHost *\n  User y\n")
         self.none("Host * !b\n  User x\nHost * !c\n  User y\n")
@@ -325,6 +353,12 @@ class IgnoredTests(Case):
         f = self.one("Host a\n  User x\nHost a\n  Port 5\n")
         self.assertFalse(f.broken)
         self.assertIn("twice", f.what)
+
+    def test_merging_the_last_block_leaves_no_blank_line_at_the_end(self):
+        for eol in ("\n", "\r\n"):
+            text = "Host a\n  User x\n\nHost b\n\nHost a\n  Port 1\n".replace("\n", eol)
+            self.assertEqual(self.fixed(text), "Host a\n  User x\n  Port 1\n\nHost b\n".replace("\n", eol))
+            self.assertEqual(self.fixed(text + eol), "Host a\n  User x\n  Port 1\n\nHost b\n\n".replace("\n", eol))
 
 
 class NameTests(Case):
@@ -394,6 +428,12 @@ class KeyTests(Case):
         self.key("id w")
         self.assertEqual(self.fixed('Host a\n  IdentityFile "id w"\n'), 'Host a\n  IdentityFile "~/.ssh/id w"\n')
 
+    def test_a_user_this_machine_doesnt_have(self):
+        f = self.one("Host a\n  IdentityFile ~no-such-user-zz/.ssh/id_x\n")
+        self.assertEqual((f.broken, f.what, f.fix), (True, "key ~no-such-user-zz/.ssh/id_x can't work", None))
+        self.assertEqual(f.why, "~no-such-user-zz stands for the home folder of the user no-such-user-zz, and this "
+                                "machine has no such user. ssh doesn't connect at all then. It won't just skip this.")
+
     def test_folder(self):
         self.assertIn("folder", self.one("Host a\n  IdentityFile ~/.ssh\n").what)
 
@@ -403,6 +443,10 @@ class KeyTests(Case):
         self.none(text, "Host a\n  IdentityFile %d/x\n")
         self.none(text + "Host *\n  IdentityFile %d/x\n")
         self.none("Host a\nHost *\n  IdentitiesOnly yes\n")
+        # no keys at all is another way to say it
+        self.none(text + "  PubkeyAuthentication no\n")
+        self.none(text + "  PreferredAuthentications password,keyboard-interactive\n")
+        self.one(text + "  PreferredAuthentications password,publickey\n")
         self.key("id_ed25519")
         self.none(text)
 
@@ -439,6 +483,19 @@ class JumpTests(Case):
         f = self.one("Host gw.corp\n  Port 5\nHost *.corp\n  ProxyCommand ssh -W %h:%p gw.corp\n")
         self.assertEqual((f.what, f.broken), ("jumps through itself", True))
         self.none("Host gw.corp\n  ProxyCommand none\nHost *.corp\n  ProxyCommand ssh -W %h:%p gw.corp\n")
+
+    def test_a_long_circle_names_every_host_in_it(self):
+        names = "abcde"  # the list only shows a few of them
+        text = "".join(f"Host {n}\n  ProxyJump {to}\n" for n, to in zip(names, names[1:] + names[0]))
+        f = self.one(text)
+        self.assertEqual(set(f.circle), set(names))
+        app = m.App.__new__(m.App)
+        app.away, app.doc = [], doc(text)
+        app.sources, said = [], []
+        app.message = lambda text, **_: said.append(text)
+        for name in names:
+            app.check_jump(name)
+        self.assertEqual(len(said), 5, said)
 
     def test_address_outside_the_list(self):
         self.assertTrue(self.one("Host *\n  ProxyJump b.com\n").broken)
@@ -507,6 +564,19 @@ class LookTests(Case):
         self.none("Host a\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n"
                   "Host b\n  HostName 127.0.0.1\n  StrictHostKeyChecking no\n")
 
+    def test_each_value_that_skips_the_check(self):
+        one = self.one("Host a\n  StrictHostKeyChecking No\n")
+        self.assertIn("Unknown host keys is No, so", one.why)
+        two = self.one("Host a\n  StrictHostKeyChecking no\nHost b\n  StrictHostKeyChecking no\nHost *\n  StrictHostKeyChecking off\n")
+        self.assertIn("Unknown host keys is no or off, so", two.why)
+
+    def test_an_agent_that_is_a_word(self):
+        f = self.one("Host a\n  ForwardAgent agent.sock\n")
+        self.assertEqual(f.what, "Forward agent agent.sock is neither yes nor no")
+        self.assertIn("looks for it in the folder it's started from", f.why)
+        self.assertNotIn("there's none", f.why)  # nobody looked
+        self.none("Host a\n  ForwardAgent ~/agent.sock\n")
+
     def test_agent_for_everyone(self):
         self.assertFalse(self.one("Host *\n  ForwardAgent yes\n").broken)
         self.none("Host a\n  ForwardAgent yes\nHost *\n  ForwardAgent no\n")
@@ -519,6 +589,44 @@ class LookTests(Case):
             found = next(f for f in m.find_mistakes(d, [], m.outdated(d)) if "called none" in f.what)
         found.fix.change(d)
         self.assertIn("Host a\n  HostName h\n  ProxyCommand none\nHost *\n", d.to_bytes().decode())
+
+    @staticmethod
+    def app(text: str) -> Any:
+        """Just enough of an App to look for mistakes in a config."""
+        app = m.App.__new__(m.App)
+        app.doc, app.away, app.sources, app.problems = doc(text), None, [], []
+        app.asked, app.old, app.locks, app.rows = set(), set(), {}, []
+        return app
+
+    def test_no_jump_host_is_in_the_list(self):
+        # what P shows, ProxyJump has a row in the form and still has to get there
+        app = self.app("Host a\n  HostName h\n  ProxyJump none\n")
+        for old, there in ((True, True), (False, False)):
+            with mock.patch.object(m, "jumps_to_none", return_value=old):
+                self.assertEqual("jumps through a host called none" in [f.what for f in app.mistakes()], there)
+
+    def test_the_list_only_looks_again_after_a_change(self):
+        app = self.app("Host a\n  HostName h\n  ProxyJump a\n")
+        app.undos, app.redos, app.layers, app.scr = [], [], [], mock.Mock(getmaxyx=lambda: (24, 80))
+
+        def looks(*keys: Any, **does: Any) -> int:
+            """How often P goes through the config when these keys are pressed in it."""
+            with mock.patch.object(app, "mistakes", wraps=app.mistakes) as look, \
+                    mock.patch.object(app, "menu", side_effect=[(0, k) for k in (*keys, m.ESC)]), \
+                    mock.patch.multiple(app, create=True, save=mock.DEFAULT, undo=mock.DEFAULT, redo=mock.DEFAULT,
+                                        open_place=mock.DEFAULT, message=mock.DEFAULT, **does):
+                app.show_problems()
+            return look.call_count
+        self.assertEqual(looks(), 1)
+        self.assertEqual(looks("x", "?", m.curses.KEY_RESIZE, "f", "j"), 1)  # that one has no fix, so F only says so
+        for key in ("s", "u", m.REDO, "\r", " "):
+            self.assertEqual(looks("x", key, "x"), 2, key)
+
+        def new_rows(*_: Any) -> tuple[int, str]:
+            """A key in the list that ends with other rows, like a Ctrl-C that saved."""
+            app.rows = []
+            return 0, "x"
+        self.assertEqual(looks(menu=mock.Mock(side_effect=lambda *a, **k: new_rows() if app.menu.call_count < 3 else (0, m.ESC))), 3)
 
     def test_unedited_copy(self):
         f = self.one("Host a\n  HostName h\n  User x\nHost b\n  user x\n  hostname h\n")
@@ -620,6 +728,22 @@ class SpeedTests(Case):
         self.assertLess(time.process_time() - start, 1.5)
         self.assertGreater(len(found), 1000)
 
+    def test_hosts_set_up_twice_dont_each_cost_the_whole_file(self):
+        text = "".join(f"Host h{i}\n  HostName 10.0.{i // 256}.{i % 256}\n\n" for i in range(500)) + \
+            "Host h*\n  User u\n\n" + "".join(f"Host h{i}\n  Port 2222\n\n" for i in range(30))
+        looked = []
+        real = m.Ledger
+
+        def ledger(doc: Any, sources: Any) -> Any:
+            looked.append(len(doc.lines))
+            return real(doc, sources)
+        with mock.patch.object(m, "Ledger", ledger):
+            found = [f for f in self.find(text) if "twice" in f.what]
+        self.assertEqual([bool(f.fix) for f in found], [True] * 25 + [False] * 5)
+        self.assertLess(sum(looked), 5000)  # the file has 1600 lines
+        found[3].fix.change(self.doc)
+        self.assertIn("Host h3\n  HostName 10.0.0.3\n  Port 2222\n\nHost h4\n", self.doc.to_bytes().decode())
+
 
 CONFIG = """\
 Host *
@@ -652,6 +776,13 @@ class ScreenTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("Host *\n  User top\n\n", "") + "\nHost *\n  User top\n")
 
+    def test_the_same_one_in_two_files_says_which(self):
+        path = write(os.path.join(self.home, "more.conf"), "Host web1\n  LocalCommand echo hi\n")
+        t = self.start(f"Include {path}\nHost web2\n  Port 1\nHost web1\n  LocalCommand echo hi\n")
+        t.send("p", "never runs")
+        said = [ln for ln in t.lines() if "never runs" in ln]
+        self.assertEqual((len(said), sum("more.conf" in ln for ln in said)), (2, 1), said)
+
     def test_enter_goes_to_the_setting(self):
         t = self.start(CONFIG)
         t.send("P", "Doesn't work")
@@ -672,6 +803,16 @@ class ScreenTests(EditCase):
         t.send("\r", "Which one?")
         t.send("\r", "> Port 5")
         self.assertIn("Top of file", t.redraw())
+
+    def test_back_on_the_one_they_opened(self):
+        # the same finding in two files reads the same, but for the line under the list
+        inc = write(os.path.join(self.home, "work"), "Host *\n  ForwardAgent yes\n")
+        t = self.start(f"Include {inc}\n\nHost a\n  HostName h\n\nHost *\n  ForwardAgent yes\n")
+        t.send("p", "Worth a look")
+        t.send("j", "Defaults, line 2 of ~/work")
+        t.send("\r", "> Forward agent")
+        t.send("\x1b", "Enter go to it")
+        self.assertIn("Defaults, line 2 of ~/work", t.redraw())
 
     def test_nothing_wrong(self):
         t = self.start("Host a\n  Port 5\n")
@@ -720,6 +861,11 @@ class ScreenTests(EditCase):
             t.send(key, "ssh refuses to connect to a name with & in it. Rename R&D")
             t.send("\x1b", "Q quit")
 
+    @since(9, 6)
+    def test_nor_to_one_that_starts_with_a_dash(self):
+        t = self.start("Host -web1\n  HostName 10.0.0.2\n")
+        t.send("\r", "ssh refuses to connect to a name that starts with -. Rename -web1 with E.")
+
     def test_jumping_through_itself(self):
         t = self.edit("a", "Host a\n  User x\n")
         self.pick(t, "Jump through")
@@ -755,6 +901,12 @@ class MoveDefaultsTests(unittest.TestCase):
     def test_heading_stays_with_the_hosts(self):
         self.assertEqual(self.moved("#### PROD ####\n# for all\nHost *\n  Port 9\n\nHost a\n"),
                          "#### PROD ####\nHost a\n\n# for all\nHost *\n  Port 9\n")
+
+    def test_no_blank_line_left_at_the_top(self):
+        for eol in ("\n", "\r\n"):
+            self.assertEqual(self.moved("Host *\n  Port 9\n\n\nHost a\n".replace("\n", eol)),
+                             "Host a\n\nHost *\n  Port 9\n".replace("\n", eol))
+        self.assertEqual(self.moved("# mine\n\nHost *\n  Port 9\n\n\nHost a\n"), "# mine\n\n\nHost a\n\nHost *\n  Port 9\n")
 
     def test_heading_of_its_own_goes_along(self):
         self.assertEqual(self.moved("#### DEFAULTS ####\nHost *\n  Port 9\n\n#### PROD ####\nHost a\n"),

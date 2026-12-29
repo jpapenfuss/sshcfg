@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import curses
+import errno
 import os
 import shutil
 import signal
@@ -114,8 +115,28 @@ class VerdictTests(unittest.TestCase):
         half = self.MET + 'Authenticated using "publickey" with partial success.\r\nu@x: Permission denied (password).\r\n'
         self.assertEqual(self.judge(half, preferredauthentications="publickey").text, "wants a password too")
         self.assertEqual(self.judge(half).kind, "asks")
+        self.assertIn("took your key, ", self.judge(half).why)
+        self.assertIn("took your Kerberos ticket, ", self.judge(half.replace("publickey", "gssapi-with-mic")).why)
+        # nothing to type is left, so it isn't a password the config keeps from it
+        other = half.replace('"publickey"', '"hostbased"').replace("(password)", "(publickey)")
+        v = self.judge(other, pubkeyauthentication="no")
+        self.assertEqual((v.kind, v.text, v.key), ("fails", "keys are turned off", "pubkeyauthentication"))
+        self.assertEqual(self.judge(other).text, "wants another key")
         v = self.judge(self.MET + "u@x: Permission denied (publickey,gssapi-with-mic).\r\n", preferredauthentications="publickey")
         self.assertNotIn("turns that off", v.why)
+
+    def test_what_a_jump_host_overwrites_stays_apart(self):
+        # a bare \r goes back to the start of the line, the text behind it isn't part of what was there
+        for err in ("Permission de\rnied (publickey).\n", "x: Permission de\rnied (publickey).\r\n"):
+            self.assertNotIn("Permission denied", " ".join(self.judge("", err, ["j"]).said))
+
+    def test_a_name_ssh_refuses(self):
+        t = m.Tester.__new__(m.Tester)
+        t.commands, t.stands, t.config = True, {}, "/x/config"
+        for name, why in (("-a", "It starts with -"), ("a$b", "There's a character in the alias")):
+            v = t._refused(m.INVALID_NAME + "\n", False, name)
+            self.assertEqual((v.kind, v.key), ("fails", "alias"))
+            self.assertIn(why, v.why)
 
     def test_ssh_that_may_not_ask(self):
         for log in ("u@x: Permission denied (password).\r\n", "Host key verification failed.\r\n",
@@ -560,7 +581,7 @@ class ScreenTests(EditCase):
 
     def test_not_a_single_host(self):
         t = self.open("Host *.x\n  Port 1\n")
-        t.send("t", "can't test, it isn't a single host")
+        t.send("t", "can't test because it isn't a single host")
 
     def test_smallest_screen(self):
         t = self.mark_and_test(["no", "pw", "ok"])
@@ -577,6 +598,31 @@ class ScreenTests(EditCase):
         with mock.patch.object(m.subprocess, "Popen", side_effect=FileNotFoundError(2, "x")):
             tester.pump()
         self.assertIn("ssh not found", tester.tests[0].verdict.why)
+
+    def test_cant_write_the_new_version(self):
+        """Then it's the old one all the way: what ssh reads, what T compares with and what ssh -G said."""
+        old, new = b"Host a\n  HostName 192.0.2.1\n", b"Host a\n  HostName 192.0.2.9\n"
+        tester = m.Tester(old, False, True)
+        self.addCleanup(tester.close)
+        tester.tests = [m.HostTest(m.host_rows(m.Document.from_bytes(old), [])[0])]
+        tester.asked["a", ()] = said = {"hostname": ["192.0.2.1"]}
+        tester.tests[0].plan = plan = object()
+        full = mock.MagicMock()
+        full.return_value.__enter__.return_value = full.return_value
+        full.return_value.__exit__.return_value = False
+        full.return_value.write.side_effect = OSError(errno.ENOSPC, os.strerror(errno.ENOSPC))
+        # a full disk still makes the file, or empties the one that's there
+        full.side_effect = lambda path, mode: open(path, mode).close() or mock.DEFAULT
+        with mock.patch.object(m, "open", full, create=True), self.assertRaisesRegex(OSError, "No space left"):
+            tester.load(new, True)
+        with open(tester.config, "rb") as f:
+            self.assertEqual(f.read(), old)
+        self.assertEqual((tester.data, tester.commands, tester.asked, tester.tests[0].plan), (old, False, {("a", ()): said}, plan))
+        tester.load(new, True)
+        with open(tester.config, "rb") as f:
+            self.assertEqual(f.read(), new)
+        self.assertEqual((tester.data, tester.commands, tester.asked, tester.tests[0].plan), (new, True, {}, None))
+        self.assertEqual(sorted(os.listdir(tester.dir)), sorted([m.SCRATCH, "config"]))
 
 
 if __name__ == "__main__":

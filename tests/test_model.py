@@ -20,6 +20,18 @@ class LineTests(unittest.TestCase):
     def test_raw_keys_keep_hash_and_quotes(self):
         self.assertEqual(m.parse_line('RemoteCommand "a b" # c\n').value, '"a b" # c')
 
+    def test_commands_and_jumps_start_after_every_equals(self):
+        # ssh skips all of them there, not just the one a separator has
+        for raw, sep, value in (("ProxyCommand ==echo hi\n", " ==", "echo hi"), ("RemoteCommand = =tmux\n", " = =", "tmux"),
+                                ("LocalCommand\t=\t= =x\r\n", "\t=\t= =", "x"), ("ProxyJump = = j # c\n", " = = ", "j"),
+                                ("KnownHostsCommand==/bin/x =y\n", "==", "/bin/x =y"), ("ProxyCommand = = \n", " = = ", ""),
+                                ('ProxyCommand "=x"\n', " ", '"=x"'), ("VersionAddendum ==x\n", " =", "=x"),
+                                ("User ==x\n", " =", "=x")):
+            ln = m.parse_line(raw)
+            self.assertEqual((ln.sep, ln.value), (sep, value), raw)
+            self.assertEqual(ln.indent + ln.keyword + ln.sep + ln.value + ln.trail + ln.eol, raw)
+        self.assertEqual(m.parse_line("ProxyCommand ==a\n").with_value("b").raw, "ProxyCommand ==b\n")
+
     def test_whitespace_the_way_ssh_sees_it(self):
         # only spaces and tabs split arguments, and ssh trims the line before it looks at a backslash
         for raw, want in (("SendEnv a\fb\vc d\n", ["a\fb\vc", "d"]), ("SendEnv a \f\n", ["a"]),
@@ -117,6 +129,26 @@ class DocumentTests(unittest.TestCase):
         d = doc("Host a\n  Port 22\nHost b\n  Port 22\n")
         self.assertEqual(d.lineno(d.blocks()[2].options[0]), 4)
 
+    def test_lineno_from_a_block(self):
+        d = doc("Host a\n  Port 22\nHost b\n  Port 22\n")
+        a, b = d.blocks()[1:]
+        self.assertEqual(d.lineno(b.options[0], b.first), 4)
+        self.assertEqual(d.lineno(a.options[0], b.first), 2)  # a stale block, still found
+        with self.assertRaises(ValueError):
+            d.lineno(m.parse_line("  Port 22\n"), b.first)
+
+    def test_an_edit_of_every_host_is_quick(self):
+        # each one used to look for its lines from the top of the file: 20 s for these on a slow machine
+        text = "".join(f"# host {n}\nHost h{n}\n  HostName 10.0.0.1\n  User u\n  IdentityFile ~/.ssh/k\n\n" for n in range(12000))
+        for key, values in (("User", []), ("User", ["v"]), ("IdentityFile", ["~/.ssh/new"])):
+            d = doc(text)
+            blocks = d.blocks()
+            start = time.monotonic()
+            for b in reversed(blocks[1:]):  # bottom up, the way a bulk edit goes
+                m.set_values(d, b, key, values)
+            self.assertLess(time.monotonic() - start, 3, key)
+            self.assertEqual({tuple(m.get_values(b, key)) for b in d.blocks()[1:]}, {tuple(values)})
+
 
 
 class QuotingTests(unittest.TestCase):
@@ -127,6 +159,7 @@ class QuotingTests(unittest.TestCase):
     def test_variables_replace_their_own(self):
         self.assertEqual(m.add_values("setenv", ["FOO=1", "BAR=1"], ["FOO=2"]), ["BAR=1", "FOO=2"])
         self.assertEqual(m.add_values("sendenv", ["A"], ["A", "B"]), ["A", "B"])
+        self.assertEqual(m.add_values("sendenv", ["A"], ["B", "A", "B"]), ["A", "B"])
 
     def test_diff_of_many_changes_is_quick(self):
         d = doc("".join(f"Host h{n}\n  Port 1\n\n" for n in range(3000)))
@@ -141,6 +174,26 @@ class QuotingTests(unittest.TestCase):
         went, came = m.line_diff(d.lines, d.lines[2:] + d.lines[:2])
         self.assertEqual(len(went), 2)
         self.assertEqual([x.raw for x in went], [x.raw for x in came])
+
+    def test_diff_of_a_long_way_down(self):
+        d = doc("".join(f"Host h{n}\n    HostName 10.0.0.{n}\n    User u\n\n" for n in range(600)) + "Host *\n    Port 2\n")
+        for moving, to in ((1, 59), (1, 500), (60, 0), (300, 2)):
+            after = m.MovePlan(d, {moving}).take(to)
+            went, came = m.line_diff(d.lines, after)
+            self.assertEqual([x.raw for x in went if x.raw.strip()], [f"Host h{moving - 1}\n", f"    HostName 10.0.0.{moving - 1}\n",
+                                                                     "    User u\n"], (moving, to))
+            self.assertEqual(sorted(x.raw for x in went), sorted(x.raw for x in came))  # the blank line can end up above it
+            self.assertLessEqual(len(went), 4)
+
+    def test_diff_of_a_move_and_an_edit(self):
+        d = doc("Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost c\n  Port 3\n")
+        a, b, c = d.lines[:3], d.lines[3:6], d.lines[6:]
+        new = b + [c[0], m.parse_line("  Port 4\n")] + [m.parse_line("\n")] + a[:2]
+        went, came = m.line_diff(d.lines, new)
+        self.assertEqual([x.raw for x in went], ["Host a\n", "  Port 1\n", "\n", "  Port 3\n"])
+        self.assertEqual([x.raw for x in came], ["  Port 4\n", "\n", "Host a\n", "  Port 1\n"])
+        went, came = m.line_diff(d.lines, [m.parse_line(x.raw) for x in a] + c)  # the same text in other objects is no change
+        self.assertEqual(([x.raw for x in went], came), (["Host b\n", "  Port 2\n", "\n"], []))
 
 
 if __name__ == "__main__":

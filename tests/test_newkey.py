@@ -10,7 +10,7 @@ import unittest
 from typing import Any, Callable
 from unittest import mock
 
-from helpers import STUB, Tui, load, since, write
+from helpers import STUB, Tui, doc, load, since, write
 from test_edit import EditCase
 
 m = load()
@@ -90,6 +90,33 @@ class TypeTests(unittest.TestCase):
         self.assertEqual([k.args[1] for k in m.key_types()][:2], ["ed25519", "rsa"])
 
 
+class StillThereTests(unittest.TestCase):
+    def said(self, text: str, *made: str) -> str:
+        """What undo adds after taking the IdentityFile lines of text away. made are the keys we made, by name."""
+        app = m.App.__new__(m.App)
+        app.doc = doc("Host a\n")
+        app.made = frozenset(os.path.join(os.path.expanduser("~/.ssh"), name) for name in made)
+        return app.still_there(doc(text).lines)
+
+    def test_one_key(self):
+        self.assertEqual(self.said("Host a\n  IdentityFile ~/.ssh/new\n", "new"), " The key file is still on disk.")
+
+    def test_one_key_after_another_line(self):
+        text = "Host a\n  IdentityFile ~/.ssh/old\n  IdentityFile ~/.ssh/new\n"
+        self.assertEqual(self.said(text, "new"), " The key file is still on disk.")
+
+    def test_two_keys(self):
+        text = "Host a\n  IdentityFile ~/.ssh/one\n  IdentityFile ~/.ssh/two\n"
+        self.assertEqual(self.said(text, "one", "two"), " The key files are still on disk.")
+
+    def test_same_key_twice(self):
+        text = "Host a\n  IdentityFile ~/.ssh/new\nHost b\n  IdentityFile ~/.ssh/new\n"
+        self.assertEqual(self.said(text, "new"), " The key file is still on disk.")
+
+    def test_not_ours(self):
+        self.assertEqual(self.said("Host a\n  IdentityFile ~/.ssh/old\n", "new"), "")
+
+
 class NewKeyCase(EditCase):
     def stub(self, do: str) -> None:
         """Run do, in sh, instead of ssh-keygen when it would make a key."""
@@ -143,7 +170,7 @@ class MakeTests(NewKeyCase):
             self.assertRegex(f.read(), r"^ssh-ed25519 \S+ \S+@\S+$")
         # their passphrase, not an empty one
         self.assertTrue(subprocess.run([REAL, "-y", "-P", "", "-f", self.path("id_a")], capture_output=True).returncode)
-        t.send("u", "Undid: Private keys on a, now without ~/.ssh/id_a. Ctrl-R redoes it. The key file stays.")
+        t.send("u", "Undid: Private keys on a, now without ~/.ssh/id_a. Ctrl-R redoes it. The key file is still on disk.")
         self.assertTrue(os.path.exists(self.path("id_a")))
         t.send("u", "Nothing to undo")
         t.send("\x12", "Redid")
@@ -201,8 +228,8 @@ class MakeTests(NewKeyCase):
         self.answer(t)
         self.finish(t)
         t.send("", "Add or replace?")
-        t.send("a", "The file ~/.ssh/id_web stays then. Next: get id_web.pub onto these servers")
-        t.send("u", "The key file stays.")
+        t.send("a", "If you undo, the file ~/.ssh/id_web stays. Next: get id_web.pub onto these servers")
+        t.send("u", "The key file is still on disk.")
         t.send("\x12", "Redid")
         self.save(t)
         self.assertEqual(self.text(), "Host web1\n  User x\n  IdentityFile ~/.ssh/id_web\n\nHost web2\n"

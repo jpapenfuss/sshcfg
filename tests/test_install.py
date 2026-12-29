@@ -260,7 +260,7 @@ class CopyIdTests(InstallCase):
 
     def test_not_a_host(self):
         t = self.begin("Host *.x\n  User u\n")
-        t.send("y", "*.x: can't install a key, it isn't a single host")
+        t.send("y", "*.x: can't install a key because it isn't a single host")
 
 
 class DirectTests(InstallCase):

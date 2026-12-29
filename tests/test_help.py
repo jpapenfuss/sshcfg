@@ -204,7 +204,7 @@ class TableTests(KeyCase):
         works, table = self.working(*states, text=text), listed("any", "form")
         for key in works - table:
             self.session([*self.FORM, key], text=text)
-            self.assertEqual(self.app.note, "This one is read-only.", repr(key))
+            self.assertTrue(self.app.note.endswith("/inc is read-only here: you can't write there."), repr(key))
         self.assertEqual(table - works, set())
 
     def test_while_typing(self):
@@ -595,6 +595,13 @@ class ArgTests(CliCase):
     def test_filter_without_a_terminal(self):
         self.assertEqual(self.run_("web", text=CONFIG), (1, ""))
         self.assertIn("needs a terminal", self.err)
+
+    def test_match_exec_without_a_terminal(self):
+        # nobody there to answer, so no question
+        self.assertEqual(self.run_(text=f'Match exec "touch {self.marker}"\n  Port 1\n'), (1, ""))
+        self.assertEqual(self.err, "sshcfg: needs a terminal\n")
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertFalse(self.ssh_ran())
 
     def test_readme_completion(self):
         with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md")) as f:

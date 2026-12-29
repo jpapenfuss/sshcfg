@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from helpers import doc, load, since, write
 from test_edit import EditCase
@@ -21,6 +22,12 @@ def refusal() -> str:
 
 class NamesNobodyCanLookUp(unittest.TestCase):
     """A config is fine even if a name in it can't be resolved right now."""
+
+    def setUp(self):
+        # a slow nameserver would take longer than we wait for ssh
+        quick = mock.patch.dict(os.environ, RES_OPTIONS="timeout:1 attempts:1")
+        quick.start()
+        self.addCleanup(quick.stop)
 
     def problems(self, text: str) -> list[str]:
         """What check_config() has against it."""
@@ -63,7 +70,7 @@ class PathTests(unittest.TestCase):
         self.assertIn("without braces", self.said("securitykeyprovider", "${MYSK}"))
         for key in ("globalknownhostsfile", "pkcs11provider", "xauthlocation"):
             for text in ("%d/x", "${HOME}/x", "/x/$Y"):
-                self.assertIn("no % or $", self.said(key, text), key)
+                self.assertIn("% or $ here", self.said(key, text), key)
         self.assertIn("fills this in", self.said("certificatefile", "%d/x-cert.pub"))
         self.assertIn("with braces", self.said("certificatefile", "/$X/x-cert.pub"))
 
@@ -76,7 +83,11 @@ class SpellingTests(unittest.TestCase):
                           ("obscurekeystroketiming", "INTERVAL:80"), ("rekeylimit", "DEFAULT NONE"),
                           ("rekeylimit", "default none"), ("rekeylimit", "1T"), ("rekeylimit", "99999999999G"),
                           ("tunneldevice", "2147483647"), ("tunneldevice", "2147483645"), ("canonicaldomains", "-x"),
-                          ("canonicaldomains", "x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!")):
+                          ("canonicaldomains", "x.com"), ("permitremoteopen", "a:http"), ("permitremoteopen", "a:nope!"),
+                          ("forwardx11timeout", "NONE"), ("obscurekeystroketiming", "Yes"), ("obscurekeystroketiming", "yes"),
+                          ("obscurekeystroketiming", "FALSE"), ("obscurekeystroketiming", "false"),
+                          ("obscurekeystroketiming", "Interval:80"), ("rekeylimit", "9223372036854775808"),
+                          ("rekeylimit", "9223372036854775807"), ("rekeylimit", "8388608T"), ("canonicaldomains", "NONE")):
             if text == "a:nope!" and not NEW:
                 continue  # 8.9 takes that, and forwards nothing
             with self.subTest(key=key, text=text):
@@ -104,6 +115,35 @@ class SpellingTests(unittest.TestCase):
                 self.assertTrue(m.check_value(key, bad))
                 self.assertIsNone(m.check_value(key, good))
         self.assertIn("calls it publickey", m.check_value("PreferredAuthentications", "pubkey"))
+
+    def test_a_command_cant_start_with_equals(self):
+        # ssh would leave it out, and say nothing
+        for key in ("ProxyCommand", "RemoteCommand", "LocalCommand", "KnownHostsCommand", "ProxyJump"):
+            self.assertEqual(m.check_value(key, "=ls"), "can't start with =, because ssh would leave that out", key)
+            self.assertIsNone(m.check_value(key, "ls =x"), key)
+        self.assertIsNone(m.check_value("VersionAddendum", "=x"))
+
+    def test_equals_in_front_of_a_command(self):
+        for key, value in (("ProxyCommand", "echo hi"), ("RemoteCommand", "tmux"), ("ProxyJump", "j")):
+            with tempfile.NamedTemporaryFile("w") as f:
+                f.write(f"{key} = ={value}\n")
+                f.flush()
+                run = subprocess.run(["ssh", "-G", "-F", f.name, "127.0.0.1"], stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True)
+            said = [ln.partition(" ")[2] for ln in run.stdout.splitlines() if ln.startswith(key.lower() + " ")]
+            self.assertEqual([m.parse_line(f"{key} = ={value}").value], said, key)
+
+    def test_capitals_ssh_refuses_get_a_reason(self):
+        for text in ("Yes", "FALSE", "Interval:80"):
+            with self.assertRaisesRegex(ValueError, f"ssh only takes this in lowercase: {text.lower()}$"):
+                m.means(m.WIDGETS["obscurekeystroketiming"], text)
+
+    def test_none_in_capitals_is_no_escape_character(self):
+        with self.assertRaisesRegex(ValueError, "ssh only takes this in lowercase: none$"):
+            m.means(m.WIDGETS["escapechar"], "NONE")
+
+    def test_none_in_capitals_is_no_domain(self):
+        self.assertEqual(m.means(m.WIDGETS["canonicaldomains"], "NONE"), m.means(m.WIDGETS["canonicaldomains"], "none"))
 
     def test_a_domain_only_newer_ssh_takes(self):
         m.means(m.WIDGETS["canonicaldomains"], "_x.com")  # an old one says no by itself

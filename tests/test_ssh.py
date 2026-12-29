@@ -74,6 +74,16 @@ class SshTests(unittest.TestCase):
         self.assertTrue(check(f"Include {inc}\n"))
         for odd in ("web*,db*", "-x*", "web?.{a}", '"foo bar*"'):  # nobody can connect to those, but ssh doesn't mind
             self.assertEqual(check(f"Host {odd}\n  ControlPath ~/.ssh/%C\n"), [], odd)
+        # the hosts that have their own never get to the wildcard's line, so ask one that does
+        own = "".join(f"Host {n}.x\n  HostName 1.1.1.1\n" for n in "abc")
+        wild = "Host *.x\n  HostName %z.example.com\n"
+        self.assertEqual(m.token_hosts([doc(own + "Host d.x\n  User me\n" + wild)]), ["d.x", "a.x", "b.x"])
+        self.assertTrue(check(own + "Host d.x\n  User me\n" + wild))
+        self.assertEqual(m.token_hosts([doc(own + wild)]), ["a.x", "b.x", "c.x", "x.x"])
+        self.assertTrue(check(own + wild))
+        both = "Host *.x\n  HostName %h.example.com\n  ControlPath ~/%z\n"
+        self.assertEqual(m.token_hosts([doc(own + "Host d.x\n  ControlPath none\n" + both)]), ["a.x", "b.x", "c.x", "d.x"])
+        self.assertEqual(m.token_hosts([doc(own + "Host !a.x *.x\n  HostName %z\n")]), ["b.x", "c.x", "x.x"])
         many = "".join(f"Host web{n}\n" for n in range(500))
         self.assertEqual(len(m.token_hosts([doc(many + "Host web*\n  HostName %h.x\nHost *\n  ControlPath %C\n")])), 3)
 

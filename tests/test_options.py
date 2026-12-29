@@ -5,6 +5,7 @@ import os
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 
 from helpers import Tui, fake_ssh, load, since, ssh_has
 from test_edit import EditCase
@@ -118,6 +119,22 @@ class RealSshTests(unittest.TestCase):
             real = next(ln.split()[1].split(",") for ln in run.stdout.splitlines() if ln.startswith("ciphers "))
             self.assertEqual(m.algorithms_used(value, own, known), real, value)
 
+    def test_a_question_mark_is_a_wildcard_too(self):
+        own, known = ["ssh-ed25519", "rsa-sha2-512"], ["ssh-ed25519", "rsa-sha2-512", "ssh-rsa", "ssh-dss"]
+        for value, want in (("ssh-ed2551?", ["ssh-ed25519"]), ("+ssh-r?a", own + ["ssh-rsa"]), ("^ssh-?s?", ["ssh-rsa", "ssh-dss"] + own),
+                            ("-rsa-sha2-51?", ["ssh-ed25519"]), ("ssh-???,nosuch", ["ssh-rsa", "ssh-dss", "nosuch"])):
+            self.assertEqual(m.algorithms_used(value, own, known), want, value)
+
+    @since(8, 0)
+    def test_a_question_mark_the_way_ssh_reads_it(self):
+        known, own = m.ssh_algorithms("hostkeyalgorithms")
+        if "ssh-ed25519" not in known:
+            self.skipTest("ssh -Q doesn't work")
+        for value in ("ssh-ed2551?", "+ssh-ed2551?"):
+            run = m._ssh_g(["-F", "/dev/null", "-o", f"HostKeyAlgorithms={value}", "--", "127.0.0.1"])
+            real = next(ln.split()[1].split(",") for ln in run.stdout.splitlines() if ln.startswith("hostkeyalgorithms "))
+            self.assertEqual(m.algorithms_used(value, own, known), real, value)
+
 
 class DataTests(unittest.TestCase):
     def test_times(self):
@@ -229,6 +246,28 @@ class WidgetTests(WidgetCase):
         t.send("\x1b", "Tab section")
         self.assertEqual(self.result(t), "Host a\n  CanonicalDomains a.com b.com c.com\n")
 
+    def test_list_keeps_its_last_entry(self):
+        """An empty list can't go on the line, so D doesn't claim to have removed what stays."""
+        text = "Host a\n  CanonicalDomains a.com b.com\n"
+        t = self.edit("a", text)
+        self.pick(t, "CanonicalDomains")
+        t.wait_for("Add...")
+        t.send("d", "Removed a.com.")
+        t.send("d", "b.com is the only entry. To unset CanonicalDomains, press Esc, then X in the form.")
+        self.assertNotIn("Removed b.com", t.screen())
+        t.send("\x1b", "> CanonicalDomains b.com")
+        self.assertNotIn("Left as it was", t.screen())
+        self.assertEqual(self.result(t), "Host a\n  CanonicalDomains b.com\n")
+
+    def test_new_list_left_empty(self):
+        t = self.edit("a", "Host a\n  Port 1\n")
+        self.add(t, "CanonicalDomains", "Enter accept")
+        self.type(t, "a.com")
+        t.wait_for("> Add...")
+        t.send("kd", "Removed a.com.")
+        t.send("\x1b", "CanonicalDomains needs a value. Nothing added.")
+        self.assertNotIn("unsaved", t.redraw())
+
     @since(8, 6)
     def test_defaults_and_marked_hosts(self):
         t = self.start("Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost *\n  User u\n")
@@ -247,6 +286,15 @@ class WidgetTests(WidgetCase):
 
 
 class AlgorithmTests(WidgetCase):
+    def test_nothing_to_offer(self):
+        """Each sign has its own reason for an empty checklist."""
+        full = "ssh's list already has every algorithm it knows."
+        blind = "This ssh doesn't say what's in its own list. Pick Type it... to name what to take out."
+        for (known, own), sign, want in (((["a", "b"], ["a", "b"]), "+", full), ((["a", "b"], []), "-", blind)):
+            app = mock.Mock(algorithms=lambda key: (known, own))
+            self.assertIsNone(m.App.tick_algorithms(app, "Ciphers", "ciphers", sign, []))
+            app.message.assert_called_once_with(want)
+
     def test_checklist_keeps_what_it_cant_show(self):
         t = self.edit("a", "Host a\n  Ciphers -*cbc,nope\n")
         self.pick(t, "Ciphers")
@@ -281,6 +329,20 @@ class AlgorithmTests(WidgetCase):
         t.send("\r", "ssh's error message")
         self.type(t, "no matching host key type found. Their offer: ssh-rsa")
         t.wait_for("That error is about Host key types")
+
+    @since(8, 8)  # ssh-rsa was in ssh's own list until then
+    def test_host_key_error_under_key_signatures(self):
+        """A server that old tends to need ssh-rsa in both, but the error itself only goes away with the other one."""
+        t = self.edit("a", "Host a\n  Port 1\n")
+        t.resize(30, 120)
+        self.pick(t, "Key signatures")
+        t.wait_for("old server")
+        t.send("\r", "What does the server need?")
+        t.send("\r", "ssh's error message")
+        self.type(t, "no matching host key type found. Their offer: ssh-rsa")
+        t.wait_for("Adding ssh-rsa, the best one that both have. That error is about Host key types, so add ssh-rsa "
+                   "there too.")
+        self.assertIn("PubkeyAcceptedAlgorithms +ssh-rsa\n", self.result(t))
 
     @since(8, 6)
     def test_fields_in_the_form(self):

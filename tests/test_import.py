@@ -87,6 +87,26 @@ class ReadTests(unittest.TestCase):
                      "localforward /a /b", "forwardagent yes", "requesttty force", "setenv A=x y", "loglevel ERROR"):
             self.assertIn(want + "\n", run.stdout.replace('"', ""))
 
+    def test_several_at_once_like_one_by_one(self):
+        logins = {"lost": {"hostname": ["lost.example.com"], "user": ["jo"]}, "b5": {}, "zed": {"hostname": ["z"]},
+                  "srv5": {"identityfile": ["~/.ssh/a", "~/.ssh/b"], "port": ["23"]}, "b9": {"HostName": ["x y"]}}
+        for text in ("", "Host a\n", "Host a\n  Port 1\n\nHost srv*\n  User w\n\n# shared\nHost *\n  User me\n",
+                     "Host a\r\n\r\nMatch user x\r\n  Port 2\r\n", "Host srv*\nHost b* !b9",  # no line ending
+                     "\tHost a\n\t# note\n\n# about z\nHost z*\n"):
+            one, all = doc(text), doc(text)
+            for alias, options in logins.items():
+                m.add_login(one, alias, options)
+            m.add_logins(all, logins)
+            self.assertEqual(all.to_bytes(), one.to_bytes(), text)
+
+    def test_several_at_once_stop_at_a_bad_one(self):
+        for bad, said in (("a", "a is already on line 1"), ("x*", "can't contain *")):
+            d = doc("Host a\n")
+            with self.assertRaises(ValueError) as e:
+                m.add_logins(d, {"new": {"port": ["1"]}, bad: {}, "more": {}})
+            self.assertIn(said, str(e.exception))
+            self.assertEqual(d.to_bytes(), b"Host a\n\nHost new\n    Port 1\n")
+
     def test_no_place_in_a_config(self):
         login = m.read_command("ssh -vvf -F x h -p 23 tail -f 'my log' | grep $X")
         self.assertEqual(login.options, {"hostname": ["h"], "port": ["23"]})
@@ -116,10 +136,14 @@ class ReadTests(unittest.TestCase):
                           ("ssh -Z h", "-Z"), ("ssh jo:pw@h", "password"), ("sshpass -p x ssh h", "password"),
                           ("ssh 'h", "quote"), ("ssh -O exit h", "-O"), ("ssh -- -h", "server"), ("ssh -o Port h", "-o"),
                           ("ssh -o 'Host x' h", "-o"), ("scp a b", "server"), ("scp a:x b:y", "two servers"),
-                          ("ssh -o 'User=a b' h", "more than one"),
+                          ("ssh -o 'User=a b' h", "more than one"), ("ssh -J a -J b h", "-J twice"), ("scp -J a -J a f h:", "-J twice"),
                           ("ssh -o 'User=\"a;b\"' h", "User can't"), ("ssh -l '' h", "-l")):
             with self.assertRaisesRegex(ValueError, why, msg=text):
                 m.read_command(text)
+
+    def test_port_with_zeros_in_front(self):
+        for text in ("ssh -p 022 h", "ssh h:0022", "ssh -o Port=022 h", "ssh -p 022 h:22", "sftp -P 022 h"):
+            self.assertEqual(options(text), {"hostname": ["h"], "port": ["22"]}, text)
 
     def test_copy_id_without_a_key(self):
         want = {"hostname": ["h.example.com"], "user": ["u"]}
@@ -132,6 +156,15 @@ class ReadTests(unittest.TestCase):
         for text in ("make deploy # ssh root@1.2.3.4", "cat x > ssh notes"):
             self.assertIsNone(m._COMMAND.fullmatch(text))
 
+    def test_comment_is_no_prompt(self):
+        for text, want in (("ssh -p 2222 me@host.example.com   # ssh to prod", "me@host.example.com:2222"),
+                           ("ssh me@prod1 # ssh key was rotated", "me@prod1"),
+                           ("ssh -i ~/.ssh/work db1 # ssh as deploy next time", "db1"),
+                           ("scp f me@host:/tmp/ # scp again later", "me@host"),
+                           ("LC_ALL=C /usr/bin/sftp me@h:x # ssh works too", "me@h"),
+                           ("u@mac ~ % ssh me@prod1 # ssh key was rotated", "me@prod1")):
+            self.assertEqual(m.read_command(text).text, want, text)
+
     def test_friends(self):
         self.assertEqual(options("scp -rP 23 -i k *.txt jo@h:/a/*"),
                          {"hostname": ["h"], "user": ["jo"], "port": ["23"], "identityfile": ["k"]})
@@ -139,6 +172,13 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(options("sftp -P 23 jo@h:dir"), {"hostname": ["h"], "user": ["jo"], "port": ["23"]})
         self.assertEqual(options("ssh-copy-id -i ~/.ssh/k.pub -p 23 h"),
                          {"hostname": ["h"], "port": ["23"], "identityfile": ["~/.ssh/k"]})
+
+    def test_text_shows_the_user_as_typed(self):
+        for fills, typed in ((True, "a%b"), (False, "a%b"), (False, "a%%b")):
+            with mock.patch.object(m, "user_fills_in", return_value=fills):
+                login = m.read_command(f"ssh '{typed}@h'")
+                self.assertEqual(login.options["user"], ["a%%b" if fills else typed])
+                self.assertEqual(login.text, f"{typed}@h")
 
     def test_address_given_as_an_option(self):
         login = m.read_command("ssh -o HostName=10.0.0.1 web")
@@ -187,6 +227,10 @@ class FindTests(unittest.TestCase):
                            ("ssh DB.x", "db.x"), ("ssh git.x", "git"), ("top@me.x", "me"), ("jo@me.x", None)):
             self.assertEqual(self.find(text), None if want == "none" else want, text)
 
+    def test_where_a_row_leads(self):
+        rows = m.host_rows(doc("Host Git\n  HostName %h.X\nHost lit\n  HostName a%%h\nHost plain\n"), [])
+        self.assertEqual([m.leads_to(r) for r in rows], ["git.x", "a%%h", "plain"])  # as the config has it, %% and all
+
     def test_jump_has_to_agree(self):
         # 10.0.0.5 behind a bastion is another machine than 10.0.0.5 around here
         for jump, text, want in (("", "ssh -J bast 10.0.0.5", None), ("ProxyJump none", "ssh -J bast 10.0.0.5", None),
@@ -234,6 +278,18 @@ class HistoryTests(unittest.TestCase):
                                  b": 1700000400:0;ssh j\xc3\x83\x9c@meta\n")
         self.assertEqual(set(self.texts()), {"jo@old", "jo@multi:23", "jo@plain", "jo@h", "j\u00fc@meta"})
 
+    def test_zsh_files_under_a_bash_login_shell(self):
+        text = ": 1700000000:0;ssh jo@old\n: 1700000100:0;ssh jo@new\n"
+        with mock.patch.dict(os.environ, SHELL="/bin/bash"):
+            for name in (".zsh_history", ".zhistory", ".histfile", "mine"):
+                with self.subTest(name), mock.patch.dict(os.environ, HISTFILE=os.path.join(self.home, "mine")):
+                    path = self.put(name, text)
+                    self.assertEqual(set(self.texts()), {"jo@old", "jo@new"})
+                    os.unlink(path)
+            # and one that is bash's, whatever it's called
+            with mock.patch.dict(os.environ, HISTFILE=self.put("mine", "#1700000000\ncat <<X\nssh a@no\nX\n#1700000001\nssh a@yes\n")):
+                self.assertEqual(self.texts(), ["a@yes"])
+
     def test_bash(self):
         self.put(".bash_history", "ssh a@one\nssh -p 23 \\\na@two\n#1700000000\nssh a@three\n#1700000001\ncat <<X\nssh a@no\n")
         self.assertEqual(set(self.texts()), {"a@one", "a@two:23", "a@three"})
@@ -242,8 +298,34 @@ class HistoryTests(unittest.TestCase):
         self.put(".bash_history", "#1700000000\nls\nssh a@one\nssh b@two\ncd /\nssh -p 23 \\\nc@three\n")
         self.assertEqual(set(self.texts()), {"a@one", "b@two", "c@three:23"})
 
+    def test_bash_without_the_time_after_any_command(self):
+        # all of these are over before the ssh lines, whatever is in them
+        for text in ('git commit -m "don\'t"', "for i in 1 2; do echo $i; done", "echo $((1<<4))", "echo $((1<<x))", "ls # don't",
+                     "cat <<X\nssh a@no\nX", "cat <<-'E O'\nssh a@no\n\tE O", "echo 'one\nssh a@no\n'", "echo \\\nx",
+                     "if true; then ls; fi", "echo $'it\\'s'", "go() { ls; }", "function go { ls; }", "echo if for {a,b} \\'",
+                     "case $x in a) ls;; esac", "while read x; do\nssh a@no\ndone", "cat <<<x", 'echo "a\\"" "$(echo ")")"'):
+            with self.subTest(text):
+                self.put(".bash_history", f"#1700000000\nls\n{text}\nssh a@one\ncd /\nssh b@two\n")
+                self.assertEqual(set(self.texts()), {"a@one", "b@two"})
+
+    def test_bash_command_that_never_ends(self):
+        # nobody types a hundred lines, so it's us who got the quote wrong
+        rest = "".join(f"ls {i}\n" for i in range(150))
+        self.put(".bash_history", f"#1700000000\necho 'open\nssh a@no\n{rest}ssh a@late\nssh b@later\n")
+        self.assertEqual(set(self.texts()), {"a@late", "b@later"})
+
+    def test_bash_long_stretch_without_the_time(self):
+        lines = "".join(f"ls -l /tmp/{i}\nssh u@h{i}\n" for i in range(20000))
+        for first in ("ls", "echo 'open", "cat <<X"):
+            self.put(".bash_history", f"#1700000000\n{first}\n{lines}")
+            start = time.monotonic()
+            self.assertGreater(len(self.texts()), 19900)
+            self.assertLess(time.monotonic() - start, 20)  # hours, when every ssh line looked at all before it
+
     def test_bash_commands_with_ssh_inside(self):
-        for text in ("cat <<X\nssh a@no\nX", "echo 'one\nssh a@no\n'", "for i in 1 2; do\nssh a@no\ndone", "go() {\nssh a@no\n}"):
+        for text in ("cat <<X\nssh a@no\nX", "echo 'one\nssh a@no\n'", "for i in 1 2; do\nssh a@no\ndone", "go() {\nssh a@no\n}",
+                     'echo "one\nssh a@no\n"', "ls |\nssh a@no", "true &&\nssh a@no", "if true\nthen\nssh a@no\nfi", "(cd /\nssh a@no)",
+                     "function go {\nssh a@no\n}", "while read x\ndo\nssh a@no\ndone <f", "cat <<A <<B\nA\nssh a@no\nB"):
             with self.subTest(text):
                 self.put(".bash_history", f"#1700000000\n{text}\n#1700000001\nssh a@yes\n")
                 self.assertEqual(self.texts(), ["a@yes"])
@@ -273,6 +355,11 @@ class HistoryTests(unittest.TestCase):
         found = m.read_history(m.history_files())[0]
         self.assertEqual([f.login.text for f in found], ["newest", "new", "month", "often"])
         self.assertEqual([f.count for f in found], [1, 1, 2, 9])
+
+    def test_users_differ_by_case(self):
+        self.put(".zsh_history", "ssh Jo@h\nssh jo@h\nssh jo@H\n")
+        self.assertEqual({(f.login.text.lower(), f.count) for f in m.read_history(m.history_files())[0]}, {("jo@h", 1), ("jo@h", 2)})
+        self.assertEqual(len(m.read_history(m.history_files())[0]), 2)
 
     def test_most_used_options_win(self):
         self.put(".zsh_history", "ssh -C a@h\nssh -C a@h\nssh -L 1:h:1 a@h\n")
@@ -469,6 +556,14 @@ class ImportTests(EditCase):
         t.send("\x1b", "E edit")
         self.assertNotIn("unsaved", t.redraw())
 
+    def test_all_that_is_left_out_can_be_read(self):
+        t = self.open("ssh -v -i nokey -i otherkey lost.example.com\n")
+        t.send("y", "> [ ] lost.example.com")
+        text = t.redraw()
+        for part in ("Left out: -v", "the key nokey (not in ~/.ssh, pick it under Private keys)",
+                     "the key otherkey (not in ~/.ssh, pick it under Private keys)."):
+            self.assertIn(part, text)
+
     def test_one(self):
         t = self.open()
         t.send("y", "> [ ] jo@nas.lan")
@@ -492,6 +587,25 @@ class ImportTests(EditCase):
         t.send("u", "Undid: adding 2 hosts")
         self.assertNotIn("nas.lan", t.redraw())
         self.assertNotIn("unsaved", t.screen())
+
+    def test_several_join_the_group_in_the_order_shown(self):
+        config = ("#### PROD ####\n\nHost web1\n  HostName 10.0.0.1\n\n#### LAB ####\n\nHost nas0\n  HostName 10.0.0.5\n\n"
+                  "Host srv*\n  User www\n\nHost *\n  User me\n")
+        write(os.path.join(self.home, ".zsh_history"), "ssh lost.example.com\nssh srv5\nssh srv4\n")
+        t = self.start(config)
+        self.pick(t, "nas0", "i")
+        t.wait_for("Read this to find hosts?")
+        t.send("y", "> [ ] ")
+        t.send(" j j ", "3 picked")
+        t.send("\r", "Add 3 hosts?")
+        t.redraw()
+        shown = [ln.split("│")[1].split()[0] for ln in t.lines() if ln.count("│") == 2 and ln.split("│")[1].strip()]
+        shown = [name for name in shown if name in ("lost", "srv5", "srv4")]
+        self.assertEqual(sorted(shown), ["lost", "srv4", "srv5"])
+        t.send("y", "Added 3 hosts")
+        self.save(t)
+        hosts = [ln.split()[1] for ln in self.text().splitlines() if ln.startswith("Host ")]
+        self.assertEqual(hosts, ["web1", "nas0", *shown, "srv*", "*"])  # srv5 has to be above srv* anyway
 
     def test_find(self):
         t = self.open()

@@ -10,6 +10,7 @@ from unittest import mock
 from helpers import doc, load, since, write
 
 m = load()
+FILLS = m.fills_includes  # the real one
 
 
 class IncludeTests(unittest.TestCase):
@@ -17,6 +18,9 @@ class IncludeTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
+        filled = mock.patch.object(m, "fills_includes", lambda: True)  # whatever this ssh does
+        filled.start()
+        self.addCleanup(filled.stop)
 
     def file(self, name: str, text: str = "", mode: int = 0o600) -> str:
         """Write a file in the ssh folder. Returns its path."""
@@ -50,13 +54,46 @@ class IncludeTests(unittest.TestCase):
         _, errors, _ = m.load_includes(doc("Include ${}/x\n"), self.dir)
         self.assertIn("no name", errors[0])
 
+    def test_environment_without_the_closing_brace(self):
+        self.file("x")
+        with mock.patch.dict(os.environ, VV=self.dir):
+            for arg in ("${VV", "${VV}/${VV/x", "x${", "${NOPE_X}/${VV"):
+                sources, errors, _ = m.load_includes(doc(f"Include {arg}\nInclude x\n"), self.dir)
+                self.assertEqual(errors, [f"{arg}: the }} after ${{ is missing"])
+                self.assertEqual(len(sources), 1)  # we go on, to show what there is
+            self.assertEqual(self.names("Include ${VV}/x}\n"), [])  # that } is just part of the name
+
+    @since(10, 0)  # older ones take ${ for part of the file's name
+    def test_ssh_refuses_one_without_the_closing_brace(self):
+        path = write(os.path.join(self.dir, "c"), "Include ${VV/x\n")
+        out = subprocess.run(["ssh", "-G", "-F", path, "h"], stdin=subprocess.DEVNULL, capture_output=True)
+        self.assertNotEqual(out.returncode, 0)
+
     def test_a_file_that_is_really_called_that(self):
-        # an old ssh reads it, so we have to ask before it runs
+        # an old ssh reads it, and if we can't tell which kind this is we have to ask before it runs
         for name in ("${NOPE_X}", "${HOME}"):
-            self.file(f"{name}/x", "Match exec y\n")
+            path = self.file(f"{name}/x", "Match exec y\n")
             d = doc(f"Include {name}/x\n")
-            sources, errors, notes = m.load_includes(d, self.dir)
-            self.assertEqual((sources, errors, len(notes)), ([], [], 1))
+            for fills, found, notes in ((True, [], 0), (False, [path], 0), (None, [], 1)):
+                with self.subTest(name, fills=fills), mock.patch.object(m, "fills_includes", lambda: fills):
+                    sources, errors, said = m.load_includes(d, self.dir)
+                    self.assertEqual(([s.path for s in sources], errors, len(said)), (found, [], notes))
+
+    def test_whether_this_ssh_fills_in_variables(self):
+        path = self.file("c", "Include ${VV}/x\n")
+        self.file("x", "Port 77\n")
+        out = subprocess.run(["ssh", "-G", "-F", path, "h"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             env={**os.environ, "VV": self.dir})
+        self.assertEqual(FILLS(), "\nport 77\n" in out.stdout)
+
+    def test_an_old_ssh_gets_a_reason(self):
+        self.file("x", "Host a\n")
+        d = doc("Include ${VV}/x\n")
+        with mock.patch.dict(os.environ, VV=self.dir):
+            for fills, said in ((True, []), (False, ["doesn't fill in"])):
+                with mock.patch.object(m, "fills_includes", lambda: fills):
+                    found = m.find_mistakes(d, m.load_includes(d, self.dir)[0], set())
+                    self.assertEqual(["doesn't fill in"] * sum("doesn't fill in ${NAME}" in f.why for f in found), said)
 
     def test_missing_is_silent(self):
         self.assertEqual(self.names("Include nope\n"), [])
@@ -171,6 +208,62 @@ class SeveralFilesTests(unittest.TestCase):
             self.assertEqual([ln.key for ln in lines], ["localforward"] * 2)
         wins = m.OrderCheck(d, sources).wins(d.blocks(), "x")
         self.assertEqual(len(wins["localforward"]), 2)
+
+
+class ReadFileTests(unittest.TestCase):
+    """App.read_file() hands out the same Document while the file says the same, and never an old one."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = write(os.path.join(os.path.realpath(tmp.name), "work"), "Host a\n  Port 1\n")
+        self.app = m.App.__new__(m.App)
+        self.app.files, self.app.stores, self.app.stamps, self.app.as_read = {}, {}, {}, {}
+
+    def parses(self) -> tuple[m.Document, int]:
+        """What read_file() returns, and how many files it parsed for that."""
+        with mock.patch.object(m.Document, "from_bytes", side_effect=m.Document.from_bytes) as parsed:
+            return self.app.read_file(self.path), parsed.call_count
+
+    def test_same_content_isnt_parsed_again(self):
+        first, n = self.parses()
+        self.assertEqual((first.to_bytes(), n), (b"Host a\n  Port 1\n", 1))
+        self.assertEqual(self.parses(), (first, 0))
+
+    def test_new_content_under_the_old_stamp_shows(self):
+        first = self.app.read_file(self.path)
+        st = os.stat(self.path)
+        with open(self.path, "r+") as f:  # same inode, same size
+            f.write("Host b\n  Port 2\n")
+        os.utime(self.path, ns=(st.st_atime_ns, st.st_mtime_ns))
+        self.assertEqual(m.App.stamp_of(self.path), self.app.stamps[self.path])
+        second = self.app.read_file(self.path)
+        self.assertEqual(second.to_bytes(), b"Host b\n  Port 2\n")
+        self.assertIsNot(second, first)
+        self.assertEqual(self.parses(), (second, 0))
+
+    def test_changed_and_changed_back_keeps_the_document(self):
+        first = self.app.read_file(self.path)
+        write(self.path, "Host b\n")
+        self.assertEqual(self.app.read_file(self.path).to_bytes(), b"Host b\n")
+        write(self.path, "Host a\n  Port 1\n")
+        self.assertEqual(self.app.read_file(self.path).to_bytes(), b"Host a\n  Port 1\n")
+        self.assertEqual(first.to_bytes(), b"Host a\n  Port 1\n")
+
+    def test_a_file_that_went_away_raises(self):
+        self.app.read_file(self.path)
+        os.unlink(self.path)
+        with self.assertRaises(OSError):
+            self.app.read_file(self.path)
+
+    def test_edited_file_is_ours_and_gets_parsed_after(self):
+        first = self.app.read_file(self.path)
+        self.app.stores[self.path] = object()  # open for editing
+        first.lines[1:] = []
+        self.assertEqual(self.parses(), (first, 0))
+        del self.app.stores[self.path]  # as after an undo, but say the lines aren't what the file has
+        second, n = self.parses()
+        self.assertEqual((second.to_bytes(), n), (b"Host a\n  Port 1\n", 1))
 
 
 class OrderTests(unittest.TestCase):
