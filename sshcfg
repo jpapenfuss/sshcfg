@@ -12283,6 +12283,34 @@ class App:
                 self.spots.append((y, x, end, press))
             x += cells(key) + cells(what)
 
+    def flags(self, room: int, keep: int = 0) -> str:
+        """What's up with the config, for the title row, in at most room cells. keep of those are for the title.
+
+        A long file name gets cut for the title, down to a few letters. If it's still too much the first ones go: the last
+        say whether it can be saved, and that's the one not to miss.
+        """
+        errors = len(self.problems)
+        name = clean(os.path.basename(self.unread[0].rpartition(": ")[0])) if self.unread else ""
+
+        def said(name: str) -> list[str]:
+            """Each thing to say, with name for the file we can't read."""
+            return [t for t, on in (
+                (NOT_CHECKED, not self.checked),
+                ("changed on disk", self.outdated()),
+                (f"can't read {name}", self.unread),
+                (f"{errors} error{'s' * (errors > 1)}, can't save", errors),
+                ("unsaved changes", self.modified() and not errors)) if on]
+
+        parts = said(name)
+        over = cells(", ".join(parts)) - max(room - keep, 0)
+        if over > 0 and cells(name) > 8:
+            parts = said(fit(name, max(7, cells(name) - over - 1)) + "~")
+        text = ", ".join(parts)
+        while len(parts) > 1 and cells(text) > room:
+            del parts[0]
+            text = "~ " + ", ".join(parts)
+        return text
+
     def frame(self, title: str, footer: str, sub: str = "", caption: str = "", help: str | Sequence[Text] = "",
               help_rows: int = 0) -> tuple[int, int]:
         """Draw the chrome around a full screen. Returns the body's first row and height.
@@ -12293,18 +12321,13 @@ class App:
         self.scr.erase()
         h, w = self.scr.getmaxyx()
         x = self.put(0, " sshcfg", self.accent)
-        errors = len(self.problems)
-        flags = ", ".join(t for t, on in (
-            (NOT_CHECKED, not self.checked),
-            ("changed on disk", self.outdated()),
-            (f"can't read {os.path.basename(self.unread[0].rpartition(': ')[0])}" if self.unread else "", self.unread),
-            (f"{errors} error{'s' * (errors > 1)}, can't save", errors),
-            ("unsaved changes", self.modified() and not errors)) if on)
         # ? sits up here, so it never costs a line or falls off a full footer
         corner = len(HELP) if footer.endswith(HELP) else 0
         footer = footer[:len(footer) - corner]
-        self.put(0, cut(title, w - x - len(flags) - corner - 6), 0, x + 2)
-        self.put(0, flags, self.bad if errors else self.warn, w - len(flags) - corner - 2)
+        flags = self.flags(w - x - corner - 4, min(cells(clean(title)), 20) + 2)
+        wide = cells(flags)
+        self.put(0, cut(title, w - x - wide - corner - 6), 0, x + 2)
+        self.put(0, flags, self.bad if self.problems else self.warn, max(x + 1, w - wide - corner - 2))
         if corner and self.layers[-1].paint == self.painting:
             self.put_hints(0, self.hints(HELP.strip(), w)[0], w - len(HELP))
         self.put(1, cut(sub, w - 3), self.dim, 1)
