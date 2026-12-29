@@ -58,7 +58,13 @@ Each host is one form. Pickers open next to the setting they change, and the bot
 
 You need Python 3.9 or newer and OpenSSH. No packages.
 
-It's a single file. Put it anywhere on your `PATH`:
+With [Homebrew](https://brew.sh), on macOS or Linux:
+
+```sh
+brew install jpapenfuss/tap/sshcfg
+```
+
+Without it, sshcfg is a single file. Put it anywhere on your `PATH`:
 
 ```sh
 mkdir -p ~/.local/bin
