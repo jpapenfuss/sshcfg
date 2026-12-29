@@ -11717,12 +11717,12 @@ class ChangedOnDisk(Exception):
     """The live file isn't what the user agreed to replace. Nothing was saved."""
 
 
-# --- drives without locks ---
+# --- one at a time ---
 #
-# Some network drives have no locks, and those are the ones where several people or machines edit the same config. There a
-# file next to the config says who has unsaved edits: .config.sshcfg.lock. Nobody else gets to edit until it's gone. It's
-# readable for everybody, and its owner renews it every 30 seconds. Miss three and the next one may take over, if they say
-# so: that machine may only be asleep. So whoever wakes up has to get it back before they can save.
+# Several people or machines can share a config. While somebody has unsaved edits, a file next to it says who:
+# .config.sshcfg.lock. Nobody else gets to edit until it's gone. It's readable for everybody, and works on network drives
+# that have no locks. Its owner renews it every 30 seconds. Miss three and the next one may take over, if they say so: that
+# machine may only be asleep. So whoever wakes up has to get it back before they can save.
 
 NO_LOCKS = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK, errno.ENOSYS, errno.EINVAL)  # what flock() says there
 
@@ -11803,10 +11803,7 @@ class Lease:
         self.lost = False  # somebody removed it or has their own there now
         self.said = json.dumps({"user": user_name(os.geteuid()), "machine": socket.gethostname(), "boot": this_boot(),
                                 "pid": os.getpid(), "started": started(os.getpid()), "token": token, "id": os.urandom(8).hex()}).encode()
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)  # only one of us gets past this
-        with suppress(OSError):
-            os.fchmod(fd, 0o644)  # whatever the umask, the others have to read who it is
-        Store._fill(fd, path, self.said)
+        self._create()
         with Lease.guard:
             Lease.held.append(self)
             if not any(t.name == "lease" for t in threading.enumerate()):
@@ -11817,11 +11814,31 @@ class Lease:
                 finally:
                     signal.pthread_sigmask(signal.SIG_SETMASK, old)
 
+    def _create(self) -> None:
+        """Put it there, whole, unless there's one. Dying halfway must not leave an empty one that nobody can tell is ours."""
+        fd, temp = tempfile.mkstemp(prefix=f"{os.path.basename(self.path)}_", suffix=".tmp", dir=os.path.dirname(self.path))
+        try:
+            Store._fill(fd, temp, self.said)
+            os.chmod(temp, 0o644)  # the others have to read who it is
+            try:
+                os.link(temp, self.path)  # unlike a rename that doesn't replace anything
+            except FileExistsError:
+                if os.stat(temp).st_nlink != 2:  # NFS can say that when it was us
+                    raise
+            except OSError:  # no hard links on this drive
+                fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                with suppress(OSError):
+                    os.fchmod(fd, 0o644)
+                Store._fill(fd, self.path, self.said)
+        finally:
+            with suppress(OSError):
+                os.unlink(temp)
+
     @classmethod
     def take(cls, path: str, token: str = "", anyway: Holder | None = None) -> Lease:
         """Get the lease at path, also from somebody who died. Held if it's taken, any other OSError if we can't write there.
 
-        anyway is a silent one the user wants to take over. If that one's back by now, it's Held too.
+        anyway is one to take over, as we last saw it. If it's been renewed since, it's Held too.
         """
         who = None
         for _ in range(5):
@@ -11829,7 +11846,7 @@ class Lease:
                 return cls(path, token)
             except FileExistsError:
                 who = cls.holder(path)
-            if who and who.state != "gone" and not (anyway and who.state == "silent" and who.seen == anyway.seen):
+            if who and who.state != "gone" and not (anyway and who.seen == anyway.seen):
                 break
             if who:
                 cls._clear(path, who)
@@ -11961,7 +11978,7 @@ class Store:
 
     Edits go to the copy, and that's what ssh checks. It sits next to the config, or in the system's temp folder if we
     can't write there. Only the copy is locked, never the live file. Others can change that any time, so save() compares.
-    On a drive without locks whoever has edits has a Lease. App has the copy rest() while there are none.
+    Whoever has edits also has a Lease. App has the copy rest() while there are none.
 
     Killed at any point, the live file is whole, either the old or the new version. The copy and its base stay for
     leftovers() to find, and at worst a .tmp or a backup nobody needed.
@@ -11981,7 +11998,7 @@ class Store:
         self.resting = False  # there's no file at that path, nothing's been edited
         self.lock = -1  # open file that holds the copy's lock, -1 for none
         self.locks = True  # whether the drive has any
-        self.lease: Lease | None = None  # what says we have unsaved edits, only on a drive without locks
+        self.lease: Lease | None = None  # what tells everybody else that we have unsaved edits
         self.finished = False  # the user saved or gave up what's in the copy
         self.behind = False  # the last write() failed, so the copy still has what was there before
         self.resolve()
@@ -12167,28 +12184,38 @@ class Store:
         return os.path.join(self.dir, f".{self.name}.sshcfg.lock")
 
     def editor(self) -> Holder | None:
-        """Who else has unsaved edits, None if nobody does or the drive has locks."""
+        """Who else has unsaved edits, None if nobody does."""
         if self.lease and self.lease.renew():
             return None
         who = Lease.holder(self._lease())
-        return who if who and who.state != "gone" else None
+        return who if who and who.state != "gone" and not self._rebooted(who) else None
+
+    def _rebooted(self, who: Holder) -> bool:
+        """Whether that was us before this machine restarted. Then there's no need to wait or to ask."""
+        if not self.locks or who.user != user_name(os.geteuid()) or who.machine != clean(socket.gethostname())[:60] \
+                or not re.fullmatch("[a-z0-9_]+", who.token):
+            return False
+        try:
+            os.close(self._claim(os.path.join(self.dir, f".{self.name}.sshcfg-{who.token}")))
+            return True  # a name can be on two machines, but this one held that lock
+        except OSError:
+            return False
 
     def reserve(self, anyway: Holder | None = None) -> None:
-        """Before an edit or a save: have the lease, if this drive needs one. Held if somebody else does.
+        """Before an edit or a save: have the lease. Held if somebody else does.
 
         anyway is a silent one the user takes over from. That can raise any OSError.
         """
         if self.lease and self.lease.renew():
             return
         self.release_lease()
-        # another machine may have no locks on this drive even if we do
-        if self.locks and not os.path.lexists(self._lease()):
-            return
         with signals_held():
             try:
                 self.lease = Lease.take(self._lease(), self.token(self.copy), anyway)
-            except Held:
-                raise
+            except Held as e:
+                if anyway or not self._rebooted(e.who):
+                    raise
+                self.lease = Lease.take(self._lease(), self.token(self.copy), e.who)
             except OSError:
                 if anyway:
                     raise
@@ -12448,9 +12475,8 @@ class Store:
 
     @classmethod
     def _claim_leased(cls, path: str, who: Holder | None) -> int:
-        """_claim(), but where that needs locks and there are none, who has the lease decides. The errors are the same.
-
-        Not only there: its owner may have had no locks on another machine.
+        """_claim(), but who has the lease comes first: its owner may have no locks on this drive, or we don't. The errors are
+        the same.
         """
         if who and who.state != "gone" and who.token in ("", cls.token(path)):
             raise BlockingIOError(errno.EWOULDBLOCK, "busy")
@@ -12499,6 +12525,10 @@ class Store:
         """
         found, busy = [], False
         who = Lease.holder(self._lease())
+        if who and (who.state == "gone" or self._rebooted(who)):
+            with suppress(OSError):
+                Lease._clear(self._lease(), who)
+            who = None
         token, spots = "[a-z0-9_]+", []
         for folder, name in self.places(self.path):
             tag = hashlib.sha256(os.fsencode(os.path.join(folder, name))).hexdigest()[:12] + "-"
@@ -12513,6 +12543,10 @@ class Store:
                 name = os.path.basename(path)
                 if path == self.copy:
                     continue
+                if re.fullmatch(rf"{start}\.lock[-_]\w+(\.tmp)?", name):  # somebody died while taking or clearing one
+                    with suppress(OSError):
+                        if time.time() - os.lstat(path).st_mtime > 3600:
+                            os.unlink(path)
                 if re.fullmatch(rf"{start}-{tag}{token}\.tmp", name):
                     self._sweep(path)
                 elif re.fullmatch(rf"{start}\.base-{tag}{token}", name):
@@ -16103,7 +16137,7 @@ class App:
     def may_edit(self, doc: Document) -> bool:
         """Before a change: False if somebody else is editing that file, and then they've been told.
 
-        Only on drives without locks. If nobody has heard from that one in a while, the user can take over.
+        If nobody has heard from that one in a while, the user can take over.
         """
         store = next((s for s, d in self.open_files() if d is doc), None)
         while store:

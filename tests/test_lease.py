@@ -1,4 +1,4 @@
-"""Drives without locks: a file next to the config says who is editing, and nobody else gets to until it's gone."""
+"""A file next to the config says who is editing, and nobody else gets to until it's gone. With and without locks."""
 from __future__ import annotations
 
 import errno
@@ -18,6 +18,7 @@ from test_edit import EditCase
 from test_saving import SaveCase, no_root, read
 
 m = load()
+FLOCK = m.fcntl.flock
 LOCK = ".config.sshcfg.lock"
 THEIRS = {"user": "dana", "machine": "laptop", "boot": "x", "pid": 1, "started": "", "token": "aaaaaaaa", "id": "1"}
 
@@ -59,12 +60,6 @@ class LeaseCase(SaveCase):
 
 
 class LeaseTests(LeaseCase):
-    def test_none_where_locks_work(self):
-        mock.patch.stopall()
-        with mock.patch.object(m.fcntl, "flock"):
-            self.edited()
-        self.assertFalse(os.path.exists(self.lock))
-
     def test_only_while_there_are_edits(self):
         s = self.store()
         s.rest()
@@ -109,12 +104,6 @@ class LeaseTests(LeaseCase):
     def test_another_of_ours(self):
         self.edited()
         self.assertEqual(self.held(self.store()).who(), m.ANOTHER_SSHCFG_OF_YOURS)
-
-    def test_locks_work_only_for_us(self):
-        """The other machine has none on this drive, so its file counts here too."""
-        lease(self.dir)
-        with mock.patch.object(m.fcntl, "flock"):
-            self.held(self.store())
 
     def test_three_missed_renewals_are_fine(self):
         s = self.store()
@@ -311,6 +300,44 @@ class LeaseTests(LeaseCase):
     def test_history_doesnt_wait_for_a_lock_that_never_comes(self):
         with mock.patch.object(m.time, "sleep", side_effect=AssertionError("waits")), m.Kept._locked(self.dir):
             pass
+
+
+class WithLocksTests(LeaseTests):
+    """All of it again on an ordinary drive."""
+    test_leftovers = test_somebody_just_starting = None  # the lock itself says it there
+
+    def setUp(self) -> None:
+        super().setUp()
+        patch = mock.patch.object(m.fcntl, "flock", FLOCK)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def rebooted(self, **said: object) -> m.Store:
+        """An edit from before this machine restarted."""
+        s = self.edited()
+        now = json.loads(read(self.lock))
+        m.Lease.held.clear()
+        s._unlock()
+        write(self.lock, json.dumps({**now, "boot": "before", **said}))
+        return s
+
+    def test_rebooted(self):
+        dead = self.rebooted()
+        s = self.store()
+        found, busy = s.leftovers()
+        self.assertEqual(([f.path for f in found], busy, os.path.exists(self.lock)), ([dead.copy], False, False))
+        s.forget(found[0])
+        self.rebooted()
+        self.assertIsNone(self.store().editor())
+        self.store().write(doc("Host mine\n"))
+
+    def test_same_name_but_not_us(self):
+        for said in ({"user": "dana"}, {"machine": "another"}, {"token": "../config"}, {"token": "aaaaaaaa"}):
+            with self.subTest(said):
+                self.fresh()
+                self.lock = os.path.join(self.dir, LOCK)
+                self.rebooted(**said)
+                self.assertEqual(self.held(self.store()).state, "here")
 
 
 class JournalTests(LeaseCase):

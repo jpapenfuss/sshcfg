@@ -304,7 +304,7 @@ class LeftoverTests(SaveCase):
         self.die()
         with mock.patch.object(m.os, "geteuid", return_value=os.geteuid() + 1):
             s = m.Store.__new__(m.Store)
-            s.__dict__.update(path=self.path, copy="", original=b"")
+            s.__dict__.update(path=self.path, copy="", original=b"", locks=True)
             s.resolve()
             self.assertEqual(s.leftovers()[0], [])
 
@@ -333,6 +333,7 @@ class LeftoverTests(SaveCase):
 
     def test_no_locks_here(self):
         dead = self.die()
+        dead.release_lease()
         with mock.patch.object(m.fcntl, "flock", side_effect=OSError(errno.ENOTSUP, "Operation not supported")):
             s, found, busy = self.look()
         self.assertEqual(([f.path for f in found], busy), ([dead.copy], False))
@@ -559,11 +560,13 @@ class ScreenTests(EditCase):
 
     def test_several(self):
         one = self.edited()
-        two = self.edit("bastion", None)
+        self.kill(one)
+        two = self.start(None, "Unsaved edits from")
+        two.send("n", "Kept them")
+        self.pick(two, "bastion", "e")
         self.pick(two, "Address")
         self.type(two, "two.example.com")
         two.wait_for("unsaved changes")
-        self.kill(one)
         self.kill(two)
         t = self.start(None, ", 2 left")
         t.send("c", "and that stays")
@@ -598,7 +601,7 @@ class ScreenTests(EditCase):
         one = self.start()
         self.quit_quietly(self.start(None))
         self.edit_in(one)
-        two = self.start(None, "Another sshcfg has unsaved edits to this config")
+        two = self.start(None, "Another sshcfg of yours is editing the config on")
         two.send("j", "bastion")
         self.assertNotIn("Another sshcfg", two.redraw())
         self.quit_quietly(two)

@@ -641,7 +641,7 @@ class DiedTests(IncludedCase):
         t.send("\r", "Moved a to ~/work")
         os.kill(t.pid, signal.SIGKILL)
         t.close()
-        self.assertEqual(len(self.ours()), 2)  # with its base
+        self.assertEqual(len(self.ours()), 3)  # with its base and the lock
         for answer in "nc":
             t = self.start(None, "Unsaved edits from")
             t.wait_for("~/work: ")

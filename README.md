@@ -533,11 +533,11 @@ The same goes for included files, each on its own. One without any edits of your
 
 ### If several people share it
 
-Some network drives have no file locks. Several people or machines can have the same config open there, so only one of them gets to edit at a time. With your first unsaved edit sshcfg puts `.config.sshcfg.lock` next to the config, with your user name and the machine's, readable for everybody who can read that folder. It's gone as soon as you save, undo everything or quit.
+Several people or machines can use the same config, on a shared server or a network drive. Only one of them gets to edit at a time, and that goes for two windows of your own too. With your first unsaved edit sshcfg puts `.config.sshcfg.lock` next to the config, with your user name and the machine's, readable for everybody who can read that folder. It's gone as soon as you save, undo everything or quit. It also works on network drives that have no file locks.
 
 While it's there, others can look around and connect, and sshcfg tells them who is editing. It renews the file every 30 seconds. After about two minutes without that, it asks the next one who wants to edit whether to take over. If your machine was only asleep, your edits are still there when it wakes up, but you can't save them until the other one is done.
 
-Where locks work, sshcfg doesn't make this file, but goes by one from another machine.
+Other editors don't know about this file. If one of those changes the config, [sshcfg notices that too](#if-something-else-edits-the-config).
 
 ### Match exec
 

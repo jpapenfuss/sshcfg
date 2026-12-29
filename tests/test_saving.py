@@ -330,14 +330,12 @@ class AppSaveTests(AppCase):
         self.assertFalse(app.store.modified(app.doc))
         self.assertEqual(self.backups(), [])
 
-    def test_second_instance(self):
+    def test_another_editor(self):
         app = self.edited("o", "y")
-        other = m.Store(app.path)
-        self.addCleanup(other.close)
-        other.save(doc(THEIRS))
+        write(app.path, THEIRS)  # another sshcfg can't while there are edits here
         self.assertTrue(app.save())
         self.assertIn("changed on disk", app.titles[0])
-        self.assertCountEqual(self.backups(), [OLD, THEIRS])
+        self.assertCountEqual(self.backups(), [THEIRS])
 
 
 @no_root
