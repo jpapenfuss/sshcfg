@@ -11930,12 +11930,14 @@ class Lease:
             owner = user_name(os.lstat(path).st_uid)
         except OSError:
             return None
-        user, machine, token, boot, pid, since = owner, "", "", "", 0, ""
+        user, machine, token, boot, since, pid = owner, "", "", "", "", 0
         with suppress(ValueError, KeyError, TypeError, RecursionError):
             said = json.loads(seen[0])
+            if type(said["pid"]) is int and 0 < said["pid"] < 1 << 31:  # or os.kill() raises, and True is an int too
+                pid = said["pid"]
+            boot, since = str(said["boot"]), str(said["started"])  # only to compare, so as they are
             user, machine, token = (clean(str(said[k]))[:60] for k in ("user", "machine", "token"))
-            boot, pid, since = str(said["boot"]), int(said["pid"]), str(said["started"])
-        if boot and boot == this_boot() and pid > 0:
+        if pid and boot and boot == this_boot():
             return Holder("here" if running(pid, since) else "gone", user, machine, 0, token, seen)
         now = cls.now(path)
         quiet = 0 if now is None else max(now - seen[1] / 1e9, 0)  # can't write there, so we can't edit anyway
@@ -12147,11 +12149,15 @@ class Store:
         with signals_held():
             try:
                 try:
-                    self._publish(data, os.path.dirname(self.copy), self.copy)
+                    # a resting one's name is only ours if it's still free
+                    self._publish(data, os.path.dirname(self.copy), "" if self.resting else self.copy)
                 except PermissionError:  # the folder went read-only, the copy itself is still ours
-                    with open(self.copy, "r+b") as f:  # not w, that brings a deleted one back readable for everyone
-                        f.write(data)
-                        f.truncate()
+                    if self.resting:
+                        self._publish(data, None)
+                    else:
+                        with open(self._open_ours(self.copy), "r+b") as f:
+                            f.write(data)
+                            f.truncate()
             except FileNotFoundError:
                 self._publish(data, None)
         self.behind = False

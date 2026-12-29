@@ -207,6 +207,43 @@ class LeaseTests(LeaseCase):
                 os.utime(self.lock, (1, 1))
                 self.assertEqual(self.held(s).state, "silent")
 
+    def test_process_ids_that_are_none(self):
+        s = self.store()
+        for pid in (10 ** 30, 2 ** 31, -1, 0, True, 1.5, "7", 1e400, None):
+            with self.subTest(pid):
+                lease(self.dir, 500, boot=m.this_boot(), pid=pid)
+                self.assertEqual(self.held(s).state, "silent")
+
+    def test_copys_name_taken_while_it_rested(self):
+        """In a shared folder anybody can see the name, and put something there before the next edit."""
+        s = self.store()
+        s.rest()
+        victim = write(os.path.join(self.dir, "victim"), "mine")
+        name = s.copy
+        os.symlink(victim, name)
+        s.write(doc("Host b\n"))
+        self.assertEqual((read(victim), read(s.copy), os.path.islink(name)), ("mine", "Host b\n", True))
+        self.assertNotEqual(s.copy, name)
+
+    @no_root
+    def test_folder_went_read_only(self):
+        """Writing in place is only for our own file, not for what a link there leads to."""
+        for rested in (False, True):
+            with self.subTest(rested=rested):
+                self.fresh()
+                victim = write(os.path.join(self.dir, "victim"), "mine", 0o600)
+                s = self.store()
+                if rested:
+                    s.rest()
+                else:
+                    os.unlink(s.copy)
+                os.symlink(victim, s.copy)
+                os.chmod(self.dir, 0o500)
+                self.addCleanup(os.chmod, self.dir, 0o700)
+                with m.suppress(OSError):
+                    s.write(doc("Host b\n"))
+                self.assertEqual(read(victim), "mine")
+
     def test_no_control_characters_from_others(self):
         lease(self.dir, user="\x1b[31mdana\n", machine="x" * 5000)
         who = self.held(self.store())
