@@ -19396,18 +19396,29 @@ class App:
         if explain:
             self.explain_failure(row)
 
+    def as_run(self, alias: str, *keys: str) -> dict[str, list[str]]:
+        """The first word of each of these settings, as the ssh that connects to alias has them.
+
+        That one reads the saved file, and only ssh knows where a Match applies. So with unsaved edits or a Match
+        that sets one of them, this asks ssh. Without, or if ssh won't say, it goes by the lines.
+        """
+        lines = [(origin.line, sure) for origin, sure in reach(self.main, self.sources, alias) if origin.line.key in keys]
+        if self.modified() or not all(sure for _, sure in lines):
+            with suppress(NotChecked, Rejected, ValueError):
+                values = self.effective(alias, saved=True).values
+                return {k: values[k][0].split()[:1] for k in keys if values.get(k)}
+        return {line.key: split_args(line.value)[:1] for line, _ in reversed(lines)}
+
     def only_forwards(self, alias: str) -> bool:
         """Whether a host has Session type none, like ssh -N."""
-        types = (split_args(origin.line.value)[:1] for origin, _ in reach(self.main, self.sources, alias) if origin.line.key == "sessiontype")
-        return [t.lower() for t in next(types, [])] == ["none"]
+        return [t.lower() for t in self.as_run(alias, "sessiontype").get("sessiontype", [])] == ["none"]
 
     def may_flash(self, alias: str) -> int:
         """A session shorter than this many seconds likely said something and hung up. Going back would wipe that.
 
         More for a git server or a remote command, there could be a passphrase to type first.
         """
-        got = {origin.line.key: split_args(origin.line.value)[:1] for origin, _ in
-               reversed(reach(self.main, self.sources, alias))}
+        got = self.as_run(alias, "user", "remotecommand")
         return 60 if got.get("user") == ["git"] or got.get("remotecommand", ["none"]) != ["none"] else 5
 
     @contextmanager
