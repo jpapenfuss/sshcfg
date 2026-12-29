@@ -11418,6 +11418,7 @@ class App:
             self.message(" ".join(odd + ["It doesn't keep track of which hosts you use until you turn that on under a comma."] * (not self.recent.on)))
         # each file at the last save by id(), to tell what got renamed or deleted since
         self.as_saved = {id(self.doc): list(self.doc.lines)}
+        self.heirs: dict[int, tuple[Line, Line]] = {}  # by id of a renamed Host line: what it replaced, and itself so the id stays its own
         self.errors = 0  # reads in a row without a key, too many mean the terminal is gone
         self.quitting = False  # quit() is asking about unsaved changes
         self.pasting = False  # the last key was a whole paste
@@ -16141,8 +16142,12 @@ class App:
             def change() -> None:
                 """Rename the host, and in the Jump through of the ones behind it if they said so."""
                 def rename() -> None:
+                    """Give the block its new names, and remember which Host line that one took over from."""
+                    was = self.doc.blocks()[index].header
                     set_patterns(self.doc, self.doc.blocks()[index], names)
                     head[:] = [self.doc.blocks()[index].header]
+                    if was and head[0] and head[0] is not was:
+                        self.heirs[id(head[0])] = was, head[0]  # for carry_history()
                 self.follow_names(rename, moves)
                 if stay:
                     set_values(self.doc, self.doc.blocks()[where()], "hostname", [old[0]])
@@ -18976,6 +18981,14 @@ class App:
         self.as_saved = {doc: list(d.lines) for doc, d in docs.items()}
         have = {r.alias for r in self.rows}
         now = {id(ln): b for d in docs.values() for b in d.blocks() for ln in b.options + [b.header] if ln}
+        # a rename replaces the Host line, and that can be the only line there is
+        for b in [b for d in docs.values() for b in d.blocks() if b.header]:
+            first = b.header
+            while first and id(first) in self.heirs:
+                first = self.heirs[id(first)][0]
+            if first:
+                now.setdefault(id(first), b)
+        self.heirs = {}
         names = {}
         for b in (b for d in before for b in d.blocks()):
             gone = [p for p in b.patterns if is_concrete(p) and p not in have]
