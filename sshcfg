@@ -611,6 +611,7 @@ MOVED_TO_TOP = "Moved to the top"
 INCLUDE_FINDS_NO_FILE = "Include {arg} finds no file"
 SSH_SKIPS = "ssh skips it."
 ISNT_SET = " {unset} isn't set."
+THIS_SSH_DOESNT_FILL = " This ssh doesn't fill in ${NAME} here, it looks for a file with that in its name. Write out the path, ~ works."
 WITHOUT_OR_IN_FRONT = " Without a / or ~ in front it looks in {ssh_dir}, not next to this file."
 DOES_NOTHING = "{label} does nothing"
 SHARING_ALSO_NEEDS_SHARED = "Sharing also needs a Shared socket path, and none is set."
@@ -819,11 +820,14 @@ WHOEVER_RUNS_IT_HAS = "Whoever runs it has to allow one, with PubkeyAuthenticati
 CONFIG_NAMES_WRONG_HALF = "The config names the wrong half of your key for {host}"
 IS_PUBLIC_HALF = "{public} is the public half, that's the one for the server. ssh needs the private one here, {private}, unless your agent holds it."
 PICK_INSTEAD = "Pick {private} instead."
-WANTS_MORE_THAN_YOUR_KEY = "{host} wants more than your key"
-SERVER_TOOK_YOUR_KEY = "The server took your key, and then wants a password or code as well. The config tells ssh not to use one."
+WANTS_MORE_THAN = "{host} wants more than {first}"
+YOUR_KEY = "your key"
+YOUR_TICKET = "your Kerberos ticket"
+THIS_MACHINES_KEY = "this machine's own key"
+SERVER_TOOK_YOUR_KEY = "The server took {first}, and then wants a password or code as well. The config tells ssh not to use one."
 TAKE_THIS_OUT_AND_SSH_ASKS = "Take this out, and ssh asks for it."
-SERVER_TOOK_YOUR_KEY_AND = "The server took your key, and then wants "
-SERVER_TOOK_YOUR_KEY_AND_THEN = "The server took your key, and then wants a password or code as well. ssh asks for that when you connect. If you typed one, it was wrong."
+SERVER_TOOK_YOUR_KEY_AND = "The server took {first}, and then wants "
+SERVER_TOOK_YOUR_KEY_AND_THEN = "The server took {first}, and then wants a password or code as well. ssh asks for that when you connect. If you typed one, it was wrong."
 CONNECT_AND_TYPE = "Connect, and type what it asks for."
 YOUR_KEY_FOR_DIDNT_SIGN = "Your key for {host} didn't sign"
 SERVER_KNOWS_KEY_BUT_LOGGING = "The server knows the key, but logging in takes a signature, and your agent or security key wouldn't make one: {unsigned}."
@@ -948,12 +952,12 @@ SSH_COULDNT_USE = " ssh couldn't use {broken}: {broken2}."
 SIGNING_WITH_KEY_FAILED = " Signing with the key failed: {failed}."
 SSH_DOESNT_USE_THAT_RSA_KEY = " ssh doesn't use {small}, that RSA key is too short. {short_rsa}"
 WANTS_PASSWORD_TOO = "{whose}wants a password too"
-TOOK_YOUR_KEY_AND_WANTS = "{by} took your key, and wants a password or code after that. The config tells ssh not to use one, with {iter}."
+TOOK_YOUR_KEY_AND_WANTS = "{by} took {first}, and wants a password or code after that. The config tells ssh not to use one, with {iter}."
 WANTS_ANOTHER_KEY = "{whose}wants another key"
 WHOSE_WANTS_MORE_THAN = "{whose}wants more than your key"
-TOOK_YOUR_KEY_AND_THEN = "{by} took your key, and then wants "
+TOOK_YOUR_KEY_AND_THEN = "{by} took {first}, and then wants "
 NEEDS_PASSWORD_OR_CODE = "needs a password or code"
-TOOK_YOUR_KEY_AND_WANTS_SECOND = "{by} took your key, and wants a second step after that."
+TOOK_YOUR_KEY_AND_WANTS_SECOND = "{by} took {first}, and wants a second step after that."
 CONNECT_AND_IT_ASKS = "Connect and it asks."
 NEEDS_PASSPHRASE = "needs a passphrase"
 TAKES_BUT_IT_HAS_PASSPHRASE = "{by} takes {good}, but it has a passphrase."
@@ -1036,6 +1040,7 @@ CONFIG_RUNS_COMMANDS_NOW = "The config runs commands now, with Match exec. T tes
 SSH_WONT_CONNECT = "ssh won't connect like that. Set Jump through to none on the last one in the circle."
 SSH_REFUSES_NAME = "ssh refuses the name"
 THERES_CHARACTER_IN_ALIAS = "There's a character in the alias that ssh doesn't take. Rename it."
+STARTS_WITH_DASH = "It starts with -, and ssh doesn't take that. Rename it."
 NO_REASON_GIVEN = "no reason given"
 SSH_REJECTS_CONFIG = "ssh rejects the config"
 YOU_STOPPED_BEFORE = "You stopped before this one was done. T tests it."
@@ -3444,6 +3449,8 @@ def _escape(text: str) -> str:
     """EscapeChar: one character, or ^ and a letter for Ctrl."""
     if re.fullmatch(r"\^[@-_a-z]", text):
         return f"Ctrl-{text[1].upper()}"
+    if text.lower() == "none":  # as it should be never gets here, it's one of the picks
+        raise ValueError(SSH_ONLY.format(text="none"))
     if len(text) != 1 or not text.isascii():
         raise ValueError(THIS_TAKES_SINGLE_CHARACTER)
     return HANGS_UP.format(text=text)
@@ -5692,6 +5699,23 @@ def _expand_env(path: str) -> str:
     return re.sub(r"\$\{([^}]*)\}", value, path)
 
 
+@lru_cache(maxsize=None)
+def fills_includes() -> bool | None:
+    """Whether this ssh fills in ${NAME} in an Include. Before 9.9 or so it looks for a file that's really called that.
+
+    None if it can't be asked.
+    """
+    try:
+        with tempfile.TemporaryDirectory(prefix="sshcfg-") as folder:
+            for name, text in (("a", "Include ${SSHCFG_FOLDER}/b\n"), ("b", "Port 77\n")):
+                with open(os.path.join(folder, name), "x") as f:
+                    f.write(text)
+            run = _ssh_g(["-F", os.path.join(folder, "a"), "--", "sshcfg-check"], more={"SSHCFG_FOLDER": folder})
+    except (OSError, NotChecked):
+        return None
+    return bool(re.search("^port 77$", run.stdout, re.M)) if run.returncode == 0 else None
+
+
 def included_files(arg: str, ssh_dir: str) -> list[str] | None:
     """The files one argument of an Include stands for, in ssh's order. None if only ssh knows.
 
@@ -5699,13 +5723,13 @@ def included_files(arg: str, ssh_dir: str) -> list[str] | None:
     """
     if set(arg) & set("%[\\\0"):  # tokens, globs python and ssh disagree on, or a NUL that ends the line for ssh
         return None
-    if "${" in arg:
-        # ssh before 10 doesn't fill these in, it looks for a file that's really called that. If there is one, who knows
+    fills = "${" not in arg or fills_includes()
+    if fills is None:
         literal = ssh_home() + arg[1:] if arg.startswith("~/") else arg
         if glob.glob(os.path.join(ssh_dir, os.path.expanduser(literal))):
-            return None
+            return None  # that one or what it stands for, who knows
     try:
-        path = _expand_env(arg)
+        path = arg if fills is False else _expand_env(arg)
     except _NotSet:
         return []  # ssh skips that one
     if path.startswith("~/"):
@@ -7312,14 +7336,14 @@ def _wanted_commands(err: str) -> bool:
     return f'Shell "{NO_SHELL}"' in err or bool(re.search("^Unable to execute '.*': Permission denied", err, re.M))
 
 
-def _ssh_g(args: list[str], commands: bool = False, tty: bool = False) -> subprocess.CompletedProcess[str]:
+def _ssh_g(args: list[str], commands: bool = False, tty: bool = False, more: Mapping[str, str] = {}) -> subprocess.CompletedProcess[str]:
     """Run ssh -G, which prints settings and never connects. args go after -G.
 
     commands lets it run Match exec. tty leaves out our -T, which would hide what RequestTTY says.
-    Raises NotChecked if it takes too long, OSError if it won't start.
+    more is for its environment. Raises NotChecked if it takes too long, OSError if it won't start.
     """
     # ssh hands Match exec to $SHELL and dies if it can't, so nothing runs even if a file changed after the scan
-    env = None if commands else {**os.environ, "SHELL": NO_SHELL}
+    env = {**os.environ, **more, **({} if commands else {"SHELL": NO_SHELL})}
     # -T or it moans about stdin not being a terminal. It also overrides RequestTTY, tty is for when that matters
     ssh = subprocess.Popen(["ssh"] + ([] if tty else ["-T"]) + ["-G"] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, text=True, errors="replace", env=env)
@@ -9301,10 +9325,11 @@ def _find_includes(s: Survey) -> Iterator[Finding]:
                                   IT_BELONGS_TO_HOST_ABOVE.format(lost=few(lost), s='s' * (len(lost) == 1)), [s.place(line)],
                                   Fix(MOVES_IT_TO_TOP, MOVED_TO_TOP, lift) if alone else None)
             if names == []:
+                old = "${" in arg and fills_includes() is False
                 whole = os.path.isabs(arg) or arg.startswith(("~", "${"))
-                unset = [n for n in re.findall(r"\$\{([^}]+)\}", arg) if n not in os.environ]
+                unset = [n for n in re.findall(r"\$\{([^}]+)\}", arg) if n not in os.environ and not old]
                 yield Finding(False, _spot(s.home[id(line)]), INCLUDE_FINDS_NO_FILE.format(arg=arg),
-                              SSH_SKIPS + (ISNT_SET.format(unset=unset[0]) if unset else "") + ("" if whole else WITHOUT_OR_IN_FRONT.format(ssh_dir=tilde(ssh_dir))), [s.place(line)])
+                              SSH_SKIPS + (THIS_SSH_DOESNT_FILL if old else ISNT_SET.format(unset=unset[0]) if unset else "") + ("" if whole else WITHOUT_OR_IN_FRONT.format(ssh_dir=tilde(ssh_dir))), [s.place(line)])
 
 
 def _is_private(address: str) -> bool:
@@ -9626,7 +9651,7 @@ class Failure:
     unsigned: str = ""  # why the agent or a security key wouldn't sign, in ssh's words
     socket: str = ""  # what's wrong with the path for shared connections, see socket_trouble()
     no_start: bool = False  # and it's so long that ssh quits right away, see socket_too_long()
-    half: bool = False  # it took the key, and wants a second step
+    half: str = ""  # what it took if it wants a second step, see first_step()
     missing: tuple[str, ...] = ()  # key files that aren't there
     unusable: tuple[str, ...] = ()  # key files ssh can't read
     public: str = ""  # the .pub it tried to log in with, as if that was the private key
@@ -9758,6 +9783,12 @@ def _why_unreachable(text: str) -> str:
     return ""
 
 
+def first_step(log: str) -> str:
+    """What the server took if it wants more after that. Empty if it never said so."""
+    took = re.findall('^(?:debug1: )?Authenticated using "?([a-z-]*).* with partial success', log, re.M)
+    return "" if not took else YOUR_TICKET if took[-1].startswith("gssapi") else THIS_MACHINES_KEY if took[-1] == "hostbased" else YOUR_KEY
+
+
 def read_failure(own: str, target: str, path: str = "", late: bool = False, around: str = "",
                  key_name: str = "") -> Failure:
     """Make sense of ssh -v. path is the config it used, late means we stopped waiting for it.
@@ -9827,7 +9858,7 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
     m = re.search("^sign_and_send_pubkey: signing failed for .*: ((?:agent|device|communication) .*)$", now, re.M)
     if m:
         f.unsigned, accepted = m[1], []  # it's not about a passphrase then
-    f.half = bool(re.search("^(?:debug1: )?Authenticated using .* with partial success", now, re.M))
+    f.half = first_step(now)
     f.wrong_pub = tuple(re.findall("^identity_sign: private key (.*) contents do not match public$", now, re.M))
     f.known_only = tuple(k for k in dict.fromkeys(accepted) if k in f.missing + f.unusable + f.wrong_pub)
     f.locked = () if f.half else tuple(k for k in dict.fromkeys(accepted + tried) if k not in f.known_only)
@@ -10162,16 +10193,16 @@ def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[s
             Try(PRIVATE_KEYS, PICK_INSTEAD.format(private=private), "identityfile"), who]
     if f.half and off and not typed:
         label = next(iter(off.values()))
-        return WANTS_MORE_THAN_YOUR_KEY.format(host=host), [
-            SERVER_TOOK_YOUR_KEY], [
+        return WANTS_MORE_THAN.format(host=host, first=f.half), [
+            SERVER_TOOK_YOUR_KEY.format(first=f.half)], [
             Try(label, TAKE_THIS_OUT_AND_SSH_ASKS, label.lower())]
     if f.half and f.methods and not typed:
-        return WANTS_MORE_THAN_YOUR_KEY.format(host=host), [
-            SERVER_TOOK_YOUR_KEY_AND + (SECOND_ONE if "publickey" in f.methods else
+        return WANTS_MORE_THAN.format(host=host, first=f.half), [
+            SERVER_TOOK_YOUR_KEY_AND.format(first=f.half) + (SECOND_ONE if "publickey" in f.methods else
                                                            AS_WELL.format(methods=OR_PART.join(f.methods)))], [pick, who]
     if f.half:
-        return WANTS_MORE_THAN_YOUR_KEY.format(host=host), [
-            SERVER_TOOK_YOUR_KEY_AND_THEN], [Try(TRY_AGAIN, CONNECT_AND_TYPE), who]
+        return WANTS_MORE_THAN.format(host=host, first=f.half), [
+            SERVER_TOOK_YOUR_KEY_AND_THEN.format(first=f.half)], [Try(TRY_AGAIN, CONNECT_AND_TYPE), who]
     if f.unsigned:
         title = YOUR_KEY_FOR_DIDNT_SIGN.format(host=host)
         why.append(SERVER_KNOWS_KEY_BUT_LOGGING.format(unsigned=f.unsigned))
@@ -10580,17 +10611,17 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
         if small:
             cant += SSH_DOESNT_USE_THAT_RSA_KEY.format(small=tilde(small[0]), short_rsa=_SHORT_RSA)
         by = JUMP_HOST_NAMED.format(named=named(m[1])) if hop else SERVER
-        half = find(r"^(?:debug1: )?Authenticated using .* with partial success")
+        half = first_step(text)
         asked = {w for w in ways if w in _ASKED}
         if half and asked and off.keys() >= asked:
-            return Verdict("fails", WANTS_PASSWORD_TOO.format(whose=whose), TOOK_YOUR_KEY_AND_WANTS.format(by=by, iter=next(iter(off.values()))), "proxyjump" if hop else next(iter(off.values())).lower())
+            return Verdict("fails", WANTS_PASSWORD_TOO.format(whose=whose), TOOK_YOUR_KEY_AND_WANTS.format(by=by, first=half, iter=next(iter(off.values()))), "proxyjump" if hop else next(iter(off.values())).lower())
         if half and not asked and "publickey" not in off:
             return Verdict("fails", WANTS_ANOTHER_KEY.format(whose=whose) if "publickey" in ways else WHOSE_WANTS_MORE_THAN.format(whose=whose),
-                           TOOK_YOUR_KEY_AND_THEN.format(by=by) + (SECOND_ONE if "publickey" in ways else
+                           TOOK_YOUR_KEY_AND_THEN.format(by=by, first=half) + (SECOND_ONE if "publickey" in ways else
                                                                      AS_WELL.format(methods=OR_PART.join(ways))),
                            "proxyjump" if hop else "identityfile")
         if half and asked:
-            return asks(NEEDS_PASSWORD_OR_CODE, TOOK_YOUR_KEY_AND_WANTS_SECOND.format(by=by), CONNECT_AND_IT_ASKS)
+            return asks(NEEDS_PASSWORD_OR_CODE, TOOK_YOUR_KEY_AND_WANTS_SECOND.format(by=by, first=half), CONNECT_AND_IT_ASKS)
         if good and not cant:
             return asks(NEEDS_PASSPHRASE, TAKES_BUT_IT_HAS_PASSPHRASE.format(by=by, good=good[-1]), SSH_ASKS)
         locked = [k for k in locked if os.path.exists(k) and not (broken and broken[1] == k)]
@@ -10646,7 +10677,7 @@ def judge_test(log: str, err: str, plan: TestPlan, late: bool = False) -> Verdic
 
     Banners from servers end up in err too, so nothing in there can make a test pass. late: we ran out of patience.
     """
-    log, err = log.replace("\r\n", "\n"), err.replace("\r", "")
+    log, err = log.replace("\r\n", "\n"), err.replace("\r\n", "\n")  # any other \r counts, see log_size()
     values = plan.values
     user, host, port = (values.get(k, ["?"])[0] for k in ("user", "hostname", "port"))
     noise = re.compile("debug|OpenSSH_|Authenticated to |Transferred: |Bytes per second: |Killed by signal ")
@@ -10956,7 +10987,7 @@ class Tester:
                 self._stop(run.process)
                 self.asked[run.asking] = _read_g(self._slurp(run.files + ".out")) if run.process.returncode == 0 else \
                     Verdict("none", NOT_TESTED, SSH_CRASHED_WHEN_IT_SHOULD) if ended and run.process.returncode < 0 else \
-                    self._refused(self._slurp(run.files + ".err"), late)
+                    self._refused(self._slurp(run.files + ".err"), late, run.asking[0])
             return
         said = self._slurp(run.log)
         if ended or late or logged_in(said):
@@ -10965,19 +10996,19 @@ class Tester:
             self._stop(run.process)
             self._done(run.test, judge_test(said, self._slurp(run.files + ".err"), run.test.plan, late))
 
-    def _refused(self, err: str, late: bool) -> Verdict:
-        """Why ssh -G had nothing to say. err is what it printed, late means we stopped waiting for it."""
+    def _refused(self, err: str, late: bool, name: str) -> Verdict:
+        """Why ssh -G had nothing to say about name. err is what it printed, late means we stopped waiting for it."""
         if late:
             return Verdict("none", NOT_TESTED, SSH_TOOK_TOO_LONG_TO)
         if not self.commands and _wanted_commands(err):
             return Verdict("none", NOT_TESTED, CONFIG_RUNS_COMMANDS_NOW)
-        for name, stand in self.stands.items():
-            err = err.replace(name, tilde(stand))
+        for copy, stand in self.stands.items():
+            err = err.replace(copy, tilde(stand))
         lines = [ln.replace(self.config, CONFIG).strip() for ln in err.split("\n") if ln.strip()]
         if any("jumphost loop" in ln for ln in lines):
             return Verdict("fails", JUMPS_THROUGH_ITSELF, SSH_WONT_CONNECT, "proxyjump", tuple(lines))
         if INVALID_NAME in lines:
-            return Verdict("fails", SSH_REFUSES_NAME, THERES_CHARACTER_IN_ALIAS, "alias",
+            return Verdict("fails", SSH_REFUSES_NAME, STARTS_WITH_DASH if name.startswith("-") else THERES_CHARACTER_IN_ALIAS, "alias",
                            tuple(lines))
         text = next((ln for ln in lines if ": terminating, " not in ln), NO_REASON_GIVEN)
         return Verdict("fails", SSH_REJECTS_CONFIG, SSH_SAYS.format(said=clean_end(text)), "", tuple(lines))
@@ -13986,12 +14017,17 @@ def clean(text: str) -> str:
     return "".join(c if c.isprintable() else " " if c == "\t" else "?" for c in spaced(text))
 
 
+# vowel signs and the like that take up room. Linux gives them a column, macOS puts them on the letter
+_BESIDE = sys.platform == "linux"
+
+
 def cells(text: str) -> int:
     """How many columns the terminal needs for it. Not for raw config text, clean() that first."""
     if text.isascii():  # nearly all of it, and this runs for everything we draw
         return len(text)
     # marks sit on the character before them, and so do the later parts of a loose hangul syllable
-    return sum(0 if unicodedata.category(c)[0] == "M" or "\u1160" <= c <= "\u11ff" else
+    return sum(1 if _BESIDE and unicodedata.category(c) == "Mc" else
+               0 if unicodedata.category(c)[0] == "M" or "\u1160" <= c <= "\u11ff" else
                2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
 
 
@@ -21395,7 +21431,9 @@ class App:
                 wide = min(20, max((cells(clean(f.where)) for f in found), default=0))
                 heads = [SSH_REJECTS_THIS if i < self.rejects else DOESNT_WORK if f.broken else WORTH_LOOK
                          for i, f in enumerate(found)]
-                items = [Item([(pad(f.where, wide) + "  ", 0), (f.what, 0)], head,
+                same = Counter((f.where, f.what) for f in found)
+                items = [Item([(pad(f.where, wide) + "  ", 0), (f.what, 0),
+                               *([(IN_PATH.format(path=self.file_name(f.doc)), self.dim)] if f.doc and same[f.where, f.what] > 1 else [])], head,
                               NAME_LINE_LINENO.format(name=f.where, lineno=f.places[0].line) + (
                                   OF_PATH.format(path=self.file_name(f.doc)) if f.doc and f.doc is not self.main else "")
                               if f.places else f.where,

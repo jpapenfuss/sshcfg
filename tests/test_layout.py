@@ -1,5 +1,10 @@
+import ctypes
+import platform
 import signal
+import sys
+import unicodedata
 import unittest
+from unittest import mock
 
 from helpers import load
 
@@ -55,6 +60,21 @@ class LayoutTests(unittest.TestCase):
             self.assertEqual(m.wrap("ab c", width), m.wrap("ab c", 1))
             self.assertEqual(m.wrap("\u6f22\u5b57", width), m.wrap("\u6f22\u5b57", 1))
 
+
+
+class CellTests(unittest.TestCase):
+    def test_vowel_signs(self):
+        # KA and a vowel sign next to it. Linux gives that a column of its own, with a mark above it never does
+        for beside, wide in ((True, 2), (False, 1)):
+            with mock.patch.object(m, "_BESIDE", beside):
+                self.assertEqual((m.cells("\u0915\u093e"), m.cells("\u0915\u0947")), (wide, 1))
+
+    @unittest.skipUnless(sys.platform == "linux" and platform.libc_ver()[0] == "glibc", "others count differently")
+    def test_same_as_the_terminal(self):
+        width = ctypes.CDLL(None).wcwidth
+        for c in map(chr, [*range(0x300, 0x370), *range(0x900, 0xe00)]):
+            if unicodedata.category(c)[0] == "M" and width(ord(c)) >= 0:
+                self.assertEqual(m.cells(c), width(ord(c)), hex(ord(c)))
 
 
 class FlagTests(unittest.TestCase):

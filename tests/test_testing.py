@@ -115,6 +115,8 @@ class VerdictTests(unittest.TestCase):
         half = self.MET + 'Authenticated using "publickey" with partial success.\r\nu@x: Permission denied (password).\r\n'
         self.assertEqual(self.judge(half, preferredauthentications="publickey").text, "wants a password too")
         self.assertEqual(self.judge(half).kind, "asks")
+        self.assertIn("took your key, ", self.judge(half).why)
+        self.assertIn("took your Kerberos ticket, ", self.judge(half.replace("publickey", "gssapi-with-mic")).why)
         # nothing to type is left, so it isn't a password the config keeps from it
         other = half.replace('"publickey"', '"hostbased"').replace("(password)", "(publickey)")
         v = self.judge(other, pubkeyauthentication="no")
@@ -122,6 +124,19 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(self.judge(other).text, "wants another key")
         v = self.judge(self.MET + "u@x: Permission denied (publickey,gssapi-with-mic).\r\n", preferredauthentications="publickey")
         self.assertNotIn("turns that off", v.why)
+
+    def test_what_a_jump_host_overwrites_stays_apart(self):
+        # a bare \r goes back to the start of the line, the text behind it isn't part of what was there
+        for err in ("Permission de\rnied (publickey).\n", "x: Permission de\rnied (publickey).\r\n"):
+            self.assertNotIn("Permission denied", " ".join(self.judge("", err, ["j"]).said))
+
+    def test_a_name_ssh_refuses(self):
+        t = m.Tester.__new__(m.Tester)
+        t.commands, t.stands, t.config = True, {}, "/x/config"
+        for name, why in (("-a", "It starts with -"), ("a$b", "There's a character in the alias")):
+            v = t._refused(m.INVALID_NAME + "\n", False, name)
+            self.assertEqual((v.kind, v.key), ("fails", "alias"))
+            self.assertIn(why, v.why)
 
     def test_ssh_that_may_not_ask(self):
         for log in ("u@x: Permission denied (password).\r\n", "Host key verification failed.\r\n",

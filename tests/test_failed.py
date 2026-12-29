@@ -352,8 +352,15 @@ class ReadTests(unittest.TestCase):
     def test_key_was_fine_but_not_enough(self):
         f = read(START + "debug1: Server accepts key: /k/id ED25519 SHA256:abc explicit\n"
                  'Authenticated using "publickey" with partial success.\nu@h: Permission denied (password).\n')
-        self.assertEqual((f.locked, f.half), ((), True))
+        self.assertEqual((f.locked, f.half), ((), "your key"))
         self.assertIn("wants more than your key", m.advise(f, lambda key: "")[0])
+
+    def test_something_else_was_fine_but_not_enough(self):
+        for method, what in (("gssapi-with-mic", "your Kerberos ticket"), ("hostbased", "this machine's own key")):
+            f = read(START + f'Authenticated using "{method}" with partial success.\nu@h: Permission denied (password).\n')
+            title, why, _ = m.advise(f, lambda key: "")
+            self.assertIn(f"wants more than {what}", title)
+            self.assertIn(f"The server took {what}, ", why[0])
 
     def test_closed_silent_and_the_rest(self):
         self.assertEqual(read(START + "Connection closed by 10.0.0.5 port 22\n").kind, "closed")

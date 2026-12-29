@@ -10,6 +10,7 @@ from unittest import mock
 from helpers import doc, load, since, write
 
 m = load()
+FILLS = m.fills_includes  # the real one
 
 
 class IncludeTests(unittest.TestCase):
@@ -17,6 +18,9 @@ class IncludeTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
+        filled = mock.patch.object(m, "fills_includes", lambda: True)  # whatever this ssh does
+        filled.start()
+        self.addCleanup(filled.stop)
 
     def file(self, name: str, text: str = "", mode: int = 0o600) -> str:
         """Write a file in the ssh folder. Returns its path."""
@@ -66,12 +70,30 @@ class IncludeTests(unittest.TestCase):
         self.assertNotEqual(out.returncode, 0)
 
     def test_a_file_that_is_really_called_that(self):
-        # an old ssh reads it, so we have to ask before it runs
+        # an old ssh reads it, and if we can't tell which kind this is we have to ask before it runs
         for name in ("${NOPE_X}", "${HOME}"):
-            self.file(f"{name}/x", "Match exec y\n")
+            path = self.file(f"{name}/x", "Match exec y\n")
             d = doc(f"Include {name}/x\n")
-            sources, errors, notes = m.load_includes(d, self.dir)
-            self.assertEqual((sources, errors, len(notes)), ([], [], 1))
+            for fills, found, notes in ((True, [], 0), (False, [path], 0), (None, [], 1)):
+                with self.subTest(name, fills=fills), mock.patch.object(m, "fills_includes", lambda: fills):
+                    sources, errors, said = m.load_includes(d, self.dir)
+                    self.assertEqual(([s.path for s in sources], errors, len(said)), (found, [], notes))
+
+    def test_whether_this_ssh_fills_in_variables(self):
+        path = self.file("c", "Include ${VV}/x\n")
+        self.file("x", "Port 77\n")
+        out = subprocess.run(["ssh", "-G", "-F", path, "h"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             env={**os.environ, "VV": self.dir})
+        self.assertEqual(FILLS(), "\nport 77\n" in out.stdout)
+
+    def test_an_old_ssh_gets_a_reason(self):
+        self.file("x", "Host a\n")
+        d = doc("Include ${VV}/x\n")
+        with mock.patch.dict(os.environ, VV=self.dir):
+            for fills, said in ((True, []), (False, ["doesn't fill in"])):
+                with mock.patch.object(m, "fills_includes", lambda: fills):
+                    found = m.find_mistakes(d, m.load_includes(d, self.dir)[0], set())
+                    self.assertEqual(["doesn't fill in"] * sum("doesn't fill in ${NAME}" in f.why for f in found), said)
 
     def test_missing_is_silent(self):
         self.assertEqual(self.names("Include nope\n"), [])

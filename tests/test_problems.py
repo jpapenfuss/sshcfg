@@ -776,6 +776,13 @@ class ScreenTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("Host *\n  User top\n\n", "") + "\nHost *\n  User top\n")
 
+    def test_the_same_one_in_two_files_says_which(self):
+        path = write(os.path.join(self.home, "more.conf"), "Host web1\n  LocalCommand echo hi\n")
+        t = self.start(f"Include {path}\nHost web2\n  Port 1\nHost web1\n  LocalCommand echo hi\n")
+        t.send("p", "never runs")
+        said = [ln for ln in t.lines() if "never runs" in ln]
+        self.assertEqual((len(said), sum("more.conf" in ln for ln in said)), (2, 1), said)
+
     def test_enter_goes_to_the_setting(self):
         t = self.start(CONFIG)
         t.send("P", "Doesn't work")

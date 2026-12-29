@@ -392,6 +392,7 @@ Host *
         self.assertEqual(self.saved(t).count("SendEnv Z\n  SendEnv Y\n"), 2)
 
     @since(7, 8)
+    @unittest.skipUnless(takes_trailing_comments(), "this ssh wants no comment behind a value")
     def test_the_same_keys_in_another_order(self):
         for name in ("k1", "k2"):
             write(os.path.join(self.ssh_dir, name), "-----BEGIN OPENSSH PRIVATE KEY-----\n")

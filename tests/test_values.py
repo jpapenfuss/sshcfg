@@ -131,6 +131,10 @@ class SpellingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, f"ssh only takes this in lowercase: {text.lower()}$"):
                 m.means(m.WIDGETS["obscurekeystroketiming"], text)
 
+    def test_none_in_capitals_is_no_escape_character(self):
+        with self.assertRaisesRegex(ValueError, "ssh only takes this in lowercase: none$"):
+            m.means(m.WIDGETS["escapechar"], "NONE")
+
     def test_none_in_capitals_is_no_domain(self):
         self.assertEqual(m.means(m.WIDGETS["canonicaldomains"], "NONE"), m.means(m.WIDGETS["canonicaldomains"], "none"))
 
