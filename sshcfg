@@ -9848,7 +9848,7 @@ def compared(a: Sequence[str], b: Sequence[str]) -> difflib.SequenceMatcher[str]
 
 
 def line_changes(a: Sequence[str], b: Sequence[str]) -> list[str]:
-    """What difflib.unified_diff() says, without the file names on top."""
+    """A diff in the format of difflib.unified_diff(), without the file names on top. The hunks are compared()'s."""
     def span(start: int, end: int) -> str:
         return f"{start + (end > start)}" + f",{end - start}" * (end - start != 1)
     out = []
@@ -10449,7 +10449,7 @@ class Finder:
 
     @staticmethod
     def first_hops(blocks: list[Block]) -> list[str]:
-        """What the first ProxyJump says, or nothing if a ProxyCommand comes before it. blocks in file order."""
+        """The hosts in the first ProxyJump, or the one in a ProxyCommand that comes before it. blocks in file order."""
         for b in blocks:
             line = next((ln for ln in b.options if ln.key in RIVAL), None)
             if line:
