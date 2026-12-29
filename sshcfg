@@ -3929,7 +3929,9 @@ def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row
 
 PROGRAMS = {  # and their flags that take a value
     "ssh": "BbcDEeFIiJLlmOoPpQRSWw", "scp": "cDFiJloPSX", "sftp": "BbcDFiJloPRSsX", "ssh-copy-id": "iopFt"}
-_COMMAND = re.compile(r"\s*(?:(?:[^|;&'\"]{0,80}?[@~:][^|;&'\"]{0,80}?)?[$%>#❯]\s+|➜\s+\S+\s+)?(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?(ssh|scp|sftp|ssh-copy-id|sshpass)\s+(\S.*)",
+_PROGRAM = r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?(ssh|scp|sftp|ssh-copy-id|sshpass)\s+"
+# a prompt may come first. Not if it starts with the command already, or a # comment behind it passes for a prompt
+_COMMAND = re.compile(r"\s*(?:(?!" + _PROGRAM + r")(?:(?:[^|;&'\"]{0,80}?[@~:][^|;&'\"]{0,80}?)?[$%>#❯]\s+|➜\s+\S+\s+))?" + _PROGRAM + r"(\S.*)",
                       re.S)
 _VALUE_FLAGS = {"l": "user", "i": "identityfile", "J": "proxyjump", "S": "controlpath", "c": "Ciphers", "m": "MACs",
                 "b": "BindAddress", "B": "BindInterface", "I": "PKCS11Provider", "e": "EscapeChar", "P": "Tag"}
@@ -4048,7 +4050,7 @@ def read_command(text: str) -> Login | None:
     """
     found = _COMMAND.fullmatch(text)
     if found:
-        return _read(found[1], found[2])
+        return _read(found[2], found[3])  # 1 is the one it didn't start with
     try:
         login = _read("ssh", text)
     except ValueError:

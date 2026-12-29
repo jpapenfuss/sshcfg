@@ -132,6 +132,15 @@ class ReadTests(unittest.TestCase):
         for text in ("make deploy # ssh root@1.2.3.4", "cat x > ssh notes"):
             self.assertIsNone(m._COMMAND.fullmatch(text))
 
+    def test_comment_is_no_prompt(self):
+        for text, want in (("ssh -p 2222 me@host.example.com   # ssh to prod", "me@host.example.com:2222"),
+                           ("ssh me@prod1 # ssh key was rotated", "me@prod1"),
+                           ("ssh -i ~/.ssh/work db1 # ssh as deploy next time", "db1"),
+                           ("scp f me@host:/tmp/ # scp again later", "me@host"),
+                           ("LC_ALL=C /usr/bin/sftp me@h:x # ssh works too", "me@h"),
+                           ("u@mac ~ % ssh me@prod1 # ssh key was rotated", "me@prod1")):
+            self.assertEqual(m.read_command(text).text, want, text)
+
     def test_friends(self):
         self.assertEqual(options("scp -rP 23 -i k *.txt jo@h:/a/*"),
                          {"hostname": ["h"], "user": ["jo"], "port": ["23"], "identityfile": ["k"]})
