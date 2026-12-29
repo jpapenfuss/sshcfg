@@ -364,6 +364,14 @@ class ScreenTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("User deploy", "User ops").replace("Jump bastion", "Jump none"))
 
+    def test_directly_keeps_its_name_in_the_picker(self):
+        t = self.open()
+        self.choose(t, "Jump through", "( ) nothing, directly")
+        self.pick(t, "Jump through")
+        t.wait_for("Enter select")
+        self.assertIn("(*) nothing, directly", t.screen())
+        self.assertNotIn(") none", t.screen())
+
     def test_one_undo_step_and_what_else_changes(self):
         t = self.open(host="db1")
         self.choose(t, "User", "( ) ops")

@@ -20239,7 +20239,7 @@ class App:
         wide = min(max(map(cells, names), default=0), 30)
         now = ways.now.get("proxyjump", [""])[0]
         options = {"none": "nothing, directly"} if now or way.jump or "proxycommand" in ways.now or ways.why else {}
-        options.update({v: v for v in (now, way.jump) if v})
+        options.update({v: v for v in (now, way.jump) if v and v != "none"})
         options.update({n: f"{n}{' ' * (wide - cells(n))}  {hosts[n]}".rstrip() for n in names})
         help = "Only this time. The jump host logs in with its own settings, not the user or key you pick here."
         values = list(options)
