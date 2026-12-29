@@ -20691,6 +20691,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if not hasattr(curses.window, "get_wch"):
         return fail("this Python's curses has no wide character support, try another Python 3")
+    if hasattr(sys.stdout, "reconfigure"):
+        # a name the locale can't spell is no reason to die in a question
+        getattr(sys.stdout, "reconfigure")(errors="replace")
     if not shutil.which("ssh"):
         return fail("ssh not found")
     for sig in (signal.SIGHUP, signal.SIGTERM):
