@@ -5452,16 +5452,17 @@ def no_address(forward: str) -> bool:
 def way_forward(text: str) -> str:
     """A port, two, or all of it, as ssh -L wants it. ValueError if it's none of those."""
     text = re.sub(r"^-L\s*", "", text.strip())
-    short = re.fullmatch(r"(\d+)(?::(\d+))?", text)
-    if short:
+    short = re.fullmatch(r"([\w-]+)(?::([\w-]+))?", text)
+    if short and (text[:1].isdigit() or all(port_number(p) for p in short.groups() if p)):  # or it's host:port, which is neither
         text = f"{short[1]}:localhost:{short[2] or short[1]}"
     text = re.sub(r"\s+", ":", text)
     match = _FORWARD.fullmatch(text)
-    if not match:
+    if not match or match[2].startswith(":"):  # only the side that listens can do without an address
         raise ValueError("Type a port like 5432, two like 8080:80, or port:host:port like 8080:db1:80.")
     ports = [side.rpartition(":")[2] for side in (match[1], match[2]) if "/" not in side]
-    if any(not port_number(port) for port in ports):
-        raise ValueError("Ports go from 1 to 65535, or have a name like http.")
+    bad = next((port for port in ports if not port_number(port)), None)
+    if bad is not None:
+        raise ValueError(f"{bad} isn't a port. A port is a number from 1 to 65535, or a name like http.")
     return text
 
 
@@ -5612,6 +5613,7 @@ class Ways:
         self.commands = bool(agreed)
         self.plans: dict[Way, Plan] = {}
         self.why = ""  # why there's no asking ssh
+        self.refused = False  # it's because ssh won't run the plain command, another way may be fine
         self.now: dict[str, list[str]] = {}  # what ssh -G says without any changes
         self.usual: dict[str, list[str]] = {}  # and without a config
         self.quiet: list[Line] | None = None  # see way_quiet()
@@ -5636,7 +5638,7 @@ class Ways:
         except NotChecked as e:
             self.why = str(e)
         except Rejected as e:
-            self.why = f"it says: {e.args[0].text}"
+            self.why, self.refused = f"it says: {e.args[0].text.rstrip('.')}", True
         # without the config ssh wouldn't look the full name up, and an include we can't read may have more
         if whole and not notes and not spaced and not any(ln.key in CANONICAL for ln in lines):
             self.quiet = way_quiet(whole or doc, sources, alias, {*self.now, *self.usual})
@@ -5682,10 +5684,11 @@ class Ways:
             try:
                 self.plans[way] = self.work_out(way)
             except Rejected as e:
-                self.plans[way] = Plan(self.args(way, way_options(way, self.now)), [], e.args[0].text)
+                if not self.refused:  # or it's the same refusal again
+                    self.plans[way] = Plan(self.args(way, way_options(way, self.now)), [], e.args[0].text)
             except NotChecked as e:
                 self.why = str(e)
-        if self.why:
+        if self.why and not (self.refused and way in self.plans):
             blind = {"controlpath": ["maybe"], "remotecommand": ["maybe"]}  # these do no harm if there isn't one
             notes = [f"ssh couldn't check this, {self.why}. The config may have a say in it."] * (way != Way())
             notes += ["Keys from the config get offered too."] * bool(way.key)
@@ -5707,13 +5710,18 @@ class Ways:
     def work_out(self, way: Way) -> Plan:
         """plan(), when ssh does answer. Raises Rejected or NotChecked."""
         if way == Way():
+            if self.refused:
+                raise Rejected(Problem(None, self.why))
             self.no_circle(self.now)
             return Plan(self.args(way, []))
         first = Way(user=way.user, jump=way.jump)
-        start = self.ask(first, way_options(first, {})) if first != Way() else self.now
-        clear = way_overrides(way, start).get("clearallforwardings")
-        if clear:  # or it says nothing about the forwards we're letting back in
-            start = {**self.ask(first, ["-o", clear] + way_options(first, {})), "clearallforwardings": ["yes"]}
+        if self.refused:
+            start = self.cured(way)
+        else:
+            start = self.ask(first, way_options(first, {})) if first != Way() else self.now
+            clear = way_overrides(way, start).get("clearallforwardings")
+            if clear:  # or it says nothing about the forwards we're letting back in
+                start = {**self.ask(first, ["-o", clear] + way_options(first, {})), "clearallforwardings": ["yes"]}
         options = way_options(way, start)
         got, notes = self.ask(way, options), []
         self.no_circle(got)
@@ -5727,6 +5735,22 @@ class Ways:
             others = few([os.path.basename(p) for p in self.offered(got) if p not in (way.key, *certs.values())])
             notes.append(f"ssh also offers {others}, from the config. sshcfg can't leave that out for this host.")
         return Plan(self.args(way, options), notes)
+
+    def cured(self, way: Way) -> dict[str, list[str]]:
+        """What to start from when ssh refuses the plain command: its answer once all that way may switch off is off.
+        What it can't do without counts as set in the config, so it stays off. Rejected if ssh refuses that too."""
+        every = {"controlpath": ["yes"], "remotecommand": ["yes"], "requesttty": ["yes"],
+                 "forkafterauthentication": ["yes"], "sessiontype": ["none"]}
+        start = self.ask(way, way_options(way, every))
+        for key in way_overrides(way, every):
+            try:  # with this one left alone ssh says what the config has for it, if it still answers
+                real = self.ask(way, way_options(way, {k: v for k, v in every.items() if k != key})).get(key)
+            except Rejected:
+                real = every[key]
+            start.pop(key, None)
+            if real:
+                start[key] = real
+        return start
 
     @staticmethod
     def certificates(way: Way, got: dict[str, list[str]]) -> dict[str, str]:
@@ -5751,7 +5775,9 @@ class Ways:
             return None
         # what's meant to differ
         fine = {"identityfile", "certificatefile", "controlmaster", "controlpersist", "proxyjump",
-                "preferredauthentications", *(["proxycommand"] if "proxyjump" in got else [])}
+                "preferredauthentications", *(["proxycommand"] if "proxyjump" in got else []),
+                # got has our RequestTTY=no, alone ssh's own auto. With a subsystem to run, auto is no
+                *(["requesttty"] if way.do == "browse" and alone.get("requesttty", ["auto"]) == ["auto"] else [])}
         if set(self.offered(alone)) != {way.key, *(os.path.expanduser(c.replace("%%", "%")) for c in certs)} or any(got.get(k) != alone.get(k) for k in {*got, *alone} - fine):
             return None
         return options
@@ -5869,6 +5895,7 @@ class Reach:
                     (self.ends if last and not first else self.starts).setdefault(first or last, []).append((n, b))
         # only these can hit, and there are few, however long the names and the list
         self.start_sizes, self.end_sizes = {len(p) for p in self.starts}, {len(p) for p in self.ends}
+        self.marks = min(8, max((p.count("?") for b in blocks for p in b.patterns), default=0))
 
     def blocks(self, name: str) -> list[Block]:
         """The ones that apply to a name, in file order, so the first to set something wins."""
@@ -5885,10 +5912,11 @@ class Reach:
 
     def covering(self, pattern: str) -> list[Block]:
         """The ones sure to apply to everything a wildcard stands for."""
-        # characters nobody uses, so only a wildcard can match them. Once for * as nothing, once as a lot
-        short, long = (pattern.replace("?", "\ue000").replace("*", star) for star in ("", "\ue001" * 64))
-        both = {b.index for b in self.blocks(short)}
-        return [b for b in self.blocks(long) if b.index in both and not any(
+        # characters nobody uses, so only a wildcard can match them. Once for * as a lot, and as every length that a
+        # pattern with ? in it could tell apart, like node??* next to node*
+        long, *short = (pattern.replace("?", "\ue000").replace("*", "\ue001" * n) for n in (64, *range(self.marks + 2)))
+        every = [{b.index for b in self.blocks(name)} for name in short]
+        return [b for b in self.blocks(long) if all(b.index in found for found in every) and not any(
             p.startswith("!") and _common_name(pattern, p[1:]) is not None for p in b.patterns)]
 
 
@@ -6093,8 +6121,11 @@ def merge_blocks(doc: Document, indexes: list[int]) -> None:
         mine = [ln for ln in b.options if adds_up(ln.key) or share_key(ln) not in have]
         lines += mine
         have |= {share_key(ln) for ln in mine}
+    ended = bool(doc.lines) and doc.lines[-1].kind == "blank"
     for b in reversed(rest):
         delete_block(doc, doc.blocks()[b.index])
+    while not ended and doc.lines and doc.lines[-1].kind == "blank":  # the last block went, not its separator
+        del doc.lines[-1]
     first, indent = doc.blocks()[first.index], _indent(first if first.options else rest[0])
     for n, ln in enumerate(lines):
         _insert(doc, first.end + n, indent + ln.raw.strip(_WS + "\n"))
@@ -6121,6 +6152,8 @@ def _move_default(doc: Document, block: Block, tail: Line | None) -> None:
     else:
         body = doc.lines[_own_first(doc, block):block.end]
         delete_block(doc, block)
+    while not block.first and doc.lines and doc.lines[0].kind == "blank":  # nothing above to keep apart from
+        del doc.lines[0]
     at = next((b.first for b in doc.blocks() if tail and b.header is tail), len(doc.lines))
     if at == len(doc.lines):
         while at and doc.lines[at - 1].kind == "blank":
@@ -6246,7 +6279,9 @@ def _find_names(s: Survey) -> Iterator[Finding]:
                           Fix("takes the quotes off", "Took the quotes off", unquote) if plain != b.patterns and fine else None)
         elif len(b.patterns) == 1 and is_concrete(name):
             twins.setdefault(name, []).append(b)
-    tries = 0  # each one takes a look at the whole file
+    tries = 0  # each one still costs two looks at what's left of the file
+    includes = any(ln.key == "include" for b in s.blocks for ln in b.options)  # one can have a say
+    loose: set[int] | None = None
     for name, blocks in twins.items():
         if len(blocks) > 1 and not any(frozenset((a.index, b.index)) in clash for a in blocks for b in blocks):
             where = ", ".join(str(s.lines[id(b.header)]) for b in blocks)
@@ -6254,13 +6289,19 @@ def _find_names(s: Survey) -> Iterator[Finding]:
             def join(doc: Document, indexes: list[int] = [b.index for b in blocks]) -> None:
                 """Put what the later ones add into the first, and drop them."""
                 merge_blocks(doc, indexes)
-            tried = Document(list(s.doc.lines))
-            if tries < 25:
-                join(tried)
-            # an Include can have a say, and comments would get lost
-            hard = any(ln.key == "include" for ln in s.doc.lines) or any(
-                ln.kind == "comment" or "#" in ln.trail for b in blocks[1:] for ln in s.doc.lines[b.first:b.end])
-            same = not hard and tries < 25 and not compare_gets(Ledger(s.doc, []), Ledger(tried, []), [name])
+            same = False
+            # comments would get lost
+            if not includes and tries < 25 and not any(
+                    ln.kind == "comment" or "#" in ln.trail for b in blocks[1:] for ln in s.doc.lines[b.first:b.end]):
+                if loose is None:
+                    # a block of plain aliases without this one says nothing about it, unless ssh goes by the address
+                    twice = Ledger(s.doc, []).twice
+                    loose = {b.index for b in s.blocks if twice or b.kind != "host" or not all(map(is_concrete, b.patterns))}
+                keep = sorted(loose | {b.index for _, b in s.reach.exact.get(name, [])})
+                small = Document([ln for i in keep for ln in s.doc.lines[s.blocks[i].first:s.blocks[i].end]])
+                tried, mine = Document(list(small.lines)), {id(b.header) for b in blocks}
+                merge_blocks(tried, [b.index for b in small.blocks() if id(b.header) in mine])
+                same = not compare_gets(Ledger(small, []), Ledger(tried, []), [name])
             tries += 1
             fix = Fix("moves everything into the first one", "Put into one block", join) if same else None
             yield Finding(False, name, f"is set up {'twice' if len(blocks) == 2 else f'{len(blocks)} times'}",
@@ -6319,6 +6360,10 @@ def _key_trouble(value: str) -> tuple[bool, str, str, str] | None:
     if value.lower() == "none" or "%" in value or "${" in value:
         return None
     path = os.path.expanduser(value)
+    if path == value and value.startswith("~"):
+        user = value[1:].partition("/")[0]
+        return (True, f"key {value} can't work", f"~{user} stands for the home folder of the user {user}, and this machine "
+                "has no such user. ssh doesn't connect at all then, it won't just skip this.", "")
     if not os.path.isabs(path):
         there = os.path.exists(os.path.expanduser(f"~/.ssh/{value}"))
         return (True, f"key {value} has no folder",
@@ -6385,6 +6430,7 @@ def _find_keys(s: Survey) -> Iterator[Finding]:
         others = ("identityfile", "certificatefile", "pkcs11provider", "securitykeyprovider")
         if s.broad(line) or _decode(line, "single") != "yes" or any(k in s.gets[n] for k in others for n in names) \
                 or any(s.value(n, "pubkeyauthentication") == "no" for n in names) \
+                or any(s.value(n, "preferredauthentications") and "publickey" not in s.value(n, "preferredauthentications").lower().split(",") for n in names) \
                 or any(s.elsewhere(k, names) for k in others):
             continue
         yield Finding(False, s.spots([line]), "only offers chosen keys, but none is chosen",
@@ -6526,6 +6572,8 @@ def _find_forwards(s: Survey) -> Iterator[Finding]:
     told: set[tuple[int, int]] = set()
     for name, keys in ((n, k) for n in s.names for k in (("localforward", "dynamicforward"), ("remoteforward",))):
         seen: list[tuple[Forward, Line]] = []
+        if s.value(name, "clearallforwardings") == "yes":
+            continue  # ssh opens none of them
         for line in (ln for b in s.reach.blocks(name) for ln in b.options if ln.key in keys):
             f = read_forward(line.key, line.value)
             if not f:
@@ -6570,6 +6618,9 @@ def _find_includes(s: Survey) -> Iterator[Finding]:
                             first = at
                         mine = [ln.raw.strip() for ln in doc.lines[first:at + 1]]
                         del doc.lines[first:at + 1]
+                        # the blank line above it has nothing left to keep apart
+                        if first and doc.lines[first - 1].kind == "blank" and [ln.kind for ln in doc.lines[first:first + 1]] != ["option"]:
+                            del doc.lines[first - 1]
                         doc.lines.insert(0, parse_line(doc.eol))
                         for raw in reversed(mine):
                             _insert(doc, 0, raw)

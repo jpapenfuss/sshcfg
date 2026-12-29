@@ -162,6 +162,11 @@ class FindingTests(Case):
         self.assertIn("only one of them can work", f.why)
         self.none("Host a\n  LocalForward 8080 h:80\n  LocalForward 8081 i:80\n")
         self.none("Host a\n  LocalForward 8080 x:80\n\nHost *\n  LocalForward 8080 x:80\n")
+        # ssh opens neither then
+        two = "  LocalForward 8080 h:80\n  LocalForward 8080 i:80\n"
+        self.none("Host a\n  ClearAllForwardings yes\n" + two)
+        self.none("Host a\n" + two + "Host *\n  ClearAllForwardings yes\n")
+        self.one("Host a\n  ClearAllForwardings no\n" + two + "Host *\n  ClearAllForwardings yes\n")
 
     def test_agent_neither_on_nor_off(self):
         self.assertIn("ForwardAgent no", self.fixed("Host a\n  ForwardAgent yess\n"))
@@ -173,7 +178,7 @@ class FindingTests(Case):
 
     def test_twins_become_one(self):
         self.assertEqual(self.fixed("Host a\n  User x\n\nHost b\n\nHost a\n  Port 2\n"),
-                         "Host a\n  User x\n  Port 2\n\nHost b\n\n")
+                         "Host a\n  User x\n  Port 2\n\nHost b\n")
         # what's in between would win now
         self.assertIsNone(self.one("Host a\n  User x\n\nHost ?\n  Port 1\n\nHost a\n  HostName h\n\nHost *\n  Port 9\n"
                                    .replace("Port 9", "Compression yes").replace("HostName h", "LocalForward 1 a:1")

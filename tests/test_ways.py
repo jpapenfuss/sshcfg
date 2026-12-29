@@ -225,6 +225,21 @@ class CommandTests(WaysCase):
         with mock.patch.dict(os.environ, PATH=self.dir):
             self.assertIn("can't run ssh", self.ways(CONFIG).plan(m.Way(user="root")).notes[0])
 
+    @since(8, 7)
+    def test_ssh_refuses_the_plain_command_but_not_this_one(self):
+        text = "Host web1\n  IdentityFile ~/.ssh/id_work\n  ForkAfterAuthentication yes\n"
+        args, got = self.result(text, m.Way(do="run", command="id", key=self.new))
+        self.assertEqual((got["identityfile"], got["forkafterauthentication"]), ([self.new], ["no"]))
+        args, got = self.result(text, m.Way(do="run", command="id"))
+        self.assertEqual(args, ["ssh", "-F", self.config, "-o", "ForkAfterAuthentication=no", "--", "web1", "id"])
+        # nothing about this one stops the fork, so ssh still can't say
+        ways = self.ways(text)
+        plan = ways.plan(m.Way(user="root"))
+        self.assertEqual(plan.notes, ["ssh couldn't check this, it says: Cannot fork into background without a command "
+                                      "to execute. The config may have a say in it."])
+        self.assertEqual((plan.args, plan.error), (["ssh", "-F", self.config, "-l", "root", "-o", "ControlPath=none", "--", "web1"], ""))
+        self.assertEqual(ways.plan(m.Way()), m.Plan(["ssh", "-F", self.config, "--", "web1"]))
+
     def sftp(self, args: list[str]) -> list[str]:
         """The ssh command sftp makes of it."""
         stub = write(os.path.join(self.dir, "stub"), '#!/bin/sh\nprintf "%s\\0" "$@" >&2\n', 0o700)
@@ -244,6 +259,15 @@ class CommandTests(WaysCase):
                 self.assertEqual(got["hostname"], ["10.0.0.5"])
                 self.assertEqual(got["identityfile"], [way.key or "~/.ssh/id_work"])
                 self.assertNotIn("remotecommand", got)
+
+    def test_sftp_with_one_key_on_a_host_that_wants_a_terminal(self):
+        for tty in ("yes", "force"):
+            ways = self.ways(f"Host web1\n  User deploy\n  IdentityFile ~/.ssh/id_work\n  RequestTTY {tty}\n")
+            plan = ways.plan(m.Way(do="browse", key=self.new))
+            self.assertEqual((plan.args[0], plan.error, plan.notes), ("sftp", "", []), tty)
+            got = self.said(self.sftp(plan.args))
+            self.assertEqual((got["identityfile"], got["user"]), ([self.new], ["deploy"]))
+            self.assertNotIn(got["requesttty"][0], ("yes", "true", "force"))
 
     def test_quick_with_many_hosts(self):
         text = "".join(f"Host h{i}\n  HostName 10.0.0.{i % 250}\n  User u{i}\n" for i in range(1000)) + CONFIG
@@ -265,9 +289,17 @@ class TextTests(unittest.TestCase):
                             ("-L 1:db:2", "1:db:2"), ("8080 localhost:80", "8080:localhost:80"),
                             ("127.0.0.1:1:h:2", "127.0.0.1:1:h:2"), ("1:[::1]:2", "1:[::1]:2")):
             self.assertEqual(m.way_forward(given), want)
-        for bad in ("", "x", "0", "70000", "1:h:99999", "1:h"):
+        for bad in ("", "x", "0", "70000", "1:h:99999", "1:h", "8080::80", "8080 :80", ":80", "1:h:"):
             with self.assertRaises(ValueError, msg=bad):
                 m.way_forward(bad)
+        # a name from /etc/services works wherever a number does, and the message says which part is wrong
+        self.assertEqual(m.way_forward("http"), "http:localhost:http")
+        self.assertEqual(m.way_forward("8080:http"), "8080:localhost:http")
+        for bad, port in (("70000", "70000"), ("1:h:99999", "99999"), ("nosuchport:h:80", "nosuchport"), ("0:80", "0")):
+            with self.assertRaisesRegex(ValueError, f"^{port} isn't a port\\. "):
+                m.way_forward(bad)
+        with self.assertRaisesRegex(ValueError, "^Type a port"):
+            m.way_forward("db1:80")
 
     def test_shell_gets_the_same_arguments(self):
         home = os.path.expanduser("~")
@@ -414,7 +446,7 @@ class ScreenTests(EditCase):
         self.pick(t, "( ) Only its forwards")
         t.wait_for("Enter accept")
         self.type(t, "99999")
-        t.wait_for("Ports go from 1 to 65535")
+        t.wait_for("99999 isn't a port. A port is a number from 1 to 65535")
         self.type(t, "5432")
         t.wait_for("ssh -F ~/.ssh/config -N -L localhost:5432:localhost:5432 -- bastion")
         t.send("\r", "stay open until you press Ctrl-C")

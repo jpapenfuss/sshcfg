@@ -167,8 +167,14 @@ class IgnoredTests(Case):
         self.assertEqual([x.what for x in found], [f"Include {path} only counts for web1"], f)
         self.assertIn("prod never gets", found[0].why)
         found[0].fix.change(d)
-        self.assertEqual(d.to_bytes().decode(), f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n\n")
+        self.assertEqual(d.to_bytes().decode(), f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n")
         self.assertEqual(m.find_mistakes(d, m.load_includes(d, self.home)[0], set()), [])
+        # the blank line above it doesn't stay behind as a second one
+        for eol in ("\n", "\r\n"):
+            d = doc((text + "\nHost web2\n").replace("\n", eol))
+            m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix.change(d)
+            self.assertEqual(d.to_bytes().decode(),
+                             f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n\nHost web2\n".replace("\n", eol))
         # the comment about it goes along
         d = doc(text.replace("\nInclude", "\n# work\nInclude"))
         m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix.change(d)
@@ -283,6 +289,15 @@ class IgnoredTests(Case):
         self.none("Host ?.com\n  User x\nHost *.com\n  User y\nHost a*\n  User z\nHost *.org !a.b.org\n  User p\n"
                   "Host *.b.org\n  User q\n")
 
+    def test_a_wildcard_that_skips_some_lengths_covers_nothing(self):
+        # node and node12 get x, node1 gets y
+        self.none("Host node node??*\n  User x\nHost node*\n  User y\n")
+        self.none("Host a a? a???*\n  User x\nHost a*\n  User y\n")
+        reach = m.Reach(doc("Host node node??*\nHost node?*\nHost n*\nHost node node? node??*\n").blocks())
+        self.assertEqual([b.index for b in reach.covering("node*")], [0, 3, 4])
+        self.assertEqual([b.index for b in reach.covering("node?*")], [0, 2, 3, 4])
+        self.assertIn("is ignored", self.one("Host node node? node??*\n  User x\nHost node*\n  User y\n").what)
+
     def test_exclusions(self):
         self.none("Host * !b\n  User x\nHost *\n  User y\n")
         self.none("Host * !b\n  User x\nHost * !c\n  User y\n")
@@ -325,6 +340,12 @@ class IgnoredTests(Case):
         f = self.one("Host a\n  User x\nHost a\n  Port 5\n")
         self.assertFalse(f.broken)
         self.assertIn("twice", f.what)
+
+    def test_merging_the_last_block_leaves_no_blank_line_at_the_end(self):
+        for eol in ("\n", "\r\n"):
+            text = "Host a\n  User x\n\nHost b\n\nHost a\n  Port 1\n".replace("\n", eol)
+            self.assertEqual(self.fixed(text), "Host a\n  User x\n  Port 1\n\nHost b\n".replace("\n", eol))
+            self.assertEqual(self.fixed(text + eol), "Host a\n  User x\n  Port 1\n\nHost b\n\n".replace("\n", eol))
 
 
 class NameTests(Case):
@@ -394,6 +415,12 @@ class KeyTests(Case):
         self.key("id w")
         self.assertEqual(self.fixed('Host a\n  IdentityFile "id w"\n'), 'Host a\n  IdentityFile "~/.ssh/id w"\n')
 
+    def test_a_user_this_machine_doesnt_have(self):
+        f = self.one("Host a\n  IdentityFile ~no-such-user-zz/.ssh/id_x\n")
+        self.assertEqual((f.broken, f.what, f.fix), (True, "key ~no-such-user-zz/.ssh/id_x can't work", None))
+        self.assertEqual(f.why, "~no-such-user-zz stands for the home folder of the user no-such-user-zz, and this "
+                                "machine has no such user. ssh doesn't connect at all then, it won't just skip this.")
+
     def test_folder(self):
         self.assertIn("folder", self.one("Host a\n  IdentityFile ~/.ssh\n").what)
 
@@ -403,6 +430,10 @@ class KeyTests(Case):
         self.none(text, "Host a\n  IdentityFile %d/x\n")
         self.none(text + "Host *\n  IdentityFile %d/x\n")
         self.none("Host a\nHost *\n  IdentitiesOnly yes\n")
+        # no keys at all is another way to say it
+        self.none(text + "  PubkeyAuthentication no\n")
+        self.none(text + "  PreferredAuthentications password,keyboard-interactive\n")
+        self.one(text + "  PreferredAuthentications password,publickey\n")
         self.key("id_ed25519")
         self.none(text)
 
@@ -633,6 +664,22 @@ class SpeedTests(Case):
         self.assertLess(time.process_time() - start, 1.5)
         self.assertGreater(len(found), 1000)
 
+    def test_hosts_set_up_twice_dont_each_cost_the_whole_file(self):
+        text = "".join(f"Host h{i}\n  HostName 10.0.{i // 256}.{i % 256}\n\n" for i in range(500)) + \
+            "Host h*\n  User u\n\n" + "".join(f"Host h{i}\n  Port 2222\n\n" for i in range(30))
+        looked = []
+        real = m.Ledger
+
+        def ledger(doc: Any, sources: Any) -> Any:
+            looked.append(len(doc.lines))
+            return real(doc, sources)
+        with mock.patch.object(m, "Ledger", ledger):
+            found = [f for f in self.find(text) if "twice" in f.what]
+        self.assertEqual([bool(f.fix) for f in found], [True] * 25 + [False] * 5)
+        self.assertLess(sum(looked), 5000)  # the file has 1600 lines
+        found[3].fix.change(self.doc)
+        self.assertIn("Host h3\n  HostName 10.0.0.3\n  Port 2222\n\nHost h4\n", self.doc.to_bytes().decode())
+
 
 CONFIG = """\
 Host *
@@ -768,6 +815,12 @@ class MoveDefaultsTests(unittest.TestCase):
     def test_heading_stays_with_the_hosts(self):
         self.assertEqual(self.moved("#### PROD ####\n# for all\nHost *\n  Port 9\n\nHost a\n"),
                          "#### PROD ####\nHost a\n\n# for all\nHost *\n  Port 9\n")
+
+    def test_no_blank_line_left_at_the_top(self):
+        for eol in ("\n", "\r\n"):
+            self.assertEqual(self.moved("Host *\n  Port 9\n\n\nHost a\n".replace("\n", eol)),
+                             "Host a\n\nHost *\n  Port 9\n".replace("\n", eol))
+        self.assertEqual(self.moved("# mine\n\nHost *\n  Port 9\n\n\nHost a\n"), "# mine\n\n\nHost a\n\nHost *\n  Port 9\n")
 
     def test_heading_of_its_own_goes_along(self):
         self.assertEqual(self.moved("#### DEFAULTS ####\nHost *\n  Port 9\n\n#### PROD ####\nHost a\n"),
