@@ -3779,7 +3779,7 @@ class KeyFile:
             self.public = own  # the .pub's is better if they agree, it has the comment
 
     def judge(self) -> None:
-        """Fill in state, why and fixable from what the file is like. Never opens it."""
+        """Fill in state, why and fixable from what the file is like. Only reads its end, to see if it got cut off."""
         self.state, self.why, self.fixable = "", "", False
         if self.path is None:
             if _bad_env(self.value):
@@ -3817,10 +3817,12 @@ class KeyFile:
         elif self.head.startswith(b"PuTTY-User-Key-File"):
             self.state = "not a key"
             self.why = "It's in PuTTY's own format, which ssh can't read. PuTTYgen can export it as an OpenSSH key."
-        elif key_damage(self.path, self.head):
-            self.state, self.why = "damaged", key_damage(self.path, self.head)
-        elif not KEY_HEADER.match(self.head):
-            self.state, self.why = "not a key", "It doesn't look like a private key, so ssh can't use it."
+        else:
+            damage = key_damage(self.path, self.head)
+            if damage:
+                self.state, self.why = "damaged", damage
+            elif not KEY_HEADER.match(self.head):
+                self.state, self.why = "not a key", "It doesn't look like a private key, so ssh can't use it."
 
 
 def _key_file(path: str) -> KeyFile:
