@@ -18474,6 +18474,9 @@ class App:
         other = {ln.key: ln for d in docs.values() for ln in d.lines if ln.kind == "option" and ln.key not in FIELD}
         if not set(other) <= self.asked:
             self.asked, self.old = set(other), outdated(Document(list(other.values())))
+        # ProxyJump has a row, so outdated() never got to see it
+        old = self.old | {NO_JUMP} if any(ln.key == "proxyjump" and _decode(ln, "single").lower() == "none"
+                                          for d in docs.values() for ln in d.lines) and jumps_to_none() else self.old
         found = []
         for p in self.problems:
             text, row = self.blame(p)
@@ -18497,7 +18500,7 @@ class App:
                 [Source(self.config.target, self.main, True)] + [s for s in self.sources if s.doc is not d]
             # what another program writes only gets a mention if it doesn't work
             made = _GENERATED.search(d.top_comment()) if d is not self.main else None
-            more += [f._replace(doc=d) for f in find_mistakes(d, rest, self.old, others) if f.broken or not made]
+            more += [f._replace(doc=d) for f in find_mistakes(d, rest, old, others) if f.broken or not made]
         more += [f for f in find_beaten(self.main, self.sources, self.file_name) if id(f.doc) in docs]
         found += sorted(more, key=lambda f: not f.broken)
         self.counted = self.rows, sum(f.broken for f in found), sum(not f.broken for f in found)

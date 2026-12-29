@@ -520,6 +520,15 @@ class LookTests(Case):
         found.fix.change(d)
         self.assertIn("Host a\n  HostName h\n  ProxyCommand none\nHost *\n", d.to_bytes().decode())
 
+    def test_no_jump_host_is_in_the_list(self):
+        # what P shows, ProxyJump has a row in the form and still has to get there
+        app = m.App.__new__(m.App)
+        app.doc, app.away, app.sources, app.problems = doc("Host a\n  HostName h\n  ProxyJump none\n"), None, [], []
+        app.asked, app.old, app.locks, app.rows = set(), set(), {}, []
+        for old, there in ((True, True), (False, False)):
+            with mock.patch.object(m, "jumps_to_none", return_value=old):
+                self.assertEqual("jumps through a host called none" in [f.what for f in app.mistakes()], there)
+
     def test_unedited_copy(self):
         f = self.one("Host a\n  HostName h\n  User x\nHost b\n  user x\n  hostname h\n")
         self.assertEqual((f.where, f.places[0].key), ("a, b", "hostname"))
