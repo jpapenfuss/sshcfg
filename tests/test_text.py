@@ -73,6 +73,23 @@ class TextTests(unittest.TestCase):
                     with self.subTest(text.value, line=text.lineno):
                         self.assertIsNone(re.search(r"[A-Za-z']{2,} [a-z']{2,}", text.value))
 
+    def test_code_never_looks_inside_its_own_text(self) -> None:
+        # rewording a message must not change what sshcfg does, so nothing may go by a part of one
+        looks = {"startswith", "endswith", "find", "index", "count", "split", "partition", "rpartition", "replace", "removeprefix",
+                 "removesuffix"}
+        fine = {("CONFIG", "replace"),  # puts it into ssh's text
+                ("HELP", "endswith")}  # the same constant on both sides, to underline it
+        for node in ast.walk(self.tree):
+            found = []
+            if isinstance(node, ast.Compare) and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):
+                found = [(node.left, "in")]
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in looks:
+                found = [(a, node.func.attr) for a in node.args]
+            for text, how in found:
+                if isinstance(text, ast.Name) and text.id in self.texts and (text.id, how) not in fine:
+                    with self.subTest(text.id, line=text.lineno):
+                        self.fail(f"goes by a part of the text, with {how}")
+
 
 if __name__ == "__main__":
     unittest.main()

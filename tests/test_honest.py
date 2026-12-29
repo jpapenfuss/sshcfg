@@ -34,7 +34,7 @@ class SeveralValuesTests(unittest.TestCase):
 
     def test_in_words(self):
         old, new = (doc(f"Host a\n  SetEnv A=1 B={n}\n").lines[1] for n in (2, 3))
-        self.assertEqual(m.in_words("Set variables on a", [old], [new]), "Set variables on a: A=1 B=2 to A=1 B=3")
+        self.assertEqual(m.in_words(m.Edit("Set variables on a"), [old], [new]), "Set variables on a: A=1 B=2 to A=1 B=3")
 
 
 class LoopTests(Case):

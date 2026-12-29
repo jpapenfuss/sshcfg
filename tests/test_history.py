@@ -17,9 +17,9 @@ WILD = "Host web*\n  User top\n  LocalForward 1 a:1\n\nHost web1\n  User deploy\
        "Host *\n  Compression yes\n  LocalForward 2 b:2\n"
 
 
-def words(what: str, before: str, after: str) -> str:
-    """How the history puts an edit called what."""
-    return m.in_words(what, *m.line_diff(doc(before).lines, doc(after).lines))
+def words(edit: Any, before: str, after: str) -> str:
+    """How the history puts an edit. Just a name is one of a setting."""
+    return m.in_words(m.Edit(edit) if isinstance(edit, str) else edit, *m.line_diff(doc(before).lines, doc(after).lines))
 
 
 class WordsTests(unittest.TestCase):
@@ -33,32 +33,32 @@ class WordsTests(unittest.TestCase):
                 ("Local forwards on a", a + "  LocalForward 1 b:2\n", a, "Local forwards on a: removed 1 b:2"),
                 ("User and Port on a", a, "Host a\n  User y\n  Port 22\n",
                  "User and Port on a: User x to y, Port set to 22"),
-                ("User on top of file", "User x\n", "", "User at the top of the file: unset, was x"),
+                (m.Edit("User on top of file", "User at the top of the file", "setting"), "User x\n", "", "User at the top of the file: unset, was x"),
                 ("Compress traffic on Defaults", "", "Host *\n  Compression yes\n",
                  "Compress traffic on Defaults: set to yes")):
             self.assertEqual(words(what, before, after), text)
 
     def test_hosts(self):
         for what, before, after, text in (
-                ("adding z", "Host a\n", "Host a\n\nHost z\n", "Added z"),
-                ("deleting a", "Host a\n  Port 1\n", "", "Deleted a"),
-                ("copying a to b", "Host a\n  Port 1\n", "Host a\n  Port 1\n\nHost b\n  Port 1\n", "Copied a to b"),
-                ("removing b", "Host a b\n", "Host a\n", "Removed b, its settings stay for a"),
-                ("renaming a to z", "Host a\nHost b\n  ProxyJump a\n", "Host z\nHost b\n  ProxyJump z\n",
+                (m.Edit("", "Added z"), "Host a\n", "Host a\n\nHost z\n", "Added z"),
+                (m.Edit("", "Deleted a"), "Host a\n  Port 1\n", "", "Deleted a"),
+                (m.Edit("", "Copied a to b"), "Host a\n  Port 1\n", "Host a\n  Port 1\n\nHost b\n  Port 1\n", "Copied a to b"),
+                (m.Edit("", "Removed b", "remove", "b"), "Host a b\n", "Host a\n", "Removed b, its settings stay for a"),
+                (m.Edit("", "Renamed a to z", "rename"), "Host a\nHost b\n  ProxyJump a\n", "Host z\nHost b\n  ProxyJump z\n",
                  "Renamed a to z and updated 1 jump")):
             self.assertEqual(words(what, before, after), text)
 
     def test_hosts_with_lines_above_that_follow_them(self):
         shared = "Host web1 db1\n  User x\n\nHost web1\n  Port 1\n\nHost db1\n"
         for what, before, after, text in (
-                ("renaming web1 to web9", shared, shared.replace("web1", "web9"), "Renamed web1 to web9"),
-                ("renaming gw to gw2", "Host * !gw\n  ProxyJump gw\n\nHost gw\n  Port 1\n",
+                (m.Edit("", "Renamed web1 to web9", "rename"), shared, shared.replace("web1", "web9"), "Renamed web1 to web9"),
+                (m.Edit("", "Renamed gw to gw2", "rename"), "Host * !gw\n  ProxyJump gw\n\nHost gw\n  Port 1\n",
                  "Host * !gw2\n  ProxyJump gw2\n\nHost gw2\n  Port 1\n", "Renamed gw to gw2 and updated 1 jump"),
-                ("copying web1 to web2", shared, "Host web1 web2 db1\n  User x\n\nHost web1\n  Port 1\n\nHost web2\n  Port 1\n\n"
+                (m.Edit("", "Copied web1 to web2"), shared, "Host web1 web2 db1\n  User x\n\nHost web1\n  Port 1\n\nHost web2\n  Port 1\n\n"
                  "Host db1\n", "Copied web1 to web2"),
-                ("removing b", "Host x b\n  User u\nHost a b\n", "Host x\n  User u\nHost a\n",
+                (m.Edit("", "Removed b", "remove", "b"), "Host x b\n  User u\nHost a b\n", "Host x\n  User u\nHost a\n",
                  "Removed b, its settings stay for x a"),  # it was on both lines
-                ("removing b", "Host * !b\n  User u\nHost a b\n", "Host *\n  User u\nHost a\n",
+                (m.Edit("", "Removed b", "remove", "b"), "Host * !b\n  User u\nHost a b\n", "Host *\n  User u\nHost a\n",
                  "Removed b, its settings stay for a")):
             self.assertEqual(words(what, before, after), text)
 
@@ -66,10 +66,17 @@ class WordsTests(unittest.TestCase):
         for before, text in (("Host a\nHost b\n  ProxyCommand ssh -W %h:%p a\n", "Renamed a to z and updated 1 jump"),
                              ("Host a\nHost b\n  ProxyJump a\nHost c\n  ProxyCommand ssh -W %h:%p a\n",
                               "Renamed a to z and updated 2 jumps")):
-            self.assertEqual(words("renaming a to z", before, before.replace("Host a", "Host z").replace(" a\n", " z\n")), text)
+            self.assertEqual(words(m.Edit("", "Renamed a to z", "rename"), before, before.replace("Host a", "Host z").replace(" a\n", " z\n")), text)
 
     def test_other_wording_is_left_alone(self):
         self.assertEqual(words("5 hosts from hosts.txt", "", "Host a\n"), "5 hosts from hosts.txt")
+
+    def test_edits_in_a_form(self):
+        app = m.App.__new__(m.App)
+        app.doc = doc("User x\nHost a b\n")
+        for index, alias, edit in ((0, None, ("User on top of file", "User at the top of the file")), (1, None, ("User on a b", "")),
+                                   (1, "a", ("User on a", "")), (None, None, ("User on Defaults", ""))):
+            self.assertEqual(app.on("User", index, alias), m.Edit(*edit, "setting"))
 
     def test_origins_agree_with_inherited(self):
         d = doc("ProxyCommand x\n" + WILD + "  ProxyJump j\n  User u\n")
@@ -99,7 +106,7 @@ class CostTests(unittest.TestCase):
         for i in range(5):
             before = list(d.lines)
             d.lines[i * 2 + 1] = m.parse_line(f"  User u{i}\n")
-            app.undos.append(m.Step(before, [], f"User on h{i}", None, None, d))
+            app.undos.append(m.Step(before, [], m.Edit(f"User on h{i}"), None, None, d))
         change = app.undos.pop()
         after = list(d.lines)
         d.lines[:] = change.before
