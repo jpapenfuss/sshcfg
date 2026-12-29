@@ -16788,7 +16788,8 @@ class App:
                             uses.append(Use(f, line.value, line.key, seen[line.key], b, ours,
                                             ours and b.index in edited))
                         seen[line.key] += 1
-        wide = block.kind == "preamble" or (block.kind == "host" and not any(map(is_concrete, block.patterns)))
+        names = [p for p in block.patterns if p[:1] != "!"]  # Host web1 web2 is two hosts, and web1 web* is more
+        wide = block.kind == "preamble" or (block.kind == "host" and not (len(names) == 1 and is_concrete(names[0])))
         name = alias if alias and not isinstance(index, tuple) else "the server"
         return Scene(name if cells(clean(name)) <= 30 else fit(name, 27) + "...", uses,
                      isinstance(block, MarkedBlock), wide or len(edited) > 1, self.gateway_anywhere(),

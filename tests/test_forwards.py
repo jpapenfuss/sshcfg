@@ -411,6 +411,17 @@ class FormTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host a\n\nHost *\n    LocalForward 8080 h:80\n")
 
+    def test_a_line_for_several_hosts(self):
+        for names, several in (("web1 web2", True), ("web1 web*", True), ("web1 !web2", False), ("web1", False)):
+            with self.subTest(names):
+                t = self.start(f"Host {names}\n  HostName h\n")
+                self.pick(t, "web1", "e")
+                t.wait_for("Esc back")
+                self.pick(t, "Local forwards")
+                t.send("\r8080:h:80", "8080 here opens h:80")
+                self.assertEqual("Several hosts get this one" in t.redraw(), several)
+                t.close()
+
     def marked(self, text: str) -> Tui:
         """In the popup with the local forwards of all hosts, marked."""
         t = self.start(text)
