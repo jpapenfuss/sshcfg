@@ -338,13 +338,8 @@ class LeftoverTests(SaveCase):
             self.addCleanup(os.chmod, self.dir, 0o700)
             s = self.store()
             self.assertEqual(os.path.dirname(s.copy), tmp)
-            made = []
-            real = m.tempfile.mkstemp
-
-            def spy(*args, **kwargs):
-                made.append(real(*args, **kwargs))
-                return made[-1]
-            with mock.patch.object(m.tempfile, "mkstemp", spy):
+            made, real = [], m.tempfile.mkstemp
+            with mock.patch.object(m.tempfile, "mkstemp", lambda *args, **kwargs: made.append(real(*args, **kwargs)) or made[-1]):
                 s.write(doc("Host b\n"))
                 s.rebase(b"Host a\n")
                 os.unlink(s._temp(b"for ssh to check", os.path.dirname(s.copy)))
