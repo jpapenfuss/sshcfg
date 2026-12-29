@@ -264,6 +264,17 @@ class OrderTests(unittest.TestCase):
             self.assertEqual(changes(f"Host a\n  HostName x\n  User u\nMatch {header}\n  Port 2\n", "a", 1), ({}, []), header)
         self.assertEqual(len(changes("Host a\n  HostName x\nMatch final host=h1\n  Port 2\n", "a", 1)[1]), 1)
 
+    def test_behind_an_include_only_what_applies(self):
+        inc = doc("User top\nHost a b\n  Port 1\nHost !a *\n  Port 2\n  Compression yes\nMatch all\n  Port 3\nHost b\n")
+        main = doc("Host a\n  Include x x\nHost b\n  Include x\nHost *\n  Port 9\n")
+        first, second = (ln for ln in main.lines if ln.key == "include")
+        check = m.OrderCheck(main, [m.Source("x", inc, False, first), m.Source("x", inc, False, first),
+                                    m.Source("x", inc, False, second)])
+        for name, gets in (("a", {"user": ["top"], "port": ["1"]}), ("c", {"port": ["9"]}),
+                           ("b", {"user": ["top"], "port": ["1"], "compression": ["yes"]})):
+            wins = check.wins(check.reach.blocks(name), name)
+            self.assertEqual({k: [ln.value for ln in v] for k, v in wins.items()}, gets, name)
+
     def test_words_of_a_match(self):
         line = doc("Match Final !Host=Web1,DB* user git OriginalHost Web2 exec \"test -f x\" all\n").lines[0]
         self.assertEqual(m.match_words(line), {"final", "host", "user", "originalhost", "exec", "all"})

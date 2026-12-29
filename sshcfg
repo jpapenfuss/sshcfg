@@ -2726,6 +2726,7 @@ class OrderCheck:
         self.reach = Reach([b for b in self.blocks if b.kind != "match"])
         self.pulled = pulled_in(sources)
         self.inside: dict[int, list[Block]] = {}  # an included document's blocks, by id()
+        self.behinds: dict[int, Reach] = {}  # what's behind an Include line, by id()
         every = self.blocks + [b for s in sources for b in self.within(s.doc)]
         self.names = list(dict.fromkeys(p for b in every for p in b.patterns if is_concrete(p)))
         self.near: dict[str, list[Block]] = {}  # name to the blocks that apply to it
@@ -2736,6 +2737,14 @@ class OrderCheck:
         if id(doc) not in self.inside:
             self.inside[id(doc)] = doc.blocks()
         return self.inside[id(doc)]
+
+    def behind(self, line: Line, name: str) -> list[Block]:
+        """The blocks an Include reads that apply to name, in order. Trying them all for every name takes forever with
+        a file per host."""
+        if id(line) not in self.behinds:
+            self.behinds[id(line)] = Reach([b for s in self.pulled.get(id(line), []) for b in self.within(s.doc)
+                                            if b.kind != "match" and b.options])
+        return self.behinds[id(line)].blocks(name)
 
     @staticmethod
     def slot(line: Line) -> str:
@@ -2761,10 +2770,8 @@ class OrderCheck:
             """Add one block's lines, going into its includes where they stand."""
             for line in block.options:
                 if line.key == "include":
-                    for s in self.pulled.get(id(line), []):
-                        for b in self.within(s.doc):
-                            if b.kind == "preamble" or b.kind == "host" and host_matches(b.patterns, name):
-                                walk(b)
+                    for b in self.behind(line, name):
+                        walk(b)
                 elif beats(line, line) and (adds_up(line.key) or self.slot(line) not in out or
                                             not beats(out[self.slot(line)][0], line)):
                     lines = out.setdefault(self.slot(line), [])
