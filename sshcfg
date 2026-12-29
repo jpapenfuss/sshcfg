@@ -20706,12 +20706,18 @@ def main(argv: list[str] | None = None) -> int:
     agreed = store = vetted = None
     checked = True
     app: App | None = None
+
+    def ask() -> bool:
+        """ask_match_exec(), if somebody's there to answer. NotChecked if not, the terminal check below says why."""
+        if not (sys.stdin.isatty() and sys.stdout.isatty()):
+            raise NotChecked("needs a terminal")
+        return ask_match_exec()
     try:
         while True:
             # one read: scan, check and open all use this copy, whatever happens to the live file
             store = Store(path)
             try:
-                problems, agreed, vetted = first_check(store, ask_match_exec)
+                problems, agreed, vetted = first_check(store, ask)
             except NoSsh as e:
                 problems, agreed, vetted, checked = [], e.args[1], e.args[2], False  # every edit tries again
             except NotChecked:
