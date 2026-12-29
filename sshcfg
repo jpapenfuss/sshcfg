@@ -8956,7 +8956,9 @@ class Store:
         """
         # leading dot keeps it out of Include globs, mkstemp makes it 0600
         # .tmp ones live for a moment, so an old one is junk
-        tag = "" if where else self._tag()
+        # the tag is how leftovers() knows ours among everybody's, so the copy's later ones there need it too
+        shared = where in (None, tempfile.gettempdir()) and where != self.dir
+        tag = self._tag() if shared else ""
         fd, path = tempfile.mkstemp(prefix=f".{self.name}.sshcfg-{tag}", suffix=".tmp", dir=where)
         self._fill(fd, path, data)
         return path
