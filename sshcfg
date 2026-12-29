@@ -6598,7 +6598,10 @@ def _direct(index: int) -> Callable[[Document], None]:
 
 
 def _find_outdated(s: Survey, outdated: set[str]) -> Iterator[Finding]:
-    """Options this ssh has dropped, one finding for each. outdated is what outdated() said."""
+    """Options this ssh no longer supports and says so, one finding for each. outdated is what outdated() said.
+
+    Those it only calls deprecated it skips without a word, and so do we.
+    """
     jumps = [ln for ln in s.active("proxyjump") if _decode(ln, "single").lower() == "none"] if NO_JUMP in outdated else []
     if jumps:
         yield Finding(True, s.spots(jumps), "jumps through a host called none",
@@ -6887,8 +6890,8 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
     target is and which key it has only ever comes from own, and a jump host only speaks for itself.
     key_name is the target's HostKeyAlias, the log alone could be lying about that.
 
-    Kinds: works, config, bind, permissions, changed, revoked, unknown, algorithms, many, denied, proxy, not_ssh, closed,
-    silent, other, and those of _why_unreachable().
+    Kinds: works, config, bind, permissions, changed, revoked, revokes, unknown, algorithms, many, variable, token, denied,
+    proxy, not_ssh, closed, mute, silent, other, and those of _why_unreachable().
     """
     stops = jump_stops(own, around) + [target]
     greeted = "Remote protocol version" in own
