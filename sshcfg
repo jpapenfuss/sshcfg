@@ -6080,7 +6080,9 @@ def _find_names(s: Survey) -> Iterator[Finding]:
                           Fix("takes the quotes off", "Took the quotes off", unquote) if plain != b.patterns and fine else None)
         elif len(b.patterns) == 1 and is_concrete(name):
             twins.setdefault(name, []).append(b)
-    tries = 0  # each one takes a look at the whole file
+    tries = 0  # each one still costs two looks at what's left of the file
+    includes = any(ln.key == "include" for b in s.blocks for ln in b.options)  # one can have a say
+    loose: set[int] | None = None
     for name, blocks in twins.items():
         if len(blocks) > 1 and not any(frozenset((a.index, b.index)) in clash for a in blocks for b in blocks):
             where = ", ".join(str(s.lines[id(b.header)]) for b in blocks)
@@ -6088,13 +6090,19 @@ def _find_names(s: Survey) -> Iterator[Finding]:
             def join(doc: Document, indexes: list[int] = [b.index for b in blocks]) -> None:
                 """Put what the later ones add into the first, and drop them."""
                 merge_blocks(doc, indexes)
-            tried = Document(list(s.doc.lines))
-            if tries < 25:
-                join(tried)
-            # an Include can have a say, and comments would get lost
-            hard = any(ln.key == "include" for ln in s.doc.lines) or any(
-                ln.kind == "comment" or "#" in ln.trail for b in blocks[1:] for ln in s.doc.lines[b.first:b.end])
-            same = not hard and tries < 25 and not compare_gets(Ledger(s.doc, []), Ledger(tried, []), [name])
+            same = False
+            # comments would get lost
+            if not includes and tries < 25 and not any(
+                    ln.kind == "comment" or "#" in ln.trail for b in blocks[1:] for ln in s.doc.lines[b.first:b.end]):
+                if loose is None:
+                    # a block of plain aliases without this one says nothing about it, unless ssh goes by the address
+                    twice = Ledger(s.doc, []).twice
+                    loose = {b.index for b in s.blocks if twice or b.kind != "host" or not all(map(is_concrete, b.patterns))}
+                keep = sorted(loose | {b.index for _, b in s.reach.exact.get(name, [])})
+                small = Document([ln for i in keep for ln in s.doc.lines[s.blocks[i].first:s.blocks[i].end]])
+                tried, mine = Document(list(small.lines)), {id(b.header) for b in blocks}
+                merge_blocks(tried, [b.index for b in small.blocks() if id(b.header) in mine])
+                same = not compare_gets(Ledger(small, []), Ledger(tried, []), [name])
             tries += 1
             fix = Fix("moves everything into the first one", "Put into one block", join) if same else None
             yield Finding(False, name, f"is set up {'twice' if len(blocks) == 2 else f'{len(blocks)} times'}",

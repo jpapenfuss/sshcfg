@@ -620,6 +620,22 @@ class SpeedTests(Case):
         self.assertLess(time.process_time() - start, 1.5)
         self.assertGreater(len(found), 1000)
 
+    def test_hosts_set_up_twice_dont_each_cost_the_whole_file(self):
+        text = "".join(f"Host h{i}\n  HostName 10.0.{i // 256}.{i % 256}\n\n" for i in range(500)) + \
+            "Host h*\n  User u\n\n" + "".join(f"Host h{i}\n  Port 2222\n\n" for i in range(30))
+        looked = []
+        real = m.Ledger
+
+        def ledger(doc: Any, sources: Any) -> Any:
+            looked.append(len(doc.lines))
+            return real(doc, sources)
+        with mock.patch.object(m, "Ledger", ledger):
+            found = [f for f in self.find(text) if "twice" in f.what]
+        self.assertEqual([bool(f.fix) for f in found], [True] * 25 + [False] * 5)
+        self.assertLess(sum(looked), 5000)  # the file has 1600 lines
+        found[3].fix.change(self.doc)
+        self.assertIn("Host h3\n  HostName 10.0.0.3\n  Port 2222\n\nHost h4\n", self.doc.to_bytes().decode())
+
 
 CONFIG = """\
 Host *
