@@ -168,6 +168,7 @@ CANT_WRITE_WORKING_COPY_STRERROR = "can't write a working copy: {strerror}"
 ESC_BACK = "Esc back"
 OF_PATH = " of {path}"
 NOT_FOUND_PART = "  not found"
+MISSING_ONES = ": {missing}"
 TOP_OF_FILE_BEATS_EVERY = "Top of file, beats every host"
 NOTHING_MATCHES_FIND = "Nothing matches {find}."
 SOMETHING_ELSE_END = "Something else..."
@@ -1466,7 +1467,6 @@ CHANGE_HOSTS = "Change {hosts}?"
 TARGETS_MARKED_HOSTS = "{targets} marked hosts"
 ALSO_CHANGES = "Also changes {extra}. "
 THEIRS_FROM = "{theirs}, from {where}"
-NOT_FOUND_MISSING = "  not found: {missing}"
 IGNORED_ON = "  ignored on {beaten}"
 ON_EARLIER_LINE_ALREADY_SETS = "On {which} an earlier line already sets this, so ssh ignores theirs. "
 ALL_DIFFERENT = "all different"
@@ -1608,13 +1608,15 @@ AT_TOP_OF_FILE_LINE = "At the top of the file, {line_name}"
 NOWHERE_TO_GO_FROM_HERE = "Nowhere to go from here. L works on settings that are ignored or come from somewhere else."
 GO_TO = "{name}: go to"
 THIS_IS_LINE_ESC_GOES = "This is line {lineno}. Esc goes back to {back}."
-IGNORED_SEE = "  ignored, see {line_name}"
+IGNORED = "  ignored"
+SEE_LINE_NAME = ", see {line_name}"
 NOT_SET_HERE_SO_SSH = "Not set here, so ssh uses {behind}. {l_goes_there}{help}"
 ITS_DEFAULT = "its default"
 L_GOES_THERE = "L goes there. "
 L_GOES = "L goes to where it's set. {help}"
 MARK_OTHERS = "{mark}{others}, from {where}"
-OTHERS_FROM = "  +{others} from {where}"
+N_OTHERS = "  +{others}"
+OTHERS_FROM_WHERE = " from {where}"
 L_GOES_TO_OTHERS = "L goes to the others. "
 SHADOW_TEXT_L_GOES_THERE = "{shadow_text} L goes there. "
 TOP_OF_FILE_4 = "Top of file"
@@ -1760,18 +1762,13 @@ PICK_ONE_ABOVE_1023 = " Pick one above 1023."
 N_0_LETS_SERVER_PICK = " 0 lets the server pick a free one."
 OR_FULL_PATH_OF_SOCKET = " Or the full path of a socket file."
 WHERE_IT_LEADS_BY_NAME = "Where it leads, by the name {side} knows it. localhost is {side2} itself. Or the full path of a socket file."
-TO = "to"
 PORT_FAR = "Port {far}"
 PORT_OF_WHAT_YOU_WANT = "The port of what you want to reach, like 80 for a web site or 5432 for PostgreSQL."
-WHO = "who"
 WHO_MAY_USE = "Who may use it"
 LEAVE_IT_AT_ONE_MACHINE = "Leave it at one machine unless others really need it, there's no password on it."
-REQUIRE = "require"
 FOR_ALL_FORWARDS = "For all forwards of this host. {help}"
-TEXT = "text"
 AS_TEXT = "As text"
 WHAT_GOES_BEHIND_IN_CONFIG = "What goes behind {name} in the config, if you'd rather type it."
-DONE_WORD = "done"
 ADD_THIS_FORWARD = "Add this forward"
 USE_THIS_FORWARD = "Use this forward"
 ENTER_PUTS = "Enter puts it in. Like any edit it's not in the real file until you save."
@@ -1897,7 +1894,8 @@ CONNECTING_TO = "Connecting to {name}"
 COMMAND = "Command"
 WHAT_SSHCFG_RUNS = "What sshcfg runs when you press Enter on this host in the list. It works in any terminal too."
 WHAT_YOUD_TYPE_TO_CONNECT = "What you'd type to connect. sshcfg only runs it for hosts in the list."
-NAME_ITSELF_NO_ADDRESS = "  the name itself, no address is set"
+NAME_ITSELF = "  the name itself"
+NO_ADDRESS_IS_SET = ", no address is set"
 NAME_LOOKUP = "Name lookup"
 SSH_ASKS_DNS_FIRST = "ssh asks DNS first"
 SSH_MAY_SWAP_NAME = "ssh may swap the name for the full one DNS gives it, and then the address and settings can differ from what's here. sshcfg didn't look it up."
@@ -1950,12 +1948,6 @@ NONE_NO_STANDARD_KEY_EXISTS = "none, no standard key exists"
 # screens: the list of keys
 MISSING = "Missing"
 NOT_USED_BY_ANY_HOST = "Not used by any host"
-MARKED = "marked"
-UNMARKED = "unmarked"
-USED_WORD = "used"
-OPEN = "open"
-IN_WORD = "in"
-OUT = "out"
 YOUR_SSH_AGENT_HOLDS_KEY = "Your ssh-agent holds {loaded} key{s}"
 NOT_FROM_THIS_LIST = ", {others} not from this list."
 TARGET_KEYS = "{target} > Keys"
@@ -2100,7 +2092,6 @@ USED_TIMES_LAST = ", used {count} times, last {when}"
 AS_IN_FILE = "As in the file"
 BY_NAME_2 = "By name"
 RECENTLY_USED_FIRST = "Recently used first"
-CLEAR = "clear"
 FORGET_RECENT_HOSTS = "Forget recent hosts..."
 OFF = "off"
 TURN_HISTORY_OFF = "Turn history off..."
@@ -2138,7 +2129,8 @@ ORDER_OF_LIST = "Order of the list"
 HOW_HOST_LIST_IS_SORTED = "How the host list is sorted. It never changes the file. O in the list does the same."
 REMEMBER_RECENT_HOSTS = "Remember recent hosts"
 WHICH_HOSTS_YOU_CONNECT = "Which hosts you connect to from here, when and how often. It's in {path} and never leaves this machine. No also forgets what's there."
-OFF_FOR_NOW = "  off for now, by --no-mouse"
+OFF_FOR_NOW = "  off for now"
+BY_NO_MOUSE = ", by --no-mouse"
 SETTINGS_OF_SSHCFG_ITSELF = "Settings of sshcfg itself"
 SAVED_IN = "Saved in {path}"
 MOUSE_WHEEL_IS_ON_OFF = "{the_mouse_the_wheel} is {on_off}."
@@ -2311,25 +2303,18 @@ BROWSE_FILES = "Browse files"
 LS_AND_CD_LOOK_AROUND = "ls and cd look around, get and put copy files, bye brings you back."
 OPEN_FORWARDS = "Open the forwards"
 THEY_STAY_OPEN_UNTIL = "They stay open until you press Ctrl-C."
-GO = "go"
 LOGS_IN = "Logs in to {it}. {then}"
-CONNECT_WORD = "connect"
 CONNECT_AS_USUAL = "Connect as usual"
 SHELL_ON_SERVER = "A shell on the server."
 RUNS_THATS_IN_CONFIG = "Runs {own}, that's in the config."
-RUN = "run"
 RUN_ONE_COMMAND = "Run one command"
 RUNS_ONE_COMMAND_ON_SERVER = "Runs one command on the server instead of a shell."
-BROWSE = "browse"
 STARTS_SFTP_TO_LOOK_AROUND = "Starts sftp, to look around on the server and copy files both ways. It opens no forwards."
-FORWARD_WORD = "forward"
 ONLY_ITS_FORWARDS = "Only its forwards"
 NO_SHELL_ONLY_FORWARDS = "No shell, only the forwards. "
 IN_CONFIG = "In the config: {ports}."
 CONFIG_HAS_NONE = "The config has none for this host, so it asks for a port."
-DO_DO = "do:{do}"
 WHAT_TO_DO = "What to do"
-TERMINAL = "terminal"
 NEEDS_TERMINAL = "    [{n}] Needs a terminal"
 NEEDS_TERMINAL_2 = "Needs a terminal"
 FOR_COMMANDS_THAT_FILL_SCREEN = "For commands that fill the screen or ask you something, like top, vim or sudo."
@@ -5035,7 +5020,7 @@ def split_parts(doc: Document) -> list[Part]:
             # "end of work" closes a group rather than starting one
             end_of = _END_OF.fullmatch(part.title)
             if end_of and group >= 0 and fold(end_of[1]) in ("", fold(title)):
-                part.kind, part.group, group = CLOSE, group, -1
+                part.kind, part.group, group = "close", group, -1
                 continue
             count, title = count + 1, part.title
             group = count
@@ -14102,6 +14087,10 @@ def cut_start(text: str, width: int) -> str:
     return "~" + text
 
 
+class Detail(str):
+    """A piece of an Item's tail that can go when there's no room, like where the line is that beats this one."""
+
+
 class Item(NamedTuple):
     """A row of a menu(), and what the bottom of the screen says about it."""
     text: Text
@@ -15060,7 +15049,7 @@ class App:
         text, tail = cut(item.text, width - 2), cut(item.tail, width)
         if sum(cells(clean(t)) for t, _ in text + tail) > width - 2:
             # the value matters more than the details, but never lose that something's wrong
-            tail = [(re.split("[,:]| from ", t)[0], attr) for t, attr in tail]
+            tail = cut([(t, attr) for t, attr in item.tail if not isinstance(t, Detail)] if isinstance(item.tail, list) else item.tail, width)
             serious = [(t, attr) for t, attr in tail if attr in (self.bad, self.warn)]
             whole, *sizes = (sum(cells(clean(t)) for t, _ in part) for part in (cut(item.text, 9999), serious, tail))
             if whole + sizes[0] <= width - 2 < whole + sizes[1]:
@@ -17723,7 +17712,7 @@ class App:
                 theirs, where = inherited(self.doc, b, field.key, alias, block.others(alias, b))
                 text = THEIRS_FROM.format(theirs=show(theirs), where=where) if theirs else ""
             groups.setdefault((bool(values), text), []).append(alias)
-        tail, why = [(NOT_FOUND_MISSING.format(missing=show(list(missing))), self.bad)] if missing else [], ""
+        tail, why = [(NOT_FOUND_PART, self.bad), (Detail(MISSING_ONES.format(missing=show(list(missing)))), self.bad)] if missing else [], ""
         if beaten:
             tail = [(IGNORED_ON.format(beaten=len(beaten)), self.warn)]
             why = ON_EARLIER_LINE_ALREADY_SETS.format(which=self.which(beaten, block.each))
@@ -18602,7 +18591,7 @@ class App:
 
     def ignored(self, line: Line | None, doc: Document | None = None) -> Text:
         """A row's status when line beats it. Empty without one. doc is as for line_name()."""
-        return [(IGNORED_SEE.format(line_name=self.line_name(line, doc)), self.warn)] if line else ""
+        return [(IGNORED, self.warn), (Detail(SEE_LINE_NAME.format(line_name=self.line_name(line, doc))), self.warn)] if line else ""
 
     def field_row(self, doc: Document, block: Block, field: Field, alias: str | None, known: bool,
                   blocks: list[Block]) -> tuple[Text, Text, str]:
@@ -18630,8 +18619,12 @@ class App:
         text: Text = [(shown, curses.A_BOLD)]
         missing = [v for v in values if key_missing(v)] if field.type == "keys" else []
         if adds_up(field.key):
-            tail = [(NOT_FOUND_PART + (f": {show(missing)}" if len(values) > 1 else ""), self.bad)] if missing else []
-            return text, tail + ([(OTHERS_FROM.format(others=len(others), where=where), self.dim)] if others else []), \
+            tail: list[tuple[str, int]] = [(NOT_FOUND_PART, self.bad)] if missing else []
+            if missing and len(values) > 1:
+                tail.append((Detail(MISSING_ONES.format(missing=show(missing))), self.bad))
+            if others:
+                tail += [(N_OTHERS.format(others=len(others)), self.dim), (Detail(OTHERS_FROM_WHERE.format(where=where)), self.dim)]
+            return text, tail, \
                 (L_GOES_TO_OTHERS if others else "") + field.help
         winner = find_shadow(doc, block, field.key, alias, blocks) if known else None
         why = SHADOW_TEXT_L_GOES_THERE.format(shadow_text=self.shadow_text(winner, field.key, doc)) if winner else ""
@@ -19820,17 +19813,17 @@ class App:
                     rows.append(("host", f"{SOCKET_WORD if f.to_path else ADDRESS} {far}", f.to_path or f.host,
                                  WHERE_IT_LEADS_BY_NAME.format(side=side, side2=side)))
                     if not f.to_path:
-                        rows.append((TO, PORT_FAR.format(far=far), f.to,
+                        rows.append(("to", PORT_FAR.format(far=far), f.to,
                                      PORT_OF_WHAT_YOU_WANT))
                 if not f.path:
-                    rows.append((WHO, WHO_MAY_USE, forward_users(final, scene),
+                    rows.append(("who", WHO_MAY_USE, forward_users(final, scene),
                                  LEAVE_IT_AT_ONE_MACHINE))
                 if not scene.marked:
-                    rows.append((REQUIRE, only.label, YES if required else NO,
+                    rows.append(("require", only.label, YES if required else NO,
                                  FOR_ALL_FORWARDS.format(help=only.help)))
-                rows += [(TEXT, AS_TEXT, text,
+                rows += [("text", AS_TEXT, text,
                           WHAT_GOES_BEHIND_IN_CONFIG.format(name=FIELD[key_to].name)),
-                         (DONE_WORD, ADD_THIS_FORWARD if new else USE_THIS_FORWARD, "",
+                         ("done", ADD_THIS_FORWARD if new else USE_THIS_FORWARD, "",
                           ENTER_PUTS)]
                 names = [row[0] for row in rows]
                 if at < 0:
@@ -20301,7 +20294,7 @@ class App:
                 for n in rows:
                     mark, why = about_algorithm(n)
                     wild = any(c in n for c in "*?!")
-                    tail: Text = [(f"  {mark}", self.bad if mark == "broken" else self.warn)] if mark else ""
+                    tail: Text = [(f"  {mark}", self.bad if mark == STRENGTH[-1] else self.warn)] if mark else ""
                     if wild:
                         hits = [k for k in (own if sign == "-" else known) if host_matches([n], k)]
                         tail = [(STANDS_FOR.format(hits=len(hits)), self.dim)]
@@ -20751,7 +20744,7 @@ class App:
             if origin:
                 raw = origin.line.raw.strip()
                 help = FROM_ORIGIN_TEXT_RAW_HELP.format(origin_text=self.origin_text(origin), raw=raw if cells(raw) <= 120 else fit(raw, 120) + '...', help=help)
-                tail = ([] if isinstance(tail, str) else tail) + [(FROM_ORIGIN_TEXT.format(origin_text=self.origin_text(origin, True)), self.dim)]
+                tail = ([] if isinstance(tail, str) else tail) + [(Detail(FROM_ORIGIN_TEXT.format(origin_text=self.origin_text(origin, True))), self.dim)]
             items.append(Item([(pad(label, LABEL - 1) + " ", 0), (value, curses.A_BOLD if strong else self.dim)],
                               head, name, help, tail))
             origins.append(origin)
@@ -20769,7 +20762,7 @@ class App:
         address, user, port = one("hostname"), one("user"), one("port")
         bare = found.name.rpartition("@")[2]
         add(head, ADDRESS, address.value, "HostName", FIELD["hostname"].help,
-            [(NAME_ITSELF_NO_ADDRESS, self.dim)] if not address.origin and address.value == bare else "",
+            [(NAME_ITSELF, self.dim), (Detail(NO_ADDRESS_IS_SET), self.dim)] if not address.origin and address.value == bare else "",
             address.origin)
         if found.lookup:
             add(head, NAME_LOOKUP, SSH_ASKS_DNS_FIRST, found.lookup.line.keyword,
@@ -20948,12 +20941,12 @@ class App:
                 def paint(item: Item | None) -> tuple[int, int, int, int]:
                     """The screen around the list, with all about the selected key at the bottom."""
                     k = next((k for k, x in zip(keys, items) if x is item), None)
-                    when = [MARKED if marked else UNMARKED] if k and k.usable else []
+                    when = ["marked" if marked else "unmarked"] if k and k.usable else []
                     if k:
-                        when += [USED_WORD] * bool(self.key_rows(k)) + [OPEN] * k.fixable
-                        when += [IN_WORD] if k.public and k.public.text in inside else \
-                            [OUT] * (self.key_loads(k) and not silent and not k.fixable)
-                    when += [CHANGED_WORD] * (len(self.undos) > floor or self.modified())
+                        when += ["used"] * bool(self.key_rows(k)) + ["open"] * k.fixable
+                        when += ["in"] if k.public and k.public.text in inside else \
+                            ["out"] * (self.key_loads(k) and not silent and not k.fixable)
+                    when += ["changed"] * (len(self.undos) > floor or self.modified())
                     agent = silent or YOUR_SSH_AGENT_HOLDS_KEY.format(loaded=len(loaded) or 'no', s='s' * (len(loaded) != 1)) + (
                         NOT_FROM_THIS_LIST.format(others=others) if others else ".")
                     y, height = self.frame(TARGET_KEYS.format(target=tilde(self.store.target)), self.footer("keys", when=tuple(when)),
@@ -21879,8 +21872,8 @@ class App:
         history = self.recent
         assert history
         orders = [("file", AS_IN_FILE), ("name", BY_NAME_2)] + [("recent", RECENTLY_USED_FIRST)] * history.on
-        other = [(CLEAR, FORGET_RECENT_HOSTS)] * any(history.all_hosts(history.raw).values()) + \
-            ([(OFF, TURN_HISTORY_OFF)] if history.on else [(ON_WORD, TURN_HISTORY)])
+        other = [("clear", FORGET_RECENT_HOSTS)] * any(history.all_hosts(history.raw).values()) + \
+            ([("off", TURN_HISTORY_OFF)] if history.on else [("on", TURN_HISTORY)])
         keep = SSHCFG_KEEPS_WHICH_HOSTS.format(path=tilde(history.path)) if history.on else \
             HISTORY_IS_OFF_SO_SSHCFG
         picked = self.choose(ORDER, [label for _, label in orders + other],
@@ -21952,7 +21945,7 @@ class App:
                     ("history", REMEMBER_RECENT_HOSTS, [(YES if history.on else NO, curses.A_BOLD)],
                      WHICH_HOSTS_YOU_CONNECT.format(path=tilde(history.path)))]
                 items = [Item([(pad(label, LABEL - 1) + " ", 0), *([(value, 0)] if isinstance(value, str) else value)], "", label, help,
-                              tail=[(OFF_FOR_NOW, self.warn)] if key == "mouse" and self.no_mouse else "")
+                              tail=[(OFF_FOR_NOW, self.warn), (Detail(BY_NO_MOUSE), self.warn)] if key == "mouse" and self.no_mouse else "")
                          for key, label, value, help in rows]
 
                 def paint(item: Item | None) -> tuple[int, int, int, int]:
@@ -21970,7 +21963,7 @@ class App:
                     continue
                 key = rows[at][0]
                 if key == "history":
-                    self.switch_history(OFF if history.on else ON_WORD)
+                    self.switch_history("off" if history.on else "on")
                 elif key in ("mouse", "wheel"):
                     on = not own.get(key) or key == "mouse" and self.no_mouse
                     self.no_mouse = self.no_mouse and key != "mouse"
@@ -22990,24 +22983,24 @@ class App:
             "run": (RUN_IT, WHEN_ITS_DONE_YOU_SEE),
             "browse": (BROWSE_FILES, LS_AND_CD_LOOK_AROUND),
             "forward": (OPEN_FORWARDS, THEY_STAY_OPEN_UNTIL)}[way.do]
-        rows.append((GO, Item([(start, curses.A_BOLD)], "", start,
+        rows.append(("go", Item([(start, curses.A_BOLD)], "", start,
                                 LOGS_IN.format(it=' '.join([ways.alias, *how]), then=then))))
 
         own = now.get("remotecommand", ["none"])[0]
         ports = [f"{k.replace('forward', '')} {v}" for k in FORWARDS for v in now.get(k, [])]
         for do, label, extra, help in (
-                (CONNECT_WORD, CONNECT_AS_USUAL, "",
+                ("connect", CONNECT_AS_USUAL, "",
                  SHELL_ON_SERVER if own == "none" else RUNS_THATS_IN_CONFIG.format(own=own)),
-                (RUN, RUN_ONE_COMMAND, way.command, RUNS_ONE_COMMAND_ON_SERVER),
-                (BROWSE, BROWSE_FILES, "", STARTS_SFTP_TO_LOOK_AROUND),
-                (FORWARD_WORD, ONLY_ITS_FORWARDS, "", NO_SHELL_ONLY_FORWARDS + (
+                ("run", RUN_ONE_COMMAND, way.command, RUNS_ONE_COMMAND_ON_SERVER),
+                ("browse", BROWSE_FILES, "", STARTS_SFTP_TO_LOOK_AROUND),
+                ("forward", ONLY_ITS_FORWARDS, "", NO_SHELL_ONLY_FORWARDS + (
                     IN_CONFIG.format(ports=', '.join(ports)) if ports else
                     "" if self.has_forwards(ways) else CONFIG_HAS_NONE))):
             on = way.do == do
             text: Text = [(f"({'*' if on else ' '}) {label}", 0), (f"  {extra}" * (on and bool(extra)), curses.A_BOLD)]
-            rows.append((DO_DO.format(do=do), Item(text, WHAT_TO_DO, label, help)))
+            rows.append((f"do:{do}", Item(text, WHAT_TO_DO, label, help)))
         if way.do == "run":
-            rows.append((TERMINAL, Item(NEEDS_TERMINAL.format(n='*' if way.terminal else ' '), WHAT_TO_DO,
+            rows.append(("terminal", Item(NEEDS_TERMINAL.format(n='*' if way.terminal else ' '), WHAT_TO_DO,
                                           NEEDS_TERMINAL_2, FOR_COMMANDS_THAT_FILL_SCREEN)))
 
         def setting(name: str, label: str, chosen: str, config: str, help: str) -> None:
