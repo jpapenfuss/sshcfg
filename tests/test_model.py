@@ -20,6 +20,18 @@ class LineTests(unittest.TestCase):
     def test_raw_keys_keep_hash_and_quotes(self):
         self.assertEqual(m.parse_line('RemoteCommand "a b" # c\n').value, '"a b" # c')
 
+    def test_commands_and_jumps_start_after_every_equals(self):
+        # ssh skips all of them there, not just the one a separator has
+        for raw, sep, value in (("ProxyCommand ==echo hi\n", " ==", "echo hi"), ("RemoteCommand = =tmux\n", " = =", "tmux"),
+                                ("LocalCommand\t=\t= =x\r\n", "\t=\t= =", "x"), ("ProxyJump = = j # c\n", " = = ", "j"),
+                                ("KnownHostsCommand==/bin/x =y\n", "==", "/bin/x =y"), ("ProxyCommand = = \n", " = = ", ""),
+                                ('ProxyCommand "=x"\n', " ", '"=x"'), ("VersionAddendum ==x\n", " =", "=x"),
+                                ("User ==x\n", " =", "=x")):
+            ln = m.parse_line(raw)
+            self.assertEqual((ln.sep, ln.value), (sep, value), raw)
+            self.assertEqual(ln.indent + ln.keyword + ln.sep + ln.value + ln.trail + ln.eol, raw)
+        self.assertEqual(m.parse_line("ProxyCommand ==a\n").with_value("b").raw, "ProxyCommand ==b\n")
+
     def test_whitespace_the_way_ssh_sees_it(self):
         # only spaces and tabs split arguments, and ssh trims the line before it looks at a backslash
         for raw, want in (("SendEnv a\fb\vc d\n", ["a\fb\vc", "d"]), ("SendEnv a \f\n", ["a"]),
@@ -116,6 +128,26 @@ class DocumentTests(unittest.TestCase):
     def test_lineno_uses_identity(self):
         d = doc("Host a\n  Port 22\nHost b\n  Port 22\n")
         self.assertEqual(d.lineno(d.blocks()[2].options[0]), 4)
+
+    def test_lineno_from_a_block(self):
+        d = doc("Host a\n  Port 22\nHost b\n  Port 22\n")
+        a, b = d.blocks()[1:]
+        self.assertEqual(d.lineno(b.options[0], b.first), 4)
+        self.assertEqual(d.lineno(a.options[0], b.first), 2)  # a stale block, still found
+        with self.assertRaises(ValueError):
+            d.lineno(m.parse_line("  Port 22\n"), b.first)
+
+    def test_an_edit_of_every_host_is_quick(self):
+        # each one used to look for its lines from the top of the file: 20 s for these on a slow machine
+        text = "".join(f"# host {n}\nHost h{n}\n  HostName 10.0.0.1\n  User u\n  IdentityFile ~/.ssh/k\n\n" for n in range(12000))
+        for key, values in (("User", []), ("User", ["v"]), ("IdentityFile", ["~/.ssh/new"])):
+            d = doc(text)
+            blocks = d.blocks()
+            start = time.monotonic()
+            for b in reversed(blocks[1:]):  # bottom up, the way a bulk edit goes
+                m.set_values(d, b, key, values)
+            self.assertLess(time.monotonic() - start, 3, key)
+            self.assertEqual({tuple(m.get_values(b, key)) for b in d.blocks()[1:]}, {tuple(values)})
 
 
 

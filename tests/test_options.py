@@ -119,6 +119,22 @@ class RealSshTests(unittest.TestCase):
             real = next(ln.split()[1].split(",") for ln in run.stdout.splitlines() if ln.startswith("ciphers "))
             self.assertEqual(m.algorithms_used(value, own, known), real, value)
 
+    def test_a_question_mark_is_a_wildcard_too(self):
+        own, known = ["ssh-ed25519", "rsa-sha2-512"], ["ssh-ed25519", "rsa-sha2-512", "ssh-rsa", "ssh-dss"]
+        for value, want in (("ssh-ed2551?", ["ssh-ed25519"]), ("+ssh-r?a", own + ["ssh-rsa"]), ("^ssh-?s?", ["ssh-rsa", "ssh-dss"] + own),
+                            ("-rsa-sha2-51?", ["ssh-ed25519"]), ("ssh-???,nosuch", ["ssh-rsa", "ssh-dss", "nosuch"])):
+            self.assertEqual(m.algorithms_used(value, own, known), want, value)
+
+    @since(8, 0)
+    def test_a_question_mark_the_way_ssh_reads_it(self):
+        known, own = m.ssh_algorithms("hostkeyalgorithms")
+        if "ssh-ed25519" not in known:
+            self.skipTest("ssh -Q doesn't work")
+        for value in ("ssh-ed2551?", "+ssh-ed2551?"):
+            run = m._ssh_g(["-F", "/dev/null", "-o", f"HostKeyAlgorithms={value}", "--", "127.0.0.1"])
+            real = next(ln.split()[1].split(",") for ln in run.stdout.splitlines() if ln.startswith("hostkeyalgorithms "))
+            self.assertEqual(m.algorithms_used(value, own, known), real, value)
+
 
 class DataTests(unittest.TestCase):
     def test_times(self):

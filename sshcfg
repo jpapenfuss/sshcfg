@@ -53,6 +53,8 @@ VERSION = "0.1.1"
 
 # ssh hands these the rest of the line untouched, quotes and # included
 RAW_KEYS = {"remotecommand", "proxycommand", "localcommand", "knownhostscommand", "versionaddendum"}
+# and for these it skips every = in front, not just the one that separates
+EQUALS_KEYS = RAW_KEYS - {"versionaddendum"} | {"proxyjump"}
 
 # what ssh takes for whitespace depends on where: around the keyword, between arguments, and at the end of a line
 _WS, _GAP, _TAIL = " \t\r", " \t", " \t\r\f"
@@ -158,10 +160,14 @@ def parse_line(raw: str) -> Line:
         return Line(raw, "comment" if stripped.startswith("#") else "option", indent, eol=eol)
     indent, keyword, sep, rest = match.groups()
     key = keyword.replace('"', "").lower()
+    if key in EQUALS_KEYS:
+        more = len(rest) - len(rest.lstrip(_WS + "="))
+        sep, rest = sep + rest[:more], rest[more:]
+    tail = rest
     rest = rest.rstrip(_TAIL)  # first, a backslash at the end doesn't save the space behind it
     end = len(rest) if key in RAW_KEYS else _scan(rest)[1]
     kind = "header" if key in ("host", "match") else "option"
-    return Line(raw, kind, indent, keyword, sep, rest[:end], match[4][end:], eol)
+    return Line(raw, kind, indent, keyword, sep, rest[:end], tail[end:], eol)
 
 
 def _top_of(lines: list[Line], start: int, low: int = 0) -> int:
@@ -226,9 +232,18 @@ class Document:
         """The comments the file starts with."""
         return " ".join(ln.raw for ln in takewhile(lambda ln: ln.kind != "option" and ln.kind != "header", self.lines))
 
-    def lineno(self, line: Line) -> int:
-        """Line number, from 1. ValueError if it's not in here, so a line from before an edit may fail."""
-        return self.lines.index(line) + 1  # lines compare by identity
+    def lineno(self, line: Line, near: int = 0) -> int:
+        """Line number, from 1. ValueError if it's not in here, so a line from before an edit may fail.
+
+        near is an index it isn't above, for a caller that knows the block. Looking from the top of a big file for
+        every line of a bulk edit takes seconds.
+        """
+        try:
+            return self.lines.index(line, near) + 1  # lines compare by identity
+        except ValueError:
+            if not near:
+                raise
+            return self.lines.index(line) + 1  # a stale block, it moved up
 
     def blocks(self) -> list[Block]:
         """The preamble, then one per Host or Match. Block 0 is always the preamble, even if empty."""
@@ -604,6 +619,7 @@ GONE = {
 
 def describe(name: str) -> str:
     """What an option does, whether or not it has a row in the form."""
+    name = name.replace('"', "")  # ssh doesn't see them either
     key = name.lower()
     if key in FIELD:
         return FIELD[key].help
@@ -687,7 +703,7 @@ def _time(text: str) -> str:
 
 def _x11_time(text: str) -> str:
     """How long X11 forwarding takes new windows."""
-    return "no limit" if read_time(text) == 0 else "as if it wasn't there" if text.lower() == "none" else _time(text)
+    return "no limit" if read_time(text) == 0 else "as if it wasn't there" if text == "none" else _time(text)
 
 
 def _idle(text: str) -> str:
@@ -707,8 +723,9 @@ def _rekey(text: str) -> str:
         raise ValueError("This takes an amount with K, M or G, like 1G, and maybe a time behind it: 1G 1h")
     much = "as often as the cipher needs"
     if match:
-        amount = float(match[1]) * 2 ** (10 * " kmgt".index(match[2].lower() or " "))
-        if amount > 2 ** 63:
+        # whole numbers stay whole, a float can't tell the last one ssh counts to from the first it doesn't
+        amount = (int(match[1]) if match[1].isdigit() else float(match[1])) * 2 ** (10 * " kmgt".index(match[2].lower() or " "))
+        if amount >= 2 ** 63:
             raise ValueError("That's more than ssh can count. 1G is common")
         if 0 < amount < 16:
             raise ValueError("The amount has to be 16 bytes or more. You probably want a G behind it")
@@ -724,8 +741,10 @@ def _rekey(text: str) -> str:
 
 def _interval(text: str) -> str:
     """ObscureKeystrokeTiming's interval:80."""
-    if text.lower() in ("true", "false"):
-        return "the same as " + {"true": "yes", "false": "no"}[text.lower()]
+    if text in ("true", "false"):  # like yes and no, only in lowercase
+        return "the same as " + {"true": "yes", "false": "no"}[text]
+    if text != text.lower() and (text.lower() in ("yes", "no", "true", "false") or text.lower().startswith("interval:")):
+        raise ValueError(f"ssh only takes this in lowercase: {text.lower()}")
     match = re.fullmatch(r"interval:([0-9]+)", text)
     if not match or not 1 <= int(match[1]) <= 1000:
         raise ValueError("This takes interval: and 1 to 1000 milliseconds, like interval:80")
@@ -774,7 +793,7 @@ def _address(text: str) -> str:
 
 def _domain(text: str) -> str:
     """One of CanonicalDomains."""
-    if text == "none":
+    if text.lower() == "none":
         return "no domains, the default"
     if text[:1] and not re.match("[A-Za-z0-9_]", text):
         raise ValueError("A domain starts with a letter or a number")
@@ -956,7 +975,7 @@ WIDGETS = {
     "localcommand": Widget(shape="rest"),
     "logverbose": Widget(_one_word, shape=","),
     "numberofpasswordprompts": Widget(_number("try", many="tries")),
-    "obscurekeystroketiming": Widget(_interval, (("interval:", "steady, at a pace you choose"),)),
+    "obscurekeystroketiming": Widget(_interval, (("interval:", "steady, at a pace you choose"),), exact=True),
     "permitremoteopen": Widget(_open, (("any", "wherever it wants, the default"), ("none", "nowhere")), " "),
     "pkcs11provider": Widget(_path(full=True, fills=""), (("none", "don't use one, the default"),), path="full", look=(
         "/usr/lib/ssh-keychain.dylib", "/opt/homebrew/lib/opensc-pkcs11.so", "/usr/local/lib/opensc-pkcs11.so",
@@ -1075,7 +1094,7 @@ def algorithms_used(value: str, own: list[str], known: list[str]) -> list[str]:
         return own
     if sign == "-":
         return [n for n in own if not host_matches(names, n)]
-    named = [n for name in names for n in ([k for k in known if host_matches([name], k)] if "*" in name else [name])]
+    named = [n for name in names for n in ([k for k in known if host_matches([name], k)] if "*" in name or "?" in name else [name])]
     return list(dict.fromkeys({"+": own + named, "^": named + own}.get(sign, named)))
 
 
@@ -1152,20 +1171,40 @@ def _next_top(doc: Document, block: Block) -> Line | None:
     return None if i is None else doc.lines[_top_of(doc.lines, i, block.end)]
 
 
-def _keep_apart(doc: Document, top: Line | None) -> None:
+def _keep_apart(doc: Document, top: Line | None, near: int = 0) -> None:
     """Put a blank line above top, a block's first line, if there's a comment right there now.
 
-    With the option between them gone, that comment would pass for the next host's and go with it.
+    With the option between them gone, that comment would pass for the next host's and go with it. near is for
+    Document.lineno().
     """
-    i = doc.lineno(top) - 1 if top else 0
+    i = doc.lineno(top, near) - 1 if top else 0
     header = next((n for n in range(i, len(doc.lines)) if doc.lines[n].kind == "header"), i)
     if i and _top_of(doc.lines, header) < i:
         doc.lines.insert(i, parse_line(doc.eol))
 
 
-def _put_value(doc: Document, line: Line, value: str) -> None:
-    """Rewrite one line's value where it stands, verbatim."""
-    i, new = doc.lineno(line) - 1, line.with_value(value)
+def _in_order(old: list[str], new: list[str]) -> dict[int, int]:
+    """The most of old that can stay where it is to end up as new: index in old to index in new, earliest first."""
+    # longest common subsequence. These are a handful of values, the table is tiny
+    most = [[0] * (len(new) + 1) for _ in range(len(old) + 1)]
+    for i in reversed(range(len(old))):
+        for j in reversed(range(len(new))):
+            most[i][j] = most[i + 1][j + 1] + 1 if old[i] == new[j] else max(most[i + 1][j], most[i][j + 1])
+    out, i, j = {}, 0, 0
+    while i < len(old) and j < len(new):
+        if old[i] == new[j]:
+            out[i] = j
+            i, j = i + 1, j + 1
+        elif most[i + 1][j] >= most[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
+def _put_value(doc: Document, line: Line, value: str, near: int = 0) -> None:
+    """Rewrite one line's value where it stands, verbatim. near is for Document.lineno()."""
+    i, new = doc.lineno(line, near) - 1, line.with_value(value)
     if line.key == "proxyjump" and value.lower() == "none" and new.trail.strip():
         # with a comment behind it ssh takes none for a jump host's name
         new = parse_line(new.indent + new.keyword + new.sep + value + new.eol)
@@ -1176,7 +1215,10 @@ def _put_value(doc: Document, line: Line, value: str) -> None:
 
 
 def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None:
-    """Replace an option's values. An empty list unsets it. They come unquoted, unless its syntax is verbatim."""
+    """Replace an option's values. An empty list unsets it. They come unquoted, unless its syntax is verbatim.
+
+    With a line per value, the lines end up in the order of values.
+    """
     name = FIELD[key.lower()].name if key.lower() in FIELD else key  # an old ssh may only know the old one
     key = option_key(key)
     syntax, repeat = _rules(key)
@@ -1189,31 +1231,43 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
     at, top = block.end, _next_top(doc, block)
 
     if repeat == "lines":
-        todo = list(values)
-        for line in lines:
-            i = doc.lineno(line) - 1
-            value = _decode(line, syntax)
-            if value in todo:
-                todo.remove(value)
-                at = i + 1
+        # order counts, ssh tries keys in it. So keep the most lines that are in the order asked for already, and
+        # move or write the rest around them
+        kept = _in_order([_decode(ln, syntax) for ln in lines], values)
+        spare = [ln for n, ln in enumerate(lines) if n not in kept]
+
+        def put(where: int, some: list[str]) -> None:
+            """New lines in front of index where. One that only moves keeps its spelling and its comment."""
+            for n, value in enumerate(some):
+                moved = next((ln for ln in spare if _decode(ln, syntax) == value), None)
+                if moved:
+                    spare.remove(moved)
+                _insert(doc, where + n, moved.raw.rstrip("\r\n") if moved else f"{indent}{name} {encode(value)}")
+
+        done, slot = 0, None
+        for n, line in enumerate(lines):
+            i = doc.lineno(line, block.first) - 1
+            if n in kept:
+                ahead = values[done:kept[n]]
+                put(i if slot is None else slot, ahead)
+                done, slot, at = kept[n] + 1, None, i + len(ahead) + 1
             else:
                 # keep the slot, new values go where the old ones were
                 del doc.lines[i]
-                at = i
-        for n, value in enumerate(todo):
-            _insert(doc, at + n, f"{indent}{name} {encode(value)}")
-        _keep_apart(doc, top)
+                slot = at = i
+        put(at, values[done:])
+        _keep_apart(doc, top, block.first)
         return
 
     text = " ".join(map(encode, values))
     if values and lines:
-        _put_value(doc, lines[0], text)
+        _put_value(doc, lines[0], text, block.first)
     elif values:
         _insert(doc, at, f"{indent}{name} {text}")
     else:
         for line in lines:
-            del doc.lines[doc.lineno(line) - 1]
-        _keep_apart(doc, top)
+            del doc.lines[doc.lineno(line, block.first) - 1]
+        _keep_apart(doc, top, block.first)
 
 
 def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> None:
@@ -1224,9 +1278,9 @@ def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> 
     lines = [ln for ln in block.options if ln.key == option_key(key)]
     if n == len(lines):
         name = FIELD[key.lower()].name if key.lower() in FIELD else key
-        _insert(doc, doc.lineno(lines[-1]) if lines else block.end, f"{_indent(block)}{name} {value}")
+        _insert(doc, doc.lineno(lines[-1], block.first) if lines else block.end, f"{_indent(block)}{name} {value}")
         return
-    _put_value(doc, lines[n], value)
+    _put_value(doc, lines[n], value, block.first)
 
 
 # --- host blocks ---
@@ -4967,6 +5021,8 @@ def check_value(key: str, value: str) -> str | None:
     """What's wrong with a value that ssh -G lets through but can't work. None if it's fine."""
     if "\n" in value or "\r" in value:
         return "can't contain a line break"
+    if option_key(key) in EQUALS_KEYS and value.startswith("="):
+        return "can't start with =, ssh would leave that out"
     if key.lower() in ("hostname", "user") and value:
         if value.startswith("-"):
             return "can't start with -"

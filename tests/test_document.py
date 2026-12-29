@@ -72,6 +72,33 @@ class LineTests(unittest.TestCase):
         m.set_values(d, d.blocks()[1], "identityfile", ["/2"])
         self.assertEqual(d.to_bytes(), b"Host a\n# mine\n  IdentityFile /2\nHost b\n")
 
+    def test_one_line_per_value_ends_up_in_the_order_asked(self):
+        # ssh tries keys in file order, so the order is the caller's to choose
+        text = "Host a\n  IdentityFile ~/.ssh/one # old\n  User x\n  IdentityFile  ~/.ssh/two\n"
+        one, user, two = text.splitlines(True)[1:]
+        for values, want in (
+                (["~/.ssh/two", "~/.ssh/one"], user + two + one),
+                (["~/.ssh/new", "~/.ssh/two"], "  IdentityFile ~/.ssh/new\n" + user + two),
+                (["~/.ssh/new", "~/.ssh/one", "~/.ssh/two"], "  IdentityFile ~/.ssh/new\n" + one + user + two),
+                (["~/.ssh/one", "~/.ssh/new", "~/.ssh/two"], one + user + "  IdentityFile ~/.ssh/new\n" + two),
+                (["~/.ssh/one", "~/.ssh/new"], one + user + "  IdentityFile ~/.ssh/new\n"),
+                (["~/.ssh/two", "~/.ssh/new", "~/.ssh/one"], user + two + "  IdentityFile ~/.ssh/new\n" + one)):
+            with self.subTest(values):
+                d = doc(text)
+                m.set_values(d, d.blocks()[1], "IdentityFile", values)
+                self.assertEqual(m.get_values(d.blocks()[1], "IdentityFile"), values)
+                self.assertEqual(d.to_bytes().decode(), "Host a\n" + want)
+
+    def test_a_moved_line_gets_a_line_ending(self):
+        d = doc("Host a\r\n  SendEnv A\r\n  SendEnv B")
+        m.set_values(d, d.blocks()[1], "SendEnv", ["B", "A"])
+        self.assertEqual(d.to_bytes(), b"Host a\r\n  SendEnv B\r\n  SendEnv A\r\n")
+
+    def test_the_same_value_twice(self):
+        d = doc("Host a\n  SendEnv A\n  SendEnv B # b\n  SendEnv A # again\n")
+        m.set_values(d, d.blocks()[1], "SendEnv", ["B", "A", "A"])
+        self.assertEqual(d.to_bytes().decode(), "Host a\n  SendEnv B # b\n  SendEnv A # again\n  SendEnv A\n")
+
     def test_odd_names_already_there_dont_block_a_rename(self):
         d = doc("Host web git@x\n")
         m.set_patterns(d, d.blocks()[1], ["git@x"])
@@ -281,6 +308,8 @@ class Fuzz:
             many = not field or field.repeat
             new = [v for v in rng.sample(VALUES[name], rng.randrange(3)) if v not in old]
             values = keep + new if many else new[:1]
+            if many and self.some(0, 1):
+                rng.shuffle(values)  # the order is the caller's
             m.set_values(d, block, name, values)
             return op, {ln for ln in block.options if ln.key == name.lower()}, alias, {name.lower(): values}
         line = rng.choice([ln for ln in block.options if ln.key != "include"] or [None])
