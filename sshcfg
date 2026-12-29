@@ -14751,9 +14751,11 @@ class App:
             if not self.marked():
                 self.marks.clear()
             self.marks |= ours
-            far = sum(bool(self.locked(r.doc)) for r in rows)
+            # hosts, shared settings in those files have a row too
+            far = len({self.mark_of(r) for r in rows if r.alias and self.locked(r.doc)})
             self.message(f"Marked {count_hosts(len(ours))}." + (
-                f" Not the {far} from files that are read-only here." if far else ""), good=True)
+                f" {count_hosts(far)} " + ("isn't, its file is" if far == 1 else "aren't, their files are") +
+                " read-only here." if far else ""), good=True)
 
     def unmark(self, rows: list[Row]) -> None:
         """Drop all marks. rows are the ones that had one, only for the message."""

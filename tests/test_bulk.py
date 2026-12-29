@@ -96,12 +96,17 @@ class MarkTests(BulkCase):
         inc = write(os.path.join(self.home, "work"), "Host far\n  User x\n", 0o400)
         t = self.marked("*", f"Include {inc}\n\n" + HOSTS)
         t.wait_for("5 marked")
-        self.assertIn("1 from files that are read-only", t.screen())
+        self.assertIn("Marked 5 hosts. 1 host isn't, its file is read-only here.", t.screen())
         self.pick(t, "far", " ")
         t.wait_for("read-only here")
         self.pick(t, "*.lab", " ")
         t.wait_for("Only single hosts")
         self.assertIn("5 marked", t.redraw())
+
+    def test_counts_hosts_we_cannot_edit_not_rows(self):
+        inc = write(os.path.join(self.home, "work"), "Host far1\n\nHost far2\n\nHost far*\n  User x\n", 0o400)
+        t = self.marked("*", f"Include {inc}\n\n" + HOSTS)
+        t.wait_for("Marked 5 hosts. 2 hosts aren't, their files are read-only here.")
 
     def test_enter_connects_to_the_highlighted_one(self):
         t = self.marked("  ")
