@@ -5445,6 +5445,7 @@ class Ways:
         self.commands = bool(agreed)
         self.plans: dict[Way, Plan] = {}
         self.why = ""  # why there's no asking ssh
+        self.refused = False  # it's because ssh won't run the plain command, another way may be fine
         self.now: dict[str, list[str]] = {}  # what ssh -G says without any changes
         self.usual: dict[str, list[str]] = {}  # and without a config
         self.quiet: list[Line] | None = None  # see way_quiet()
@@ -5469,7 +5470,7 @@ class Ways:
         except NotChecked as e:
             self.why = str(e)
         except Rejected as e:
-            self.why = f"it says: {e.args[0].text}"
+            self.why, self.refused = f"it says: {e.args[0].text.rstrip('.')}", True
         # without the config ssh wouldn't look the full name up, and an include we can't read may have more
         if whole and not notes and not spaced and not any(ln.key in CANONICAL for ln in lines):
             self.quiet = way_quiet(whole or doc, sources, alias, {*self.now, *self.usual})
@@ -5515,10 +5516,11 @@ class Ways:
             try:
                 self.plans[way] = self.work_out(way)
             except Rejected as e:
-                self.plans[way] = Plan(self.args(way, way_options(way, self.now)), [], e.args[0].text)
+                if not self.refused:  # or it's the same refusal again
+                    self.plans[way] = Plan(self.args(way, way_options(way, self.now)), [], e.args[0].text)
             except NotChecked as e:
                 self.why = str(e)
-        if self.why:
+        if self.why and not (self.refused and way in self.plans):
             blind = {"controlpath": ["maybe"], "remotecommand": ["maybe"]}  # these do no harm if there isn't one
             notes = [f"ssh couldn't check this, {self.why}. The config may have a say in it."] * (way != Way())
             notes += ["Keys from the config get offered too."] * bool(way.key)
@@ -5540,13 +5542,18 @@ class Ways:
     def work_out(self, way: Way) -> Plan:
         """plan(), when ssh does answer. Raises Rejected or NotChecked."""
         if way == Way():
+            if self.refused:
+                raise Rejected(Problem(None, self.why))
             self.no_circle(self.now)
             return Plan(self.args(way, []))
         first = Way(user=way.user, jump=way.jump)
-        start = self.ask(first, way_options(first, {})) if first != Way() else self.now
-        clear = way_overrides(way, start).get("clearallforwardings")
-        if clear:  # or it says nothing about the forwards we're letting back in
-            start = {**self.ask(first, ["-o", clear] + way_options(first, {})), "clearallforwardings": ["yes"]}
+        if self.refused:
+            start = self.cured(way)
+        else:
+            start = self.ask(first, way_options(first, {})) if first != Way() else self.now
+            clear = way_overrides(way, start).get("clearallforwardings")
+            if clear:  # or it says nothing about the forwards we're letting back in
+                start = {**self.ask(first, ["-o", clear] + way_options(first, {})), "clearallforwardings": ["yes"]}
         options = way_options(way, start)
         got, notes = self.ask(way, options), []
         self.no_circle(got)
@@ -5560,6 +5567,22 @@ class Ways:
             others = few([os.path.basename(p) for p in self.offered(got) if p not in (way.key, *certs.values())])
             notes.append(f"ssh also offers {others}, from the config. sshcfg can't leave that out for this host.")
         return Plan(self.args(way, options), notes)
+
+    def cured(self, way: Way) -> dict[str, list[str]]:
+        """What to start from when ssh refuses the plain command: its answer once all that way may switch off is off.
+        What it can't do without counts as set in the config, so it stays off. Rejected if ssh refuses that too."""
+        every = {"controlpath": ["yes"], "remotecommand": ["yes"], "requesttty": ["yes"],
+                 "forkafterauthentication": ["yes"], "sessiontype": ["none"]}
+        start = self.ask(way, way_options(way, every))
+        for key in way_overrides(way, every):
+            try:  # with this one left alone ssh says what the config has for it, if it still answers
+                real = self.ask(way, way_options(way, {k: v for k, v in every.items() if k != key})).get(key)
+            except Rejected:
+                real = every[key]
+            start.pop(key, None)
+            if real:
+                start[key] = real
+        return start
 
     @staticmethod
     def certificates(way: Way, got: dict[str, list[str]]) -> dict[str, str]:

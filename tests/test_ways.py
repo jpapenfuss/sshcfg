@@ -225,6 +225,21 @@ class CommandTests(WaysCase):
         with mock.patch.dict(os.environ, PATH=self.dir):
             self.assertIn("can't run ssh", self.ways(CONFIG).plan(m.Way(user="root")).notes[0])
 
+    @since(8, 7)
+    def test_ssh_refuses_the_plain_command_but_not_this_one(self):
+        text = "Host web1\n  IdentityFile ~/.ssh/id_work\n  ForkAfterAuthentication yes\n"
+        args, got = self.result(text, m.Way(do="run", command="id", key=self.new))
+        self.assertEqual((got["identityfile"], got["forkafterauthentication"]), ([self.new], ["no"]))
+        args, got = self.result(text, m.Way(do="run", command="id"))
+        self.assertEqual(args, ["ssh", "-F", self.config, "-o", "ForkAfterAuthentication=no", "--", "web1", "id"])
+        # nothing about this one stops the fork, so ssh still can't say
+        ways = self.ways(text)
+        plan = ways.plan(m.Way(user="root"))
+        self.assertEqual(plan.notes, ["ssh couldn't check this, it says: Cannot fork into background without a command "
+                                      "to execute. The config may have a say in it."])
+        self.assertEqual((plan.args, plan.error), (["ssh", "-F", self.config, "-l", "root", "-o", "ControlPath=none", "--", "web1"], ""))
+        self.assertEqual(ways.plan(m.Way()), m.Plan(["ssh", "-F", self.config, "--", "web1"]))
+
     def sftp(self, args: list[str]) -> list[str]:
         """The ssh command sftp makes of it."""
         stub = write(os.path.join(self.dir, "stub"), '#!/bin/sh\nprintf "%s\\0" "$@" >&2\n', 0o700)
