@@ -11102,20 +11102,24 @@ def pad(text: str, width: int) -> str:
     """Exactly width cells, cleaned. Ends in a ~ if it had to be cut."""
     text = clean(text)
     if cells(text) > width:
-        text = fit(text, width - 1) + "~"
+        text = fit(text, width - 1) + "~" * (width > 0)
     return text + " " * (width - cells(text))
 
 
 def wrap(text: str, width: int) -> list[str]:
     """Cleaned and split into lines of at most width cells, at spaces if it can. At least one line, even if empty.
 
-    All spaces stay, so a config line reads as it is. With wide characters it breaks anywhere.
+    All spaces stay, so a config line reads as it is. The one it breaks at hangs off the end, a cell past width.
+    With wide characters it breaks anywhere.
     """
-    text = clean(text)
+    text, width = clean(text), max(width, 1)
     if text.isascii() or all(cells(c) < 2 for c in text):
         out = [""]
         for line in textwrap.wrap(text, width, drop_whitespace=False):
-            if out[-1] and line[0] == " " != line[1:2]:  # the space we broke at, hang it off the end
+            while out[-1] and line and not cells(line[0]):  # textwrap counts characters, a mark belongs to its letter
+                out[-1] += line[0]
+                line = line[1:]
+            if out[-1] and line[:1] == " " != line[1:2]:  # the space we broke at, hang it off the end
                 out[-1] += " "
                 line = line[1:]
             out += [line] if line else []
@@ -11165,7 +11169,9 @@ def cut_start(text: str, width: int) -> str:
     text = clean(text)
     if cells(text) <= width:
         return text
-    while cells(text) >= width:
+    if width < 1:
+        return ""
+    while cells(text) >= width or text and not cells(text[0]):  # no mark without its letter either
         text = text[1:]
     return "~" + text
 
@@ -11607,7 +11613,7 @@ class App:
         return [d for d in docs.values() if d is not self.doc]
 
     def far_jumpers(self, alias: str) -> list[tuple[Document, Block]]:
-        """Blocks in other files that jump through a host of this one. None if another file has a host by that name."""
+        """Blocks in other files that jump through a host of this one. Empty if another file has a host by that name."""
         if alias in self.other_names():
             return []
         return [(d, b) for d in self.other_files() for b in jumpers(d, alias)]
