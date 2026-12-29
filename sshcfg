@@ -604,6 +604,7 @@ GONE = {
 
 def describe(name: str) -> str:
     """What an option does, whether or not it has a row in the form."""
+    name = name.replace('"', "")  # ssh doesn't see them either
     key = name.lower()
     if key in FIELD:
         return FIELD[key].help
