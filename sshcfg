@@ -11993,9 +11993,12 @@ class App:
         return ""
 
     def noticed(self, button: int, x: int, y: int, up: bool) -> None:
-        """Note down what the mouse did, if it's something we use. That's the left button and the wheel, with no key held."""
+        """Note down what the mouse did, if it's something we use. That's the left button and the wheel, with no key held.
+
+        The old way doesn't say which button they let go of, it sends 3 for any.
+        """
         self.moused = time.monotonic()
-        what: str | int | None = {64: WHEEL_UP, 65: WHEEL_DOWN}.get(button) or ("up" if up else "down" if button == 0 else None)
+        what: str | int | None = {64: WHEEL_UP, 65: WHEEL_DOWN}.get(button) or ("up" if up and button in (0, 3) else "down" if button == 0 else None)
         self.event = (what, y, x) if what and self.mouse else None
 
     def code(self, code: str = "") -> Press:
