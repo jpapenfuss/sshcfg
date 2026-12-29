@@ -20011,8 +20011,9 @@ class App:
         ways, way, at = Ways(saved, self.config_arg, row.alias, self.trust(data, read_document)), Way(), 0
         with self.layer():
             while True:
-                with suppress(OSError):  # ssh -G reads it again for every new plan
-                    ways.commands = ways.commands and bool(self.trust(self.config.live(), read_document))
+                if ways.commands and way not in ways.plans:  # ssh -G reads it again for every new plan
+                    with suppress(OSError):
+                        ways.commands = bool(self.trust(self.config.live(), read_document))
                 row = self.way_row(row)
                 plan, keeps = ways.plan(way), bool(self.way_keeps(row, way))
                 rows = self.way_items(ways, way)

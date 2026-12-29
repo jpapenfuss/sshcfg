@@ -461,6 +461,21 @@ class ScreenTests(EditCase):
         t = self.open("Host web1\n  HostName 10.0.0.5\n  IdentityFile none\n")
         self.assertRegex(t.screen(), r"Key +none\b")
 
+    def test_a_command_that_turns_up_later_does_not_run(self):
+        ran, other = os.path.join(self.home, "ran"), os.path.join(self.home, "other")
+        text = f'Match exec "touch {ran}"\n  Compression yes\n' + CONFIG
+        t = self.start(text, "[y/N]")
+        t.send("y\r", "Q quit")
+        self.pick(t, "web1", "w")
+        t.wait_for("another way")
+        self.choose(t, "User", "( ) ops")
+        self.assertNotIn("couldn't check", t.redraw())
+        write(self.config, f'Match exec "touch {other}"\n  Compression yes\n' + text)
+        self.choose(t, "Jump through", "( ) nothing, directly")
+        self.assertIn("ssh couldn't check this, there's a Match exec nobody agreed to run", t.redraw())
+        self.assertTrue(os.path.exists(ran))
+        self.assertFalse(os.path.exists(other))
+
     def test_x_takes_a_choice_back(self):
         t = self.open()
         self.choose(t, "User", "( ) ops")
