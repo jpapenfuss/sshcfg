@@ -1408,7 +1408,9 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None,
             if next((ln.key for ln in other.options if ln.key in (key, RIVAL[key])), key) != key:
                 break  # nothing after this counts
         values = get_values(other, key) if other.index != block.index and applies(other, alias) else []
-        if values and (key not in _NOT_YET or values[0].lower() != "none"):
+        if values and key in _NOT_YET:  # ssh passes over a none, and the next line can be right below it
+            values = next(([_decode(ln, _rules(key)[0])] for ln in other.options if ln.key == key and beats(ln, ln)), [])
+        if values:
             found += values
             places.append(_whence(other))
             if not adds_up(key):
@@ -1421,10 +1423,10 @@ def origins(doc: Document, block: Block, key: str, alias: str | None,
     """The lines inherited() gets its values from, one per block. blocks is relevant()'s, if you have it."""
     found = []
     for other in relevant(doc.blocks(), block, alias) if blocks is None else blocks:
-        first = next((ln for ln in other.options if ln.key in (key, RIVAL.get(key))), None)
+        first = next((ln for ln in other.options if ln.key in (key, RIVAL.get(key)) and beats(ln, ln)), None)  # not a none ssh passes over
         if first and first.key != key:
             break  # the rival wins from here on
-        if first and other.index != block.index and beats(first, first):
+        if first and other.index != block.index:
             found.append(first)
             if not adds_up(key):
                 break

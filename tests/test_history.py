@@ -74,6 +74,15 @@ class WordsTests(unittest.TestCase):
             values = [v for ln in m.origins(d, block, key, "web1") for v in [m._decode(ln, m._rules(key)[0])]]
             self.assertEqual(values, m.inherited(d, block, key, "web1")[0], key)
 
+    def test_a_none_that_ssh_passes_over(self):
+        for key in ("ConnectTimeout", "ServerAliveInterval", "ForwardX11Timeout"):
+            d = doc(f"Host a\n  HostName h\n\nHost a*\n  {key} none\n\nHost *\n  {key} NONE\n  {key} 5\n  {key} 6\n")
+            block = d.blocks()[1]
+            self.assertEqual(m.inherited(d, block, key.lower(), "a"), (["5"], "Defaults"), key)
+            self.assertEqual([ln.raw for ln in m.origins(d, block, key.lower(), "a")], [f"  {key} 5\n"], key)
+        d = doc("Host a\n\nHost *\n  Port none\n  Port 5\n")  # only for those three
+        self.assertEqual(m.inherited(d, d.blocks()[1], "port", "a")[0], ["none"])
+
 
 class HistoryCase(ListCase):
     def port(self, t: Tui, host: str, value: str) -> None:
