@@ -2474,6 +2474,7 @@ class MovePlan:
         more is as for name_lists().
         """
         self.shared = {b.index for b in name_lists(doc.blocks(), more)}
+        self._ends: dict[int, int] | None = None  # end_of()'s
         self.doc, self.parts, self.guests = doc, split_parts(doc), bool(guests)
         if guests:
             self.moving = [replace(p, lines=[self._ours(ln) for ln in p.lines], after=[], group=-1) for p in guests]
@@ -2504,9 +2505,14 @@ class MovePlan:
 
     def end_of(self, group: int) -> int:
         """The place below the last host of a group, -1 for no group. Wildcards there stay below it, or they'd win."""
-        first = next((i + 1 for i, p in enumerate(self.anchors) if p.kind == "heading" and p.group == group), 0)
-        return max([i + 1 for i, p in enumerate(self.anchors) if p.group == group and self._is_host(p) and (
-            group >= 0 or not any(q.kind == "heading" for q in self.anchors[:i]))], default=first)
+        if self._ends is None:  # all of them in one go, the place picker asks for every group
+            self._ends, headed = {}, False
+            for i, p in enumerate(self.anchors):
+                headed = headed or p.kind == "heading"
+                # an empty group ends below its heading. No group is only what's above the first heading
+                if p.kind == "heading" or self._is_host(p) and (p.group >= 0 or not headed):
+                    self._ends[p.group] = i + 1
+        return self._ends.get(group, 0)
 
     def places(self, new: bool = False) -> list[int]:
         """Where they can go. new is for a group of their own, which mustn't swallow the hosts below it."""
