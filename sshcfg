@@ -2630,12 +2630,13 @@ class MovePlan:
         return parts, new
 
 
-def join_group(doc: Document, alias: str, group: int) -> bool:
+def join_group(doc: Document, alias: str, group: int, more: Iterable[str] = ()) -> bool:
     """Move a host that was just added to the end of a group, -1 for above all groups.
 
     False if it had to stay where it is, because something above that group would beat it.
+    more is as for name_lists().
     """
-    plan = MovePlan(doc, {next(b.index for b in doc.blocks() if alias in b.patterns)})
+    plan = MovePlan(doc, {next(b.index for b in doc.blocks() if alias in b.patterns)}, (), more)
     at = plan.end_of(group)
     if at > plan.start:  # it's as far down as it can be
         at = max((n for n in range(plan.start + 1) if plan.group_at(n) == group), default=-1)
@@ -14132,7 +14133,7 @@ class App:
             """Add them, then move them one by one, so they keep their order."""
             change()
             for name in names:
-                if group is not None and not join_group(self.doc, name, group) and group >= 0:
+                if group is not None and not join_group(self.doc, name, group, self.lone_names()) and group >= 0:
                     self.message(f"{name} isn't in {group_titles(self.doc)[group]}: a wildcard or Match above that "
                                  "group could override its settings.")
         return both

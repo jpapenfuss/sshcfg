@@ -47,6 +47,14 @@ class PlaceTests(unittest.TestCase):
         self.assertLess(out.index("Host a\n"), out.index("Host a b"))
         self.assertLess(out.index("Host c"), out.index("Host a\n"))
 
+    def test_a_new_host_goes_above_what_hosts_of_another_file_share(self):
+        text = "#### LAB ####\nHost c\n\nHost x y\n  User u\n\n#### PROD ####\nHost z\n\nHost n\n"
+        for more, above in ((set(), "PROD"), ({"x", "y"}, "Host x y")):
+            d = doc(text)
+            self.assertTrue(m.join_group(d, "n", 0, more))
+            out = "".join(ln.raw for ln in d.lines)
+            self.assertEqual(out[out.index("Host n\n") + 8:].split("\n")[0].strip("# "), above)
+
     def test_no_blank_line_on_top(self):
         d = doc("Host a\n\n#### LAB ####\nHost c\n")
         plan = m.MovePlan(d, {1})
