@@ -38,11 +38,31 @@ class WordsTests(unittest.TestCase):
         for what, before, after, text in (
                 ("adding z", "Host a\n", "Host a\n\nHost z\n", "Added z"),
                 ("deleting a", "Host a\n  Port 1\n", "", "Deleted a"),
-                ("copying a", "Host a\n  Port 1\n", "Host a\n  Port 1\n\nHost b\n  Port 1\n", "Copied a to b"),
+                ("copying a to b", "Host a\n  Port 1\n", "Host a\n  Port 1\n\nHost b\n  Port 1\n", "Copied a to b"),
                 ("removing b", "Host a b\n", "Host a\n", "Removed b, its settings stay for a"),
-                ("renaming a", "Host a\nHost b\n  ProxyJump a\n", "Host z\nHost b\n  ProxyJump z\n",
+                ("renaming a to z", "Host a\nHost b\n  ProxyJump a\n", "Host z\nHost b\n  ProxyJump z\n",
                  "Renamed a to z and updated 1 jump")):
             self.assertEqual(words(what, before, after), text)
+
+    def test_hosts_with_lines_above_that_follow_them(self):
+        shared = "Host web1 db1\n  User x\n\nHost web1\n  Port 1\n\nHost db1\n"
+        for what, before, after, text in (
+                ("renaming web1 to web9", shared, shared.replace("web1", "web9"), "Renamed web1 to web9"),
+                ("renaming gw to gw2", "Host * !gw\n  ProxyJump gw\n\nHost gw\n  Port 1\n",
+                 "Host * !gw2\n  ProxyJump gw2\n\nHost gw2\n  Port 1\n", "Renamed gw to gw2 and updated 1 jump"),
+                ("copying web1 to web2", shared, "Host web1 web2 db1\n  User x\n\nHost web1\n  Port 1\n\nHost web2\n  Port 1\n\n"
+                 "Host db1\n", "Copied web1 to web2"),
+                ("removing b", "Host x b\n  User u\nHost a b\n", "Host x\n  User u\nHost a\n",
+                 "Removed b, its settings stay for x a"),  # it was on both lines
+                ("removing b", "Host * !b\n  User u\nHost a b\n", "Host *\n  User u\nHost a\n",
+                 "Removed b, its settings stay for a")):
+            self.assertEqual(words(what, before, after), text)
+
+    def test_jumps_by_command_count_too(self):
+        for before, text in (("Host a\nHost b\n  ProxyCommand ssh -W %h:%p a\n", "Renamed a to z and updated 1 jump"),
+                             ("Host a\nHost b\n  ProxyJump a\nHost c\n  ProxyCommand ssh -W %h:%p a\n",
+                              "Renamed a to z and updated 2 jumps")):
+            self.assertEqual(words("renaming a to z", before, before.replace("Host a", "Host z").replace(" a\n", " z\n")), text)
 
     def test_other_wording_is_left_alone(self):
         self.assertEqual(words("5 hosts from hosts.txt", "", "Host a\n"), "5 hosts from hosts.txt")
@@ -184,6 +204,20 @@ class HistoryTests(HistoryCase):
     def test_nothing_yet(self):
         t = self.start(ABC)
         t.send("h", "Nothing changed since the last save.")
+
+    def test_names_the_host_not_a_line_it_shares(self):
+        t = self.start("Host web1 db1\n  User x\n\nHost web1\n  Port 1\n\nHost db1\n  Port 2\n")
+        self.pick(t, "web1", "e")
+        self.pick(t, "Alias")
+        self.type(t, "web9")
+        t.wait_for("> Alias web9")
+        self.back(t)
+        t.send("c", "Copy web9")
+        self.type(t, "web2")
+        t.wait_for("> Address")
+        self.back(t)
+        t.send("h", "Not saved yet")
+        self.assertEqual(self.rows(t)[:3], ["Not saved yet", "Copied web9 to web2", "Renamed web1 to web9"])
 
     def test_lists_them_with_their_diff(self):
         t = self.three()

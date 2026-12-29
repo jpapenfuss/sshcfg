@@ -1463,19 +1463,19 @@ DONE = {"adding": "Added", "copying": "Copied", "deleting": "Deleted", "removing
 def in_words(what: str, went: list[Line], came: list[Line]) -> str:
     """One line about an edit: "deleting web1" is "Deleted web1", and "Port on web1" gets the old and new value.
 
-    what is apply()'s short name for it, went and came are line_diff()'s.
+    what is apply()'s short name for it, went and came are line_diff()'s. A copy or a rename has the new name in what,
+    "renaming web1 to web2": the Host lines that came can't tell, the ones that share settings by name follow it.
     """
     verb, _, name = what.partition(" ")
-    names = [split_args(ln.value) for ln in came if ln.kind == "header"]
     if verb in DONE and name:
         text = f"{DONE[verb]} {name}"
-        if verb == "copying" and names:
-            text += f" to {' '.join(names[0])}"
-        elif verb == "removing" and names:
-            text += f", its settings stay for {' '.join(names[0])}"
-        elif verb == "renaming" and names:
-            text += f" to {' '.join(names[0])}"
-            jumps = sum(ln.key == "proxyjump" for ln in came)
+        if verb == "removing":
+            had = [[p for p in split_args(ln.value) if p != name] for ln in went if ln.kind == "header" and name in split_args(ln.value)]
+            stay = [p for ln in came if ln.kind == "header" and split_args(ln.value) in had for p in split_args(ln.value)]
+            if stay:
+                text += f", its settings stay for {' '.join(dict.fromkeys(stay))}"
+        elif verb == "renaming":
+            jumps = sum(ln.key in ("proxyjump", "proxycommand") for ln in came)
             if jumps:
                 text += f" and updated {jumps} jump{'s' * (jumps > 1)}"
         return text
@@ -13986,7 +13986,7 @@ class App:
             if not self.included(name) and self.apply(
                     lambda: self.follow_names(lambda: copy_host(
                         self.doc, self.doc.blocks()[index], name), {row.alias or "": [row.alias or "", name]}),
-                    name, f"copying {row.alias}"):
+                    name, f"copying {row.alias} to {name}"):
                 other = self.by_name(before, row.alias, name)
                 if other and not self.note:
                     self.message(other)
@@ -16162,7 +16162,7 @@ class App:
                     blocks = {id(d): d.blocks() for d in [self.doc] + [d for d, _ in far]}  # each one only changes its own line, so these stay good
                     for d, b in [(self.doc, b) for b in behind] + far:
                         point_jump(d, blocks[id(d)][b.index], was, now)
-            if self.apply(change, alias, f"renaming {' '.join(block.patterns)}"):
+            if self.apply(change, alias, f"renaming {' '.join(block.patterns)} to {' '.join(names)}"):
                 index = where()
                 block = self.block(self.doc, index)
                 notes = []
