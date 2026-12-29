@@ -4072,6 +4072,7 @@ def _read(program: str, text: str) -> Login:
     words, more = shell_words(text)
     options: dict[str, list[str]] = {}
     dropped: list[str] = []
+    jumps: list[str] = []  # what came with -J
 
     def fixed(word: Word, upto: int | None = None) -> str:
         """The word's text. ValueError if a shell would change its first upto characters, or any without it."""
@@ -4135,6 +4136,10 @@ def _read(program: str, text: str) -> Login:
             if program == "ssh-copy-id" and value.endswith(".pub"):
                 value = value[:-4]  # it takes either half, ssh wants the private one
             name = _VALUE_FLAGS[flag]
+            if flag == "J":
+                if jumps:
+                    raise ValueError(f"It has -J twice, and ssh takes only one. Put the jumps in one -J with a comma between them, like -J {jumps[0]},{value}.")
+                jumps.append(value)
             value = spelled(value) if name == "user" else value
             put(name, [value if name in FIELD else quote_arg(value)], last=program == "ssh" and flag in "SecmbBI")
         elif program == "ssh" or flag == "F":

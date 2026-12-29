@@ -116,10 +116,14 @@ class ReadTests(unittest.TestCase):
                           ("ssh -Z h", "-Z"), ("ssh jo:pw@h", "password"), ("sshpass -p x ssh h", "password"),
                           ("ssh 'h", "quote"), ("ssh -O exit h", "-O"), ("ssh -- -h", "server"), ("ssh -o Port h", "-o"),
                           ("ssh -o 'Host x' h", "-o"), ("scp a b", "server"), ("scp a:x b:y", "two servers"),
-                          ("ssh -o 'User=a b' h", "more than one"),
+                          ("ssh -o 'User=a b' h", "more than one"), ("ssh -J a -J b h", "-J twice"), ("scp -J a -J a f h:", "-J twice"),
                           ("ssh -o 'User=\"a;b\"' h", "User can't"), ("ssh -l '' h", "-l")):
             with self.assertRaisesRegex(ValueError, why, msg=text):
                 m.read_command(text)
+
+    def test_port_with_zeros_in_front(self):
+        for text in ("ssh -p 022 h", "ssh h:0022", "ssh -o Port=022 h", "ssh -p 022 h:22", "sftp -P 022 h"):
+            self.assertEqual(options(text), {"hostname": ["h"], "port": ["22"]}, text)
 
     def test_copy_id_without_a_key(self):
         want = {"hostname": ["h.example.com"], "user": ["u"]}
