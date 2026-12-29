@@ -165,7 +165,7 @@ class FindingTests(Case):
 
     def test_twins_become_one(self):
         self.assertEqual(self.fixed("Host a\n  User x\n\nHost b\n\nHost a\n  Port 2\n"),
-                         "Host a\n  User x\n  Port 2\n\nHost b\n\n")
+                         "Host a\n  User x\n  Port 2\n\nHost b\n")
         # what's in between would win now
         self.assertIsNone(self.one("Host a\n  User x\n\nHost ?\n  Port 1\n\nHost a\n  HostName h\n\nHost *\n  Port 9\n"
                                    .replace("Port 9", "Compression yes").replace("HostName h", "LocalForward 1 a:1")

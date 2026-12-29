@@ -5929,8 +5929,11 @@ def merge_blocks(doc: Document, indexes: list[int]) -> None:
         mine = [ln for ln in b.options if adds_up(ln.key) or share_key(ln) not in have]
         lines += mine
         have |= {share_key(ln) for ln in mine}
+    ended = bool(doc.lines) and doc.lines[-1].kind == "blank"
     for b in reversed(rest):
         delete_block(doc, doc.blocks()[b.index])
+    while not ended and doc.lines and doc.lines[-1].kind == "blank":  # the last block went, not its separator
+        del doc.lines[-1]
     first, indent = doc.blocks()[first.index], _indent(first if first.options else rest[0])
     for n, ln in enumerate(lines):
         _insert(doc, first.end + n, indent + ln.raw.strip(_WS + "\n"))
@@ -5957,6 +5960,8 @@ def _move_default(doc: Document, block: Block, tail: Line | None) -> None:
     else:
         body = doc.lines[_own_first(doc, block):block.end]
         delete_block(doc, block)
+    while not block.first and doc.lines and doc.lines[0].kind == "blank":  # nothing above to keep apart from
+        del doc.lines[0]
     at = next((b.first for b in doc.blocks() if tail and b.header is tail), len(doc.lines))
     if at == len(doc.lines):
         while at and doc.lines[at - 1].kind == "blank":
@@ -6414,6 +6419,9 @@ def _find_includes(s: Survey) -> Iterator[Finding]:
                             first = at
                         mine = [ln.raw.strip() for ln in doc.lines[first:at + 1]]
                         del doc.lines[first:at + 1]
+                        # the blank line above it has nothing left to keep apart
+                        if first and doc.lines[first - 1].kind == "blank" and [ln.kind for ln in doc.lines[first:first + 1]] != ["option"]:
+                            del doc.lines[first - 1]
                         doc.lines.insert(0, parse_line(doc.eol))
                         for raw in reversed(mine):
                             _insert(doc, 0, raw)

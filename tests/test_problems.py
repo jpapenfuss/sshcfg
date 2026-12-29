@@ -167,8 +167,14 @@ class IgnoredTests(Case):
         self.assertEqual([x.what for x in found], [f"Include {path} only counts for web1"], f)
         self.assertIn("prod never gets", found[0].why)
         found[0].fix.change(d)
-        self.assertEqual(d.to_bytes().decode(), f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n\n")
+        self.assertEqual(d.to_bytes().decode(), f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n")
         self.assertEqual(m.find_mistakes(d, m.load_includes(d, self.home)[0], set()), [])
+        # the blank line above it doesn't stay behind as a second one
+        for eol in ("\n", "\r\n"):
+            d = doc((text + "\nHost web2\n").replace("\n", eol))
+            m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix.change(d)
+            self.assertEqual(d.to_bytes().decode(),
+                             f"Include {path}\n\nHost web1\n  HostName 10.0.0.1\n\nHost web2\n".replace("\n", eol))
         # the comment about it goes along
         d = doc(text.replace("\nInclude", "\n# work\nInclude"))
         m.find_mistakes(d, m.load_includes(d, self.home)[0], set())[0].fix.change(d)
@@ -334,6 +340,12 @@ class IgnoredTests(Case):
         f = self.one("Host a\n  User x\nHost a\n  Port 5\n")
         self.assertFalse(f.broken)
         self.assertIn("twice", f.what)
+
+    def test_merging_the_last_block_leaves_no_blank_line_at_the_end(self):
+        for eol in ("\n", "\r\n"):
+            text = "Host a\n  User x\n\nHost b\n\nHost a\n  Port 1\n".replace("\n", eol)
+            self.assertEqual(self.fixed(text), "Host a\n  User x\n  Port 1\n\nHost b\n".replace("\n", eol))
+            self.assertEqual(self.fixed(text + eol), "Host a\n  User x\n  Port 1\n\nHost b\n\n".replace("\n", eol))
 
 
 class NameTests(Case):
@@ -780,6 +792,12 @@ class MoveDefaultsTests(unittest.TestCase):
     def test_heading_stays_with_the_hosts(self):
         self.assertEqual(self.moved("#### PROD ####\n# for all\nHost *\n  Port 9\n\nHost a\n"),
                          "#### PROD ####\nHost a\n\n# for all\nHost *\n  Port 9\n")
+
+    def test_no_blank_line_left_at_the_top(self):
+        for eol in ("\n", "\r\n"):
+            self.assertEqual(self.moved("Host *\n  Port 9\n\n\nHost a\n".replace("\n", eol)),
+                             "Host a\n\nHost *\n  Port 9\n".replace("\n", eol))
+        self.assertEqual(self.moved("# mine\n\nHost *\n  Port 9\n\n\nHost a\n"), "# mine\n\n\nHost a\n\nHost *\n  Port 9\n")
 
     def test_heading_of_its_own_goes_along(self):
         self.assertEqual(self.moved("#### DEFAULTS ####\nHost *\n  Port 9\n\n#### PROD ####\nHost a\n"),
