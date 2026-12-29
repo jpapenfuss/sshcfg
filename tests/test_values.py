@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from helpers import doc, load, since, write
 from test_edit import EditCase
