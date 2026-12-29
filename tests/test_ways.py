@@ -429,6 +429,23 @@ class ScreenTests(EditCase):
         t.send("\r", "another way")
         self.assertEqual(t.connects(), [])
 
+    def test_sftp_leaves_a_picked_port_out(self):
+        write(os.path.join(self.bin, "sftp.sh"), 'echo "$@"\n')
+        os.symlink(STUB, os.path.join(self.bin, "sftp"))
+        t = self.open(host="bastion")
+        self.pick(t, "Forward a port")
+        t.wait_for("Enter accept")
+        self.type(t, "5432")
+        t.wait_for("-L localhost:5432")
+        self.assertIn("P put in config", t.screen())
+        self.pick(t, "( ) Browse files")
+        t.wait_for("sftp -F")
+        self.assertNotIn("P put in config", t.redraw())  # it opens no forwards, so there's none to keep
+        t.send("p", "Nothing to put in the config")
+        self.pick(t, "( ) Connect as usual")  # the port is still picked
+        t.wait_for("-L localhost:5432")
+        self.assertIn("P put in config", t.screen())
+
     def test_x_takes_a_choice_back(self):
         t = self.open()
         self.choose(t, "User", "( ) ops")

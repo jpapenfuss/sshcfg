@@ -20355,10 +20355,11 @@ class App:
             out["proxyjump"] = [way.jump]
             if has("proxycommand"):
                 out["proxycommand"] = []  # whichever comes first wins
+        port = way.port * (way.do != "browse")  # sftp opens none, and the row for it is gone
         # it only listened on this machine, so keep it that way
-        local = "localhost:" * (no_address(way.port) and self.gateway_anywhere())
-        if way.port and tidy_forward(local + way.port) not in has("localforward"):
-            out["localforward"] = [*has("localforward"), tidy_forward(local + way.port)]
+        local = "localhost:" * (no_address(port) and self.gateway_anywhere())
+        if port and tidy_forward(local + port) not in has("localforward"):
+            out["localforward"] = [*has("localforward"), tidy_forward(local + port)]
         return {k: v for k, v in out.items() if v != has(k)}
 
     def way_keep(self, row: Row, way: Way) -> None:
