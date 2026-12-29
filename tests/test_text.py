@@ -73,6 +73,24 @@ class TextTests(unittest.TestCase):
                     with self.subTest(text.value, line=text.lineno):
                         self.assertIsNone(re.search(r"[A-Za-z']{2,} [a-z']{2,}", text.value))
 
+    def test_every_key_hint_starts_with_its_key(self) -> None:
+        key = r"(Enter|Esc|Space|Tab|Any|Other|Up/Down|Ctrl-[A-Z]|[A-Z/*?]|\{\w+\})"
+        lines = [(n, t) for n, t in self.texts.items() if re.search(r"(^|  )(Enter|Esc) [a-z{].*", t) and re.search(r"\S  \S", t)]
+        self.assertGreater(len(lines), 15)
+        for name, text in lines:
+            for hint in filter(None, text.split("  ")):
+                with self.subTest(name, hint=hint):
+                    self.assertRegex(hint, rf"^{key}( |\{{|$)|^Type to ")
+
+    def test_no_word_gets_compared_as_a_literal(self) -> None:
+        # two words or more can't be a flag or an option, so it's ours or ssh's. Ours has to be the constant
+        ours = {text for text in self.texts.values() if " " in text.strip()}
+        for node in ast.walk(self.tree):
+            for text in node.comparators + [node.left] if isinstance(node, ast.Compare) else ():
+                if isinstance(text, ast.Constant) and text.value in ours:
+                    with self.subTest(text.value, line=text.lineno):
+                        self.assertIsInstance(node.ops[0], ast.In, "compared with a copy of the text")
+
     def test_code_never_looks_inside_its_own_text(self) -> None:
         # rewording a message must not change what sshcfg does, so nothing may go by a part of one
         looks = {"startswith", "endswith", "find", "index", "count", "split", "partition", "rpartition", "replace", "removeprefix",

@@ -50,6 +50,9 @@ VERSION = "0.1.1"
 # Everything sshcfg says, in one place to read and reword. The code fills in the {}, sometimes with a word that's here too:
 # {is_are} gets one of those two. Every text is on one line, so a search finds it. They're grouped by who uses them, in the
 # order of the file, then come the tables of options, keys and algorithms.
+#
+# In a line of key hints like "Enter select  Esc back" every hint starts with its key, and two spaces go between them.
+# That's what makes them clickable.
 
 # used all over
 DAY = "day"
@@ -381,6 +384,7 @@ GETS_WORD = "gets"
 HAS_NO_NAME = "{path}: ${{}} has no name in it"
 AFTER_IS_MISSING = "{path}: the }} after ${{ is missing"
 UNRESOLVED_ONLY_SSH_KNOWS = "{arg}: unresolved, only ssh knows which file this is"
+PATH_WHY = "{path}: {why}"
 INCLUDES_NESTED_TOO_DEEP = "{path}: includes nested too deep"
 SSH_WOULD_READ_THIS_NAME = "{odd}: ssh would read this name as a pattern"
 READ_ONLY = " (read-only)"
@@ -405,6 +409,7 @@ CANT_RUN_SSH_ADD = "Can't run ssh-add, so there's no telling what your ssh-agent
 CANT_REACH_YOUR_SSH_AGENT = "Can't reach your ssh-agent."
 FOLDER = "a folder"
 NOT_KEY = "not a key"
+DAMAGED = "damaged"
 ONLY_PUB = "only the .pub"
 CANT_WORK = "can't work"
 ONLY_SSH_KNOWS_WHICH_FILE = "Only ssh knows which file this is, the name depends on the host."
@@ -1021,7 +1026,6 @@ SERVER_HUNG_UP = "server hung up"
 IT_ANSWERED_AND_CLOSED_CONNECTION = "It answered and closed the connection before the login. It may be busy, or only let some addresses in."
 SSH_SAYS = "ssh says: {said}."
 SSH_ENDED_WITHOUT_REASON = "ssh ended without a reason."
-FORKAFTERAUTHENTICATION_NO = "ForkAfterAuthentication no"
 JUMPS_IN_CIRCLE = "jumps in a circle"
 CANT_WRITE = "Can't write to {dir}: {strerror}."
 CANT_RUN_SSH_WHY = "Can't run ssh: {why}."
@@ -1087,6 +1091,7 @@ GROUP_TITLE = "the group {title}"
 
 # backups
 NOW = "now"
+FUTURE = "future"
 MIN = "min"
 WEEK = "week"
 SIZE_KB = "{size:.1f} KB"
@@ -5663,7 +5668,21 @@ class _NotSet(Exception):
 
 
 class _BadInclude(Exception):
-    """An Include ssh would refuse the config for. The message says why."""
+    """An Include ssh would refuse the config for. The message says why, path is the file it's about."""
+    def __init__(self, text: str, path: str) -> None:
+        super().__init__(text)
+        self.path = path
+
+
+class Unread(str):
+    """Why an included file can't be used, ready to show. path is the file it's about."""
+    path: str
+
+    def __new__(cls, text: str, path: str) -> Unread:
+        """A str takes its text here, so the path has to come along."""
+        self = super().__new__(cls, text)
+        self.path = path
+        return self
 
 
 def ssh_home() -> str:
@@ -5679,12 +5698,12 @@ def _expand_env(path: str) -> str:
     def value(match: re.Match[str]) -> str:
         """What a ${NAME} stands for."""
         if not match[1]:
-            raise _BadInclude(HAS_NO_NAME.format(path=path))
+            raise _BadInclude(HAS_NO_NAME.format(path=path), path)
         if match[1] not in os.environ:
             raise _NotSet(match[1])
         return os.environ[match[1]]
     if re.search(r"\$\{[^}]*$", path):  # ssh gets that far even if one before it isn't set
-        raise _BadInclude(AFTER_IS_MISSING.format(path=path))
+        raise _BadInclude(AFTER_IS_MISSING.format(path=path), path)
     return re.sub(r"\$\{([^}]*)\}", value, path)
 
 
@@ -5728,12 +5747,14 @@ def one_spelling(real: str, cases: dict[str, str]) -> str:
 
 
 def load_includes(doc: Document, ssh_dir: str,
-                  read: Callable[[str], Document] = read_document) -> tuple[list[Source], list[str], list[str]]:
+                  read: Callable[[str], Document] = read_document) -> tuple[list[Source], list[Unread], list[str]]:
     """Included files in ssh's order, errors that sink the config, and harmless notes.
 
     ssh_dir is what relative paths start from. read gets a real path, once for each file.
     """
-    sources, errors, notes = [], [], []
+    sources: list[Source] = []
+    errors: list[Unread] = []
+    notes: list[str] = []
     cases: dict[str, str] = {}  # see one_spelling()
     docs: dict[str, Document] = {}  # one per file, however often and by whatever name ssh reads it
     seen: set[int] = set()  # the ones walk() has been through, by id()
@@ -5755,7 +5776,7 @@ def load_includes(doc: Document, ssh_dir: str,
                     try:
                         names = included_files(arg, ssh_dir)
                     except _BadInclude as e:
-                        errors.append(str(e))
+                        errors.append(Unread(str(e), e.path))
                         continue
                     if names is None:
                         notes.append(UNRESOLVED_ONLY_SSH_KNOWS.format(arg=arg))
@@ -5766,7 +5787,7 @@ def load_includes(doc: Document, ssh_dir: str,
     def load(path: str, listed: bool, depth: int, line: Line, again: bool) -> None:
         """One included file and what that includes in turn. ssh skips files that don't exist, so we do too."""
         if depth > MAX_NESTING:
-            raise _BadInclude(INCLUDES_NESTED_TOO_DEEP.format(path=path))
+            raise _BadInclude(INCLUDES_NESTED_TOO_DEEP.format(path=path), path)
         if not os.path.isfile(path):
             return
         real = os.path.realpath(path)
@@ -5775,18 +5796,18 @@ def load_includes(doc: Document, ssh_dir: str,
             try:
                 docs[real] = read(real)
             except OSError as e:
-                errors.append(f"{path}: {e.strerror}")
+                errors.append(Unread(PATH_WHY.format(path=path, why=e.strerror), path))
                 return
         if id(docs[real]) in inside:
             # ssh goes round until it's too deep. Whoever follows our sources would go round forever
-            raise _BadInclude(INCLUDES_NESTED_TOO_DEEP.format(path=path))
+            raise _BadInclude(INCLUDES_NESTED_TOO_DEEP.format(path=path), path)
         sources.append(Source(path, docs[real], listed, line, again))
         walk(docs[real], listed, depth + 1)
 
     try:
         walk(doc, True, 1)
     except _BadInclude as e:
-        errors.append(str(e))
+        errors.append(Unread(str(e), e.path))
     return sources, errors, notes
 
 
@@ -5912,7 +5933,7 @@ def stand_in(doc: Document, edited: Mapping[str, bytes], ssh_dir: str, folder: s
     def instead(path: str, depth: int) -> str:
         """Where to read a file from. That's the file itself, unless something in it or below it was edited."""
         if depth > MAX_NESTING:
-            raise _BadInclude(INCLUDES_NESTED_TOO_DEEP.format(path=path))
+            raise _BadInclude(INCLUDES_NESTED_TOO_DEEP.format(path=path), path)
         real = one_spelling(os.path.realpath(path), cases)
         if real not in known:
             data = edited.get(real)
@@ -5929,7 +5950,7 @@ def stand_in(doc: Document, edited: Mapping[str, bytes], ssh_dir: str, folder: s
                 with open(fd, "wb") as f:
                     f.write(new.to_bytes())
             except OSError as e:
-                raise _BadInclude(f"{path}: {e.strerror}") from None
+                raise _BadInclude(PATH_WHY.format(path=path, why=e.strerror), path) from None
             stands[known[real]] = real
         return known[real] or path
 
@@ -5949,7 +5970,7 @@ def stand_in(doc: Document, edited: Mapping[str, bytes], ssh_dir: str, folder: s
                         odd = odd or (name if set(paths[-1]) & set("*?[\\%\n") or "${" in paths[-1] else "")
                 if other:
                     if odd:
-                        raise _BadInclude(SSH_WOULD_READ_THIS_NAME.format(odd=odd))
+                        raise _BadInclude(SSH_WOULD_READ_THIS_NAME.format(odd=odd), odd)
                     line, changed = line.with_value(" ".join(map(quote_arg, paths))), True
             lines.append(line)
         return Document(lines) if changed else old
@@ -6449,7 +6470,7 @@ class KeyFile:
     @property
     def usable(self) -> bool:
         """Whether there's any point in giving it to a host."""
-        return self.path is not None and self.state not in (NOT_FOUND, FOLDER, NOT_KEY, "damaged")
+        return self.path is not None and self.state not in (NOT_FOUND, FOLDER, NOT_KEY, DAMAGED)
 
     @property
     def serious(self) -> bool:
@@ -6512,7 +6533,7 @@ class KeyFile:
         else:
             damage = key_damage(self.path, self.head)
             if damage:
-                self.state, self.why = "damaged", damage
+                self.state, self.why = DAMAGED, damage
             elif not KEY_HEADER.match(self.head):
                 self.state, self.why = NOT_KEY, IT_DOESNT_LOOK_LIKE_PRIVATE
 
@@ -7347,7 +7368,7 @@ def options_in(docs: Iterable[Document]) -> set[str]:
     return {ln.key for ln in lines} | {"canonical" for ln in lines if ln.key == "match" and "canonical" in ln.value.lower()}
 
 
-def scan_config(path: str, keys: set[str] | None = None) -> tuple[list[str], bool, frozenset[str]]:
+def scan_config(path: str, keys: set[str] | None = None) -> tuple[list[Unread], bool, frozenset[str]]:
     """Include errors, whether ssh might run commands just reading this, and the command_lines() that's about.
 
     keys gets the options_in() it, if you want them.
@@ -8521,7 +8542,7 @@ class Finding(NamedTuple):
     places: list[Place]  # Enter goes there, and asks which if there are several
     fix: Fix | None = None  # None if only the user can decide
     doc: Document | None = None  # the file its places are in
-    circle: bool = False  # it's about jumps that never arrive
+    circle: tuple[str, ...] = ()  # the hosts whose jumps go round and never arrive
 
 
 def _some(names: list[str], most: int = 3) -> str:
@@ -9214,7 +9235,7 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
             yield Finding(True, _some(ring), JUMP_IN_CIRCLE.format(ring=' > '.join(ring + ring[:1])),
                           EACH_ONE
                           + (AND_UNSET_ITS_PROXY_COMMAND if any(ln.key == "proxycommand" for ln in via) else "."),
-                          [s.place(ln) for ln in via], circle=True)
+                          [s.place(ln) for ln in via], circle=tuple(ring))
             continue
         block = s.home[id(via[0])]
         own = next((b for b in s.reach.blocks(name) if b.patterns == [name]), None)
@@ -9232,7 +9253,7 @@ def _find_jumps(s: Survey) -> Iterator[Finding]:
         else:
             why += ON_LINE_SETS_IT.format(block=_spot(block), lines=s.lines[id(via[0])], name=name) + (
                 "" if fix else ADD_HOST_CALLED_ABOVE.format(name=name))
-        yield Finding(True, name, JUMPS_THROUGH_ITSELF, why, [s.place(via[0])], fix, circle=True)
+        yield Finding(True, name, JUMPS_THROUGH_ITSELF, why, [s.place(via[0])], fix, circle=(name,))
 
 
 def _find_forwards(s: Survey) -> Iterator[Finding]:
@@ -10529,7 +10550,7 @@ def _login_trouble(text: str, plan: TestPlan, hop: bool) -> Verdict | None:
     m = find(r"^ssh: connect to host (.+) port (\d+): (.+)$")
     if m:
         short, why, key = _with_reason(m[3], m[2])
-        late = short == "timed out"
+        late = short == TIMED_OUT
         return Verdict("fails", f"{whose}{short}" if late else WHOSE_NOT_REACHABLE_SHORT.format(whose=whose, short=short),
                        NAMED_PORT_M_M2.format(named=named(m[1]), m=m[2], m2=clean_end(m[3]), why=why), "proxyjump" if hop else key)
     m = find(r"^No (\S+) host key is known for (.+?) and you")
@@ -10757,7 +10778,7 @@ class Tester:
         # older ones don't know it, and would refuse to start. With it in a config ssh slips away into the background
         fork = FIELD["port"]._replace(name="ForkAfterAuthentication", key="forkafterauthentication", type="bool",
                                       choices=())
-        self.first = TEST_FIRST + (() if unsupported([fork]) else (FORKAFTERAUTHENTICATION_NO,))
+        self.first = TEST_FIRST + (() if unsupported([fork]) else ("ForkAfterAuthentication no",))
         # ssh pastes our path into a shell command for jump hosts, without quotes
         where = tempfile.gettempdir()
         safe = re.fullmatch(r"[\w/.+-]+", where, re.A)
@@ -12988,13 +13009,13 @@ def show_time(when: float) -> str:
 def age(seconds: float) -> str:
     """Short enough for a column, like "3 days". ago() is the one for sentences."""
     if seconds < 60:
-        return NOW if seconds > -60 else "future"  # somebody set the clock back
+        return NOW if seconds > -60 else FUTURE  # somebody set the clock back
     for size, unit, upto in ((60, MIN, 60), (3600, HOUR, 48), (86400, DAY, 14), (7 * 86400, WEEK, 9),
                              (30.44 * 86400, MONTH, 24), (365.25 * 86400, YEAR, sys.maxsize)):
         n = int(seconds / size)
         if n < upto:
             break
-    return f"{n} {unit}{'s' * (n != 1 and unit != 'min')}"
+    return f"{n} {unit}{'s' * (n != 1 and unit != MIN)}"
 
 
 def show_size(size: int) -> str:
@@ -14136,7 +14157,7 @@ class App:
     known_algorithms: dict[str, tuple[list[str], list[str]]] = {}  # see algorithms(), it makes its own
     behind: dict[str, dict[str, str]] = {}  # see system_wide(), the same goes for this
     matched: list[list[str]] = []  # what matching() said last
-    unread: list[str] = []  # what kept load_includes() from reading a file
+    unread: list[Unread] = []  # what kept load_includes() from reading a file
     away: tuple[Document, Store] | None = None  # the config and its store, while doc and store are another file's
     stores: dict[str, Store] = {}  # the included files we may have edits in, by real path. See open_file()
     files: dict[str, Document] = {}  # the included files by real path, see read_file()
@@ -15093,7 +15114,7 @@ class App:
         say whether it can be saved, and that's the one not to miss.
         """
         errors = len(self.problems)
-        name = clean(os.path.basename(self.unread[0].rpartition(": ")[0])) if self.unread else ""
+        name = clean(os.path.basename(self.unread[0].path)) if self.unread else ""
 
         def said(name: str) -> list[str]:
             """Each thing to say, with name for the file we can't read."""
@@ -18441,8 +18462,7 @@ class App:
                     way.add(hop)
                     line = survey.gets.get(hop, {}).get("proxyjump")
                     todo += hops(_next_stop({line.key: [line.value]})[0] or "none")[:1] if line else []
-            ring = next((f for f in _find_jumps(survey) if f.circle
-                         and way & set(f.where.split(", "))), None)
+            ring = next((f for f in _find_jumps(survey) if way & set(f.circle)), None)
             if ring:
                 self.message(SSH_CANT_CONNECT.format(where=ring.where, what=ring.what), bad=True)
 
@@ -21041,7 +21061,7 @@ class App:
     @staticmethod
     def key_loads(key: KeyFile) -> bool:
         """Whether ssh-add could do something with it."""
-        return key.path is not None and KEY_HEADER.match(key.head) is not None and key.state != "damaged"
+        return key.path is not None and KEY_HEADER.match(key.head) is not None and key.state != DAMAGED
 
     @staticmethod
     def key_rows(key: KeyFile) -> list[KeyUse]:
@@ -21744,7 +21764,7 @@ class App:
                   if n.lower() != name.lower() and not n.startswith("|")]
         kept = f"{tilde(real)}.old"
         text: list[Text] = [IF_YOU_DONT_KNOW, "",
-                            SERVERS_KEY_NOW.format(fingerprint=f.fingerprint or 'unknown'), "",
+                            SERVERS_KEY_NOW.format(fingerprint=f.fingerprint or UNKNOWN_WORD), "",
                             WHAT_GOES_FROM_SAVED.format(path=tilde(path), name=name),
                             *[LINE_LINE_TEXT.format(line=n, text=key) for n, key in lines], ""]
         if others:
@@ -22999,7 +23019,7 @@ class App:
                 LOG_IN_WITH_JUST + (
                     NEXT_TO_CONFIG_SSH_WOULD
                     if NO_CONFIG in ways.plan(way).args else ""))
-        setting("jump", JUMP_THROUGH, NOTHING_DIRECTLY if way.jump == "none" else way.jump, via or "nothing",
+        setting("jump", JUMP_THROUGH, NOTHING_DIRECTLY if way.jump == "none" else way.jump, via or NOTHING,
                 GO_THROUGH_ANOTHER_HOST)
         if way.do != "browse":
             ends = re.fullmatch(r"((?:[\w.*-]+:)?\d+):([\w.-]+:\d+)", way.port)

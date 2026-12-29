@@ -484,6 +484,19 @@ class JumpTests(Case):
         self.assertEqual((f.what, f.broken), ("jumps through itself", True))
         self.none("Host gw.corp\n  ProxyCommand none\nHost *.corp\n  ProxyCommand ssh -W %h:%p gw.corp\n")
 
+    def test_a_long_circle_names_every_host_in_it(self):
+        names = "abcde"  # the list only shows a few of them
+        text = "".join(f"Host {n}\n  ProxyJump {to}\n" for n, to in zip(names, names[1:] + names[0]))
+        f = self.one(text)
+        self.assertEqual(set(f.circle), set(names))
+        app = m.App.__new__(m.App)
+        app.away, app.doc = [], doc(text)
+        app.sources, said = [], []
+        app.message = lambda text, **_: said.append(text)
+        for name in names:
+            app.check_jump(name)
+        self.assertEqual(len(said), 5, said)
+
     def test_address_outside_the_list(self):
         self.assertTrue(self.one("Host *\n  ProxyJump b.com\n").broken)
 

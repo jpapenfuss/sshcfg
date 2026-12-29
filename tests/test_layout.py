@@ -65,7 +65,7 @@ class FlagTests(unittest.TestCase):
         """What the title row says in room cells, keep of them for the title. unread is the file that can't be read."""
         app = m.App.__new__(m.App)
         app.problems, app.checked = ["x"] * errors, checked
-        app.unread = [f"/home/x/.ssh/{unread}: Permission denied"] if unread else []
+        app.unread = [m.Unread("Permission denied", f"/home/x/.ssh/{unread}")] if unread else []
         app.outdated, app.modified = lambda: outdated, lambda: modified
         return app.flags(room, keep)
 
