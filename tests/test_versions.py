@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import unittest
 from unittest import mock
@@ -76,6 +77,19 @@ class LoginTests(unittest.TestCase):
                 self.assertEqual(f.option, "KexAlgorithms")
                 self.assertIn("curve25519-sha256", f.offer)
                 self.assertEqual(m.read_failure(said["refused"], "a", "/d/c").port, "2223")
+
+    def test_fingerprints_can_be_md5(self):
+        """FingerprintHash md5 is theirs to set, and the tries read the same log."""
+        plan = m.TestPlan({"user": ["claude"], "hostname": ["127.0.0.1"], "port": ["2222"]}, [], "a", 10)
+        for version in SAID:
+            log, n = re.subn(r"SHA256:[\w+/]{43}", "MD5:6f:4e:2b:5d:0a:11:22:33:44:55:66:77:88:99:aa:bb",
+                             SAID[version]["logins"]["locked"])
+            with self.subTest(version):
+                self.assertTrue(n)
+                f = m.read_failure(log, "a", "/d/c")
+                self.assertEqual((f.locked, f.offered), (("/d/locked",), ("/d/locked",)))
+                self.assertEqual(m._keys_said(log, "Offering"), ["/d/locked"])
+                self.assertEqual(m.judge_test(log, "", plan)[:2], m.judge_test(SAID[version]["logins"]["locked"], "", plan)[:2])
 
 
 if __name__ == "__main__":

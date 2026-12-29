@@ -7521,7 +7521,7 @@ def _keys_said(log: str, what: str) -> list[str]:
     names, last = [], ""
     # before 7.8 or so the file came after the fingerprint, and "accepts" didn't name the key at all
     for said, text in re.findall(r"^debug1: (Offering|Server accepts) (?:public )?key: (.+)", log, re.M):
-        m = re.match(r"(.+?) \S+ SHA256:|\S+ SHA256:\S+ (.+)", text)
+        m = re.match(r"(.+?) \S+ (?:SHA256|MD5):|\S+ (?:SHA256|MD5):\S+ (.+)", text)
         last = (m[1] or m[2]) if m else last
         if said == what and last:
             names.append(last)
