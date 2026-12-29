@@ -6568,7 +6568,7 @@ def _find_copies(s: Survey) -> Iterator[Finding]:
     def by_name(b: Block) -> bool:
         """Whether one of its values has the name they typed in it, which makes it another for every host."""
         if id(b) not in typed:
-            typed[id(b)] = any(re.search("%[kn]", ln.value.replace("%%", "")) for ln in b.options)
+            typed[id(b)] = any("%" in ln.value and re.search("%[kn]", ln.value.replace("%%", "")) for ln in b.options)
         return typed[id(b)]
 
     if any(b.options and b.header and (match_words(b.header) & {"host", "originalhost", "exec"} or by_name(b)) for b in s.matched):
