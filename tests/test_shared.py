@@ -421,6 +421,18 @@ class UnshareTests(SharedCase):
         self.type(t, "2222")
         self.assertIn("Host web-*\n    Port 2222\n\nHost *\n", self.saved(t))
 
+    def test_new_one_for_a_list_of_names(self):
+        t = self.marked("r")
+        t.send("web-1 db1\r", "Shared by: web-1, db1.")
+        self.pick(t, "Port")
+        self.type(t, "2222")
+        self.back(t, "Shared settings")
+        self.assertIn("Host web-1 db1\n    Port 2222\n\nHost *\n", self.saved(t))
+        t.send("r", "Who uses web-1 db1...")
+        t.send("j\r", "You have 4 hosts")
+        t.send("web-1 db1\r", "web-1 db1 is there already, these are its settings.")
+        self.assertIn("config > web-1 db1", t.redraw())
+
     def test_new_one_wants_known_names(self):
         t = self.marked("r")
         t.wait_for("You have 4 hosts")
