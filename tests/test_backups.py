@@ -163,6 +163,18 @@ class PutBackTests(unittest.TestCase):
         self.assertEqual(now, "Host a\n  Port 1\n  User deploy\n\n")
         self.assertEqual(put_back(now, old, "b"), now + "Host b\n  Port 2\n  User deploy\n")
 
+    def test_shared_settings_that_are_still_there_stay_shared(self):
+        """It got a copy of them in its own block as well."""
+        for old in ("Host a b\n  User deploy\n\nHost a\n  Port 1\n\nHost b\n  Port 2\n",
+                    "Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost a b\n  User deploy\n"):
+            for name in "ab":
+                with self.subTest(name, old=old):
+                    d, own = doc(old), next(b for b in doc(old).blocks() if b.patterns == [name])
+                    m.delete_block(d, d.blocks()[own.index])
+                    self.assertEqual([h[:2] for h in m.lost_hosts(doc(old), d)], [(own.index, name)])
+                    m.put_back(d, doc(old), own.index)
+                    self.assertEqual(d.to_bytes().decode().rstrip("\n"), old.rstrip("\n"))
+
     def test_line_endings_and_missing_newline(self):
         self.assertEqual(put_back("Host a\r\n  Port 1", "Host a\n  Port 1\n\nHost b\n  Port 2", "b"),
                          "Host a\r\n  Port 1\r\n\r\nHost b\r\n  Port 2\r\n")

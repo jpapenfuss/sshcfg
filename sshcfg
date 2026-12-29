@@ -10312,7 +10312,8 @@ def put_back(doc: Document, old: Document, index: int, more: Iterable[str] = ())
         for shared in lists:
             if name not in shared.patterns:
                 continue
-            now = {b.index for b in name_lists(doc.blocks(), more)}
+            # as if it were back already, or the settings it still shares look like somebody else's
+            now = {b.index for b in name_lists(doc.blocks(), chain(more, filter(is_concrete, block.patterns)))}
             # it can be down to one name, so name_lists() won't do
             rest = [b for b in doc.blocks() if b.patterns and set(b.patterns) <= set(shared.patterns) and (
                 b.index in now or len(b.patterns) == 1 and (
