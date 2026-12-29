@@ -19120,7 +19120,8 @@ class App:
                         self.settled(f"A double click on a host {list(names.values())[picked]} now.", own.set(key, list(names)[picked]))
 
     def section(self, row: Row) -> str:
-        """The title a row goes under when nothing is ranked. Empty for the config's own hosts."""
+        """The title a row goes under when nothing is ranked: its group or file. Empty for the config's own hosts
+        outside any group."""
         if not row.source:
             return row.group if row.alias else SHARED
         return (f"From {tilde(row.source)}" + f", {row.group}" * bool(row.group) if row.alias else
@@ -19574,7 +19575,8 @@ class App:
         return [p for p in dict.fromkeys(full) if os.path.isfile(p) or os.path.isfile(p + ".pub")]
 
     def pick_install(self, alias: str, own: list[str]) -> str | None:
-        """Ask which key, the host's own first. None if they back out or there's nothing to pick from."""
+        """Ask which key, the host's own first, or a path, or to make a new one. Doesn't ask if the only key there is
+        isn't the host's. None if they back out."""
         found = [k for k in find_keys(os.path.expanduser("~/.ssh")) if k.path not in own]
         if not own and len(found) == 1:
             return found[0].path
