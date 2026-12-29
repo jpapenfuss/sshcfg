@@ -4,7 +4,9 @@ from __future__ import annotations
 import fcntl
 import os
 import pty
+import signal
 import struct
+import subprocess
 import sys
 import termios
 import time
@@ -113,6 +115,37 @@ class Shell(Tui):
 
 
 class SuspendTests(EditCase):
+    def run_here(self, command: str) -> tuple[int, str]:
+        """How often run_here() stopped for a command, and what it says after. We play the shell that wakes it."""
+        code = "import signal, sys\nfrom helpers import load\nstatus = load().run_here(sys.argv[1:])\n" \
+               "print(status, signal.getsignal(signal.SIGCONT) == signal.SIG_DFL)\n"
+        # a group of its own, like a job has, so nothing here stops along with it
+        child = subprocess.Popen([sys.executable, "-B", "-c", code, "/bin/sh", "-c", command], stdout=subprocess.PIPE,
+                                 text=True, cwd=os.path.dirname(os.path.abspath(__file__)), preexec_fn=os.setpgrp)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.addCleanup(child.stdout.close)
+        stops, end = 0, time.monotonic() + 20
+        while time.monotonic() < end:
+            pid, status = os.waitpid(child.pid, os.WUNTRACED | os.WNOHANG)
+            if pid and os.WIFSTOPPED(status):
+                stops += 1
+                time.sleep(.2)  # a person takes longer to type fg
+                os.kill(child.pid, signal.SIGCONT)
+            elif pid:
+                child.returncode = os.WEXITSTATUS(status) if os.WIFEXITED(status) else -os.WTERMSIG(status)
+                return stops, child.stdout.read().strip()
+            else:
+                time.sleep(.02)
+        self.fail(f"still waiting for: {command}")
+
+    def test_a_session_that_suspends_only_itself(self):
+        """What ssh does for ~^Z: we stop along with it, and wake it when the shell wakes us."""
+        self.assertEqual(self.run_here("exit 7"), (0, "7 True"))
+        self.assertEqual(self.run_here("kill -STOP $$; exit 3"), (1, "3 True"))
+        self.assertEqual(self.run_here("kill -STOP $$; kill -TSTP $$; exit 4"), (2, "4 True"))
+        self.assertEqual(self.run_here("kill -TERM $$"), (0, f"{-signal.SIGTERM} True"))
+
     def test_ctrl_z_at_a_password_prompt(self):
         if not os.path.exists("/bin/bash"):
             self.skipTest("no bash")
