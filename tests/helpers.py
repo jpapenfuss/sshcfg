@@ -372,9 +372,7 @@ class Tui:
         raise AssertionError(f"{what}\n--- screen ---\n{chr(10).join(self.lines())}")
 
     def settle(self) -> None:
-        """Read until it's quiet. Linux really waits for vt100's delays, so a screen comes in pieces."""
-        if sys.platform != "linux":
-            return
+        """Read until it's quiet. A screen comes in pieces: Linux waits for vt100's delays, a Mac's pty holds little."""
         end = time.monotonic() + 1  # some screens never stop
         size = -1
         while size != len(self.out) and time.monotonic() < end:
