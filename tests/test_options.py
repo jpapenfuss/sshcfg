@@ -229,6 +229,28 @@ class WidgetTests(WidgetCase):
         t.send("\x1b", "Tab section")
         self.assertEqual(self.result(t), "Host a\n  CanonicalDomains a.com b.com c.com\n")
 
+    def test_list_keeps_its_last_entry(self):
+        """An empty list can't go on the line, so D doesn't claim to have removed what stays."""
+        text = "Host a\n  CanonicalDomains a.com b.com\n"
+        t = self.edit("a", text)
+        self.pick(t, "CanonicalDomains")
+        t.wait_for("Add...")
+        t.send("d", "Removed a.com.")
+        t.send("d", "b.com is the only entry. To unset CanonicalDomains, press Esc, then X in the form.")
+        self.assertNotIn("Removed b.com", t.screen())
+        t.send("\x1b", "> CanonicalDomains b.com")
+        self.assertNotIn("Left as it was", t.screen())
+        self.assertEqual(self.result(t), "Host a\n  CanonicalDomains b.com\n")
+
+    def test_new_list_left_empty(self):
+        t = self.edit("a", "Host a\n  Port 1\n")
+        self.add(t, "CanonicalDomains", "Enter accept")
+        self.type(t, "a.com")
+        t.wait_for("> Add...")
+        t.send("kd", "Removed a.com.")
+        t.send("\x1b", "CanonicalDomains needs a value, nothing added.")
+        self.assertNotIn("unsaved", t.redraw())
+
     @since(8, 6)
     def test_defaults_and_marked_hosts(self):
         t = self.start("Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost *\n  User u\n")

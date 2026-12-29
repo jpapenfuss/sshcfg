@@ -17148,7 +17148,7 @@ class App:
             items = args if widget.shape == " " else [i for i in (args or [""])[0].split(",") if i]
             said = self.ask_items(name, key, items, widget)
             if said is None or said == items:
-                return None if said is None or not items else text
+                return None if said is None else text  # empty for a new one they left empty
             return " ".join(map(quote_arg, said)) if widget.shape == " " else ",".join(said)
         if widget.shape != "rest" and len(args) > 1:
             self.message("There's more on this line than ssh takes here, so edit it as it is.")
@@ -17316,7 +17316,7 @@ class App:
 
     def ask_items(self, name: str, key: str, items: list[str], widget: Widget) -> list[str] | None:
         """Edit a list that sits on one line. None if they back out of the first entry."""
-        items, at = list(items), 0
+        items, at, had = list(items), 0, bool(items)
         alone = [v for v, _ in widget.picks if v in ("none", "any")] or ["none"] * (widget.read in (_domain, _cname))
         ask_first = not items
         with self.layer(name, describe(name)):
@@ -17332,10 +17332,12 @@ class App:
                 if key_pressed == ESC:
                     return items
                 if key_pressed in ("d", "D", "x", "X"):
-                    if at < len(items):
-                        self.message(f"Removed {items.pop(at)}.", good=True)
-                    else:
+                    if at >= len(items):
                         self.message("Nothing to remove here.")
+                    elif had and len(items) == 1:  # the line can't stay without a value
+                        self.message(f"{items[at]} is the only entry. To unset {name}, press Esc, then X in the form.")
+                    else:
+                        self.message(f"Removed {items.pop(at)}.", good=True)
                 elif key_pressed in ENTER or key_pressed == " ":
                     new = at >= len(items)
                     rest = widget._replace(picks=tuple(p for p in widget.picks if p[0] not in items))
