@@ -11820,6 +11820,13 @@ class App:
         for r in named:
             if r.block.index == row.block.index:
                 return r
+        # a line that wasn't there and has our name, while ours is gone: the file changed on disk, or a name went to
+        # another block. The index says nothing then, go by the name and the place among the new ones of that name
+        was, now = ({id(r.block.header) for r in rows if r.source == row.source} for rows in (old, self.rows))
+        fresh = [r for r in named if id(r.block.header) not in was]
+        if fresh:
+            lost = [r.block.index for r in old if r.source == row.source and r.label == row.label and id(r.block.header) not in now]
+            return fresh[min(lost.index(row.block.index) if row.block.index in lost else 0, len(fresh) - 1)]
         if named and row.source:  # it changed on disk, so nothing in it is the same line
             return named[0]
 

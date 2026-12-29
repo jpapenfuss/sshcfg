@@ -93,6 +93,34 @@ class UndoFocusTests(ListCase):
         self.at(t, "w1", 3)
 
 
+class LoadedFocusTests(ListCase):
+    """The config changed on disk and they loaded it: every line is a new one, only the names are left to go by."""
+
+    def load(self, t: Tui, text: str) -> None:
+        """Change the config behind its back and take the new version."""
+        write(self.config, text)
+        t.send("j", "The config changed on disk")
+        t.send("l", "Loaded the new version")
+
+    def test_reordered_config_keeps_the_host(self):
+        t = self.start(ABC + "\nHost d\n  Port 4\n")
+        self.pick(t, "c", "")
+        self.load(t, "Host d\n  Port 4\n\nHost c\n  Port 3\n\nHost b\n  Port 2\n\nHost a\n  Port 1\n")
+        self.at(t, "c", 4)
+
+    def test_host_moved_to_the_end_stays_selected(self):
+        t = self.start(ABC)
+        self.pick(t, "a", "")
+        self.load(t, "Host b\n  Port 2\n\nHost c\n  Port 3\n\nHost a\n  Port 1\n")
+        self.at(t, "a", 7)
+
+    def test_host_moved_among_more_hosts_stays_selected(self):
+        t = self.start(ABC)
+        self.pick(t, "b", "")
+        self.load(t, "Host x\n\nHost c\n  Port 3\n\nHost b\n  Port 2\n\nHost a\n  Port 1\n\nHost y\n")
+        self.at(t, "b", 6)
+
+
 class FocusTests(ListCase):
     def test_same_alias_twice(self):
         t = self.start("Host a\n  Port 1\n\nHost b\n\nHost a\n  Port 3\n")
