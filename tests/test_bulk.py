@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import unittest
+from typing import Any
+from unittest import mock
 
-from helpers import Tui, load, since, takes_trailing_comments, write
+from helpers import Tui, doc, load, since, takes_trailing_comments, write
 from test_edit import EditCase
 
 m = load()
@@ -274,6 +276,41 @@ class ChangeTests(BulkCase):
         self.pick(t, "Address")
         self.type(t, "%z")
         t.wait_for("ssh doesn't accept this")
+
+
+class OldSshTests(unittest.TestCase):
+    """What "none, connect directly" does on marked hosts where ssh takes ProxyJump none for a host, 7.7 and older."""
+    DIRECT: dict[str, list[str]] = {"proxycommand": ["none"], "proxyjump": []}  # what pick() sends there
+
+    def set(self, text: str, *names: str) -> Any:
+        """An App without a screen or ssh, after that edit on those hosts."""
+        app = m.App.__new__(m.App)
+        app.doc, app.away = doc(text), None
+        app.sources, app.problems, app.undos, app.floor = [], [], [], 0
+        app.store = mock.Mock(target="/nowhere/config")
+        app.rows = m.host_rows(app.doc, [])
+        app.message("")
+
+        def apply(change: Any, alias: str | None, what: str = "that", **_: object) -> bool:
+            change()
+            app.undos.append(what)
+            return True
+        app.apply = apply
+        self.assertTrue(app.set_all(tuple((r.block.index, r.label) for r in app.rows if r.alias in names), self.DIRECT, None))
+        return app
+
+    def test_says_what_it_did(self):
+        app = self.set("Host a\n  ProxyJump gate\n\nHost b\n  ProxyJump gate\n\nHost gate\n", "a", "b")
+        self.assertEqual(app.doc.to_bytes().decode(), "Host a\n  ProxyCommand none\n\nHost b\n  ProxyCommand none\n\nHost gate\n")
+        self.assertEqual(app.note, "Set Proxy command to none and unset Jump through on 2 hosts. U undoes it.")
+        self.assertTrue(app.note_good)
+
+    def test_still_says_where_ssh_ignores_it(self):
+        text = "Host a*\n  ProxyJump gate\n\nHost a1\n  ProxyJump gate\n\nHost b\n  ProxyJump gate\n\nHost gate\n"
+        app = self.set(text, "a1", "b")
+        self.assertEqual(app.note, "Set Proxy command to none and unset Jump through on 2 hosts. U undoes it. "
+                                   "On a1 ssh ignores Proxy command, an earlier line already sets it.")
+        self.assertFalse(app.note_good)
 
 
 class AddingTests(BulkCase):

@@ -14999,13 +14999,21 @@ class App:
         elif nth is None and dropped and set(values) < set(same):
             what = f"Removed {brief(dropped)} from {name}"
         else:
-            *most, last = [f"{label(k)} to {brief(v)}" for k, v in options.items()]
+            # one option can go while another comes, like ProxyJump for ProxyCommand none
+            *most, last = [f"{label(k)} to {brief(v)}" for k, v in options.items() if v] + \
+                [f"unset {label(k)}" for k, v in options.items() if not v]
             what = f"Set {', '.join(most)} and {last}" if most else f"Set {last}"
         *most, last = map(label, options)
+
+        def ignored(block: MarkedBlock) -> dict[str, list[str]]:
+            """The options we set that an earlier line beats, each with the hosts where it does."""
+            doing = {a for a, _ in todo}
+            found = {k: [a for a, b in block.each if a in doing and find_shadow(self.doc, b, k, a, block.others(a, b))]
+                     for k, v in options.items() if v}
+            return {k: names for k, names in found.items() if names}
         # ssh only expands % for the host it's asked about, so ask about one that will use this
-        beaten = [a for a, b in todo if any(options.values()) and any(
-            find_shadow(self.doc, b, k, a, block.others(a, b)) for k in options)]
-        asked = next((a for a, _ in hit if a not in beaten), hit[0][0])
+        unused = {a for names in ignored(block).values() for a in names}
+        asked = next((a for a, _ in hit if a not in unused), hit[0][0])
         self.message("")  # whatever is there after this came from the check
         names = f"{', '.join(most)} and {last}" if most else last
         if not self.apply(change, asked, f"{names} on {count_hosts(len(hit))}", every=True):
@@ -15029,8 +15037,11 @@ class App:
         if left_out:
             text += f" Left out {few(left_out)}, " + (
                 "it can't jump through itself." if len(left_out) == 1 else "they can't jump through themselves.")
-        if beaten:
-            text += f" On {self.which(beaten, block.each)} ssh ignores it, an earlier line already sets it."
+        # only now, a line this took away doesn't beat anything anymore
+        beaten = ignored(self.marked_block(targets))
+        for k, losers in beaten.items():
+            text += f" On {self.which(losers, block.each)} ssh ignores {label(k) if len(options) > 1 else 'it'}, " \
+                "an earlier line already sets it."
         self.message(f"{text} {trouble}".strip(), good=not (beaten or trouble))
         return True
 
