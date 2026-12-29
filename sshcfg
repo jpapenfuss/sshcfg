@@ -2960,6 +2960,8 @@ def _expand_env(path: str) -> str:
         if match[1] not in os.environ:
             raise _NotSet(match[1])
         return os.environ[match[1]]
+    if re.search(r"\$\{[^}]*$", path):  # ssh gets that far even if one before it isn't set
+        raise _BadInclude(f"{path}: the }} after ${{ is missing")
     return re.sub(r"\$\{([^}]*)\}", value, path)
 
 
