@@ -78,6 +78,30 @@ class LoginTests(unittest.TestCase):
                 self.assertIn("curve25519-sha256", f.offer)
                 self.assertEqual(m.read_failure(said["refused"], "a", "/d/c").port, "2223")
 
+    def test_a_host_certificate_and_an_old_server(self):
+        """With less to say, the login comes closer to the certificate's line than its name could have written."""
+        plan = m.TestPlan({"user": ["claude"], "hostname": ["web1"], "port": ["22"]}, [], "web1", 10)
+        for version in SAID:
+            log = re.sub(r"^debug1: kex_input_ext_info: \S+ \(unrecognised\)\n", "", SAID[version]["logins"]["works"], flags=re.M)
+            log = re.sub("server-sig-algs=<[^>]*>", "server-sig-algs=<ssh-ed25519,ssh-rsa,rsa-sha2-256,rsa-sha2-512,ssh-dss,"
+                         "ecdsa-sha2-nistp256,ecdsa-sha2-nistp384,ecdsa-sha2-nistp521>", log)
+            key = re.search(r"^debug1: Server host key: (\S+) (\S+)$", log, re.M)
+            assert key
+            cert = f'debug1: Server host certificate: {key[1]}-cert-v01@openssh.com {key[2]}, serial 0 ID "web1" CA ' \
+                f"ssh-ed25519 {key[2]} valid forever"
+            log = log.replace(key[0], cert).replace("'[127.0.0.1]:2222' is known and matches the ED25519 host key",
+                                                    "'web1' is known and matches the ED25519-CERT host certificate")
+            with self.subTest(version):
+                self.assertIn("host certificate.\n", log)
+                self.assertTrue(m.probe_arrived(log))
+                self.assertEqual(m.read_failure(log, "web1", "/d/c").kind, "works")
+                self.assertEqual(m.judge_test(log, "", plan).kind, "works")
+                # and at every look before ssh is done, once it said the next thing
+                stop = log.index("debug1: Entering interactive session.\n") + 38
+                for end in (n.end() for n in re.finditer("\n", log) if n.end() >= stop):
+                    self.assertTrue(m.logged_in(log[:end]), log[stop:end])
+                self.assertFalse(m.logged_in(log[:log.index("Authenticated to ")]))
+
     def test_fingerprints_can_be_md5(self):
         """FingerprintHash md5 is theirs to set, and the tries read the same log."""
         plan = m.TestPlan({"user": ["claude"], "hostname": ["127.0.0.1"], "port": ["2222"]}, [], "a", 10)

@@ -419,6 +419,33 @@ class ReadTests(unittest.TestCase):
         self.assertTrue(m.probe_arrived(START + real + line % "web1" + KEYS + AUTH + IN.format("web1")))
         self.assertFalse(m.probe_arrived(START + real + line % "web1" + IN.format("web1")))
 
+    def test_a_login_close_behind_a_host_certificate(self):
+        real = HELLO.format("10.0.0.5", 22, "me").rpartition("debug1: Server host key")[0]
+        line = f'debug1: Server host certificate: ssh-ed25519-cert-v01@openssh.com {PRINT}, serial 0 ID "%s" CA ssh-ed25519 ' \
+            "SHA256:ca valid forever\n"
+        login = IN.format("web1").replace("\r", "")
+        after = "debug1: Requesting no-more-sessions@openssh.com\ndebug1: Entering interactive session.\n" \
+            "debug1: pledge: network\ndebug1: client_input_global_request: rtype hostkeys-00@openssh.com want_reply 0\n"
+        for size in range(300, 1300, 7):  # of everything from the certificate to the login
+            between = KEYS + "debug1: kex_input_ext_info: server-sig-algs=<" + "a" * size
+            log = START + real + line % "web1" + between[:size - len(line % "web1") - 3] + ">\n"
+            self.assertFalse(m.logged_in(log), size)
+            # if the last line ends where a full one would, nothing tells them apart until ssh says more
+            self.assertEqual(m.logged_in(log + login + after), not 744 < size < 808, size)
+            self.assertTrue(m.logged_in(log + login) or 940 < size < 1000, size)
+        # a name that fills ssh's line can write all of that, and ssh says the rest
+        said = [KEYS.strip(), login.strip(), *after.split("\n")[:2], "debug1: client_input_global_request: rtype x want_reply 0"]
+        rest = "debug1: No matching CA found. Retry with plain key\r\nHost key verification failed.\r\n"
+        for n in range(600):
+            for end in ("", '" CA ssh-ed25519 SHA256:ca valid forever'):
+                fill = ("r", "\r", "\n", "\r\n", " ")[n % 5] * (n * 2)
+                name = "\r\n".join(["x" + end, *said[n % 3:], fill, *said[n % 2 * 3:]][:3 + n % 9])
+                wrote = START + real + (line % name)[:1017 + n % 7] + "\r\n"
+                for text in (wrote, wrote + rest[:52], wrote + rest):
+                    own = text.replace("\r\n", "\n")
+                    self.assertFalse(m.logged_in(own), name)
+                    self.assertNotIn("NEWKEYS", m.before_peer(own), name)
+
     def test_a_changed_key_isnt_fine_because_ssh_goes_on(self):
         # StrictHostKeyChecking no
         warned = changed("/k", 2).replace("Host key verification failed.\n", "")

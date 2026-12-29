@@ -6783,13 +6783,15 @@ def logged_in(own: str) -> bool:
 
     A server can get that line in there itself, before ssh looks at its key. So it only counts if ssh was done with
     that, which is when it switches to the new keys, before the server had a say. After a host certificate the line has
-    to be further down than its name can reach: ssh doesn't read on until it checked the key.
+    to be further down than its name can reach, see cert_reach(): ssh doesn't read on until it checked the key.
     """
     if not re.search("^Authenticated to ", own, re.M):
         return False
     m, cert = _PEER.search(own), _HOST_CERT.search(own)
-    if cert and (not m or cert.start() < m.start()) and log_size(own[cert.start():]) >= LOG_LINE:
-        return bool(re.search("^Authenticated to ", own[cert.start() + LOG_LINE + 50:], re.M))
+    if cert and (not m or cert.start() < m.start()) and cert_reach(own, cert) != cert.end():
+        # what ssh says next, in case the login itself is still within reach
+        return bool(re.search(r"^(?:Authenticated to |debug1: Entering interactive session\.$|debug1: client_input_global_request: )",
+                              own[cert_reach(own, cert):], re.M))
     return bool(re.search("^debug1: SSH2_MSG_NEWKEYS received", before_peer(own), re.M))
 
 
@@ -6828,12 +6830,28 @@ def log_size(log: str) -> int:
     return len(log) + log.count("\n")
 
 
+def cert_reach(log: str, cert: re.Match[str]) -> int:
+    """Where in log the lines end that the name in a host certificate can have written. cert is where _HOST_CERT found it.
+
+    That's the end of its own line if the name did nothing: the line is whole and nothing got cut off. ssh cuts where
+    LOG_LINE characters or a few more are full and breaks the line there, so if it did, it was at one of the line
+    breaks that can be that far down, and the last of them is the limit.
+    """
+    start, far = cert.start(), cert.start() + LOG_LINE + 50
+    breaks = [m.start() for m in re.finditer("\n", log[:far + 1]) if m.start() > start]
+    if len(log) <= far and not log.endswith("\n"):
+        breaks.append(len(log))  # still writing
+    cuts = [n for n in breaks if log_size(log[start:n]) >= LOG_LINE]
+    if cuts:
+        return cuts[-1]
+    return cert.end() if cert[2] and len(_CERT_END.findall(log)) == 1 else far
+
+
 def before_peer(log: str) -> str:
     """The part of a log only ssh can have written. Those end up in there as they are, line breaks included."""
     m, cert = _PEER.search(log), _HOST_CERT.search(log)
     end = m.start() if m else len(log)
-    if cert and cert.start() < end and not (
-            cert[2] and len(_CERT_END.findall(log)) == 1 and log_size(log[cert.start():]) < LOG_LINE):
+    if cert and cert.start() < end and cert_reach(log, cert) != cert.end():
         end = cert.end(1)
     return log[:end]
 
