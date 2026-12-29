@@ -421,6 +421,25 @@ class ScreenTests(EditCase):
         order = m.Order(d, "config", m.load_includes(d, self.ssh_dir)[0])
         self.assertEqual(m.App.key_agent(mock.Mock(main=d, near=order.near)), ("/included", ""))
 
+    def test_agent_that_depends_on_the_host(self):
+        """With no host to fill in, a path made up from %h is one ssh never opens."""
+        by_host = "Agent socket in your defaults depends on the host, so no agent is shown."
+        unknown = "Can't tell which ssh-agent your defaults mean."
+        for value, want in (("/agents/%h.sock", ("", by_host)), ("/agents/%r@%n.sock", ("", by_host)),
+                            ("/agents/%p", ("", by_host)), ("/agents/%C.sock", ("", by_host)),
+                            ("/agents/%%h.sock", ("/agents/%h.sock", "")), ("/agents/%i", (f"/agents/{os.getuid()}", "")),
+                            ("/agents/%Z", ("", unknown)), ("$SSHCFG_NOT_SET_ANYWHERE", ("", unknown))):
+            d = doc(f"Host *\n  IdentityAgent {value}\n")
+            order = m.Order(d, "config", [])
+            self.assertEqual(m.App.key_agent(mock.Mock(main=d, near=order.near)), want, value)
+
+    def test_agent_that_depends_on_the_host_on_screen(self):
+        t = self.keys(TEXT + "\nHost *\n  IdentityAgent ~/.agents/%h.sock\n", SSH_AUTH_SOCK=self.agent())
+        t.wait_for("Agent socket in your defaults depends on the host")
+        self.assertNotIn("~", t.lines()[1])  # fits the line it has
+        t.send("a")
+        self.assertNotIn("start the program", t.redraw())
+
     def test_dead_agent_from_the_defaults(self):
         t = self.keys("Host a\n\nHost *\n  IdentityAgent ~/gone.sock\n", SSH_AUTH_SOCK=self.agent())
         t.send("a", "start the program that belongs to")
