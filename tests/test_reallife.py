@@ -202,6 +202,14 @@ class FindingTests(Case):
         self.assertIn("order differs", m.summary(a, b))
         self.assertIn("Only comments", m.summary(a, b"# x\n\n" + a))
 
+    def test_summary_of_other_line_endings(self):
+        """It said every host changed."""
+        a = b"Host a\n  Port 1\n\nHost b\n  Port 2\n"
+        self.assertEqual(m.summary(a, a.replace(b"\n", b"\r\n")), "Only line endings differ")
+        self.assertEqual(m.summary(a.replace(b"\n", b"\r\n"), a), "Only line endings differ")
+        self.assertEqual(m.summary(a, a.replace(b"\n", b"\r\n").replace(b"Port 2", b"Port 3")), "Changed: b")
+        self.assertEqual(m.summary(a, a[:-1]), "Only line endings differ")
+
 
 if __name__ == "__main__":
     unittest.main()

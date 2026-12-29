@@ -6,6 +6,7 @@ import shutil
 import signal
 import tempfile
 import unittest
+from unittest import mock
 
 from helpers import Tui, doc, load, write
 from test_edit import EditCase
@@ -592,6 +593,20 @@ class DiedTests(IncludedCase):
             os.utime(path, (1, 1))
         m.sweep_temp()
         self.assertEqual([os.path.exists(p) for p in (old, new, theirs)], [False, True, True])
+
+    def test_old_folders_go_from_tmp_too(self):
+        """Tests and the look at a failed connection use /tmp if the temp folder's name isn't safe in a shell command."""
+        looked = []
+
+        def listed(path: str) -> list[str]:
+            looked.append(path)
+            return []
+        for where, want in (("/x/tmp with space", ["/x/tmp with space", "/tmp"]), ("/x/\u00e9", ["/x/\u00e9", "/tmp"]),
+                            ("/var/x.y+z-1", ["/var/x.y+z-1"]), ("/tmp", ["/tmp"])):
+            del looked[:]
+            with mock.patch.object(tempfile, "tempdir", where), mock.patch.object(m.os, "listdir", listed):
+                m.sweep_temp()
+            self.assertEqual(looked, want)
 
     @no_root
     def test_part_of_it_is_read_only_now(self):

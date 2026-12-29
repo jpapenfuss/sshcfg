@@ -48,6 +48,34 @@ class WordsTests(unittest.TestCase):
                          ["+" + ln for ln in WEB3.splitlines()] + ["+", " Host db", "-  Port 2200", "+  Port 22"])
         self.assertEqual(m.changes(doc(OLD), doc(OLD)), [])
 
+    def test_diff_names_the_host_below_a_changed_comment(self):
+        """The Port line used to read as Host a's, or as nobody's."""
+        old = "Host a\n  User x\n  Port 1\n\nHost b\n  # jump box\n  User y\n  Port 2\n"
+        new = old.replace("User x", "User xx").replace("jump box", "bastion").replace("Port 2", "Port 22")
+        b = [" Host b", "-  # jump box", "+  # bastion", "-  Port 2", "+  Port 22"]
+        self.assertEqual(m.changes(doc(old), doc(new)), [" Host a", "-  User x", "+  User xx"] + b)
+        self.assertEqual(m.changes(doc(old), doc(new.replace("User xx", "User x"))), b)
+
+    def test_diff_names_the_host_once(self):
+        old = "Host a\n  User x\n\n  Port 1\n  Compression yes\n\n# about b\n\nHost b\n"
+        self.assertEqual(m.changes(doc(old), doc(old.replace("x\n\n", "x\n").replace("yes", "no"))),
+                         [" Host a", "-", "-  Compression yes", "+  Compression no"])
+        # between two hosts it's nobody's
+        self.assertEqual(m.changes(doc(old), doc(old.replace("about b", "b"))), ["-# about b", "+# b"])
+        self.assertEqual(m.changes(doc(old), doc(old.replace("Host b", "Host c"))), ["-Host b", "+Host c"])
+        gone = old.replace("yes\n\n# about b\n\nHost b\n", "no\n")
+        self.assertEqual(m.changes(doc(old), doc(gone)),
+                         [" Host a", "-  Compression yes", "-", "-# about b", "-", "-Host b", "+  Compression no"])
+
+    def test_diff_of_thousands_of_changes(self):
+        """The screen that confirms a restore took seconds to come up."""
+        text = "".join(f"Host h{n}\n  HostName h{n}.x\n  User a\n\n" for n in range(4000))
+        start = time.process_time()
+        said = m.changes(doc(text), doc(text.replace("User a", "User b")))
+        self.assertLess(time.process_time() - start, 2)
+        self.assertEqual(said[:6], [" Host h0", "-  User a", "+  User b", " Host h1", "-  User a", "+  User b"])
+        self.assertEqual(len(said), 12000)
+
     def test_age(self):
         for seconds, want in ((-999, "future"), (5, "now"), (150, "2 min"), (3600, "1 hour"), (7300, "2 hours"),
                               (3 * 86400, "3 days"), (20 * 86400, "2 weeks"), (100 * 86400, "3 months"),
@@ -134,6 +162,18 @@ class PutBackTests(unittest.TestCase):
         now = self.delete(old, "b")
         self.assertEqual(now, "Host a\n  Port 1\n  User deploy\n\n")
         self.assertEqual(put_back(now, old, "b"), now + "Host b\n  Port 2\n  User deploy\n")
+
+    def test_shared_settings_that_are_still_there_stay_shared(self):
+        """It got a copy of them in its own block as well."""
+        for old in ("Host a b\n  User deploy\n\nHost a\n  Port 1\n\nHost b\n  Port 2\n",
+                    "Host a\n  Port 1\n\nHost b\n  Port 2\n\nHost a b\n  User deploy\n"):
+            for name in "ab":
+                with self.subTest(name, old=old):
+                    d, own = doc(old), next(b for b in doc(old).blocks() if b.patterns == [name])
+                    m.delete_block(d, d.blocks()[own.index])
+                    self.assertEqual([h[:2] for h in m.lost_hosts(doc(old), d)], [(own.index, name)])
+                    m.put_back(d, doc(old), own.index)
+                    self.assertEqual(d.to_bytes().decode().rstrip("\n"), old.rstrip("\n"))
 
     def test_line_endings_and_missing_newline(self):
         self.assertEqual(put_back("Host a\r\n  Port 1", "Host a\n  Port 1\n\nHost b\n  Port 2", "b"),

@@ -9681,18 +9681,20 @@ def scratch_dir(prefix: str = "sshcfg-", where: str | None = None) -> str:
 
 def sweep_temp() -> None:
     """Remove the scratch folders that an sshcfg died over. They only hold copies."""
-    where = tempfile.gettempdir()
-    with suppress(OSError):
-        for name in os.listdir(where):
-            path = os.path.join(where, name)
-            with suppress(OSError):
-                if not name.startswith("sshcfg-") or not os.path.isfile(os.path.join(path, SCRATCH)):
-                    continue
-                st = os.lstat(path)
-                # tests can stay on screen for a while, the others only last as long as ssh takes
-                old = time.time() - st.st_mtime > (7 * 86400 if name.startswith("sshcfg-test-") else 3600)
-                if old and stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077:
-                    shutil.rmtree(path, ignore_errors=True)
+    ours = tempfile.gettempdir()
+    # TestRun and probe() go to /tmp if the name isn't safe in ssh's shell command
+    for where in dict.fromkeys([ours] + ["/tmp"] * (not re.fullmatch(r"[\w/.+-]+", ours, re.A))):
+        with suppress(OSError):
+            for name in os.listdir(where):
+                path = os.path.join(where, name)
+                with suppress(OSError):
+                    if not name.startswith("sshcfg-") or not os.path.isfile(os.path.join(path, SCRATCH)):
+                        continue
+                    st = os.lstat(path)
+                    # tests can stay on screen for a while, the others only last as long as ssh takes
+                    old = time.time() - st.st_mtime > (7 * 86400 if name.startswith("sshcfg-test-") else 3600)
+                    if old and stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077:
+                        shutil.rmtree(path, ignore_errors=True)
 
 
 # --- saving several files ---
@@ -9794,14 +9796,17 @@ def _sync(folder: str) -> None:
 
 
 def _dress(temp: str, path: str, mode: int) -> None:
-    """Give the new version of a file the mode and the group of the one it replaces. mode is from _new_mode()."""
+    """Give the new version of a file the mode and the group of the one it replaces. mode is from _new_mode(), or the old one's.
+
+    Without the group it's not for whoever has the folder's group instead.
+    """
     if mode & 0o070:
         try:
             group = os.stat(path).st_gid
             if os.stat(temp).st_gid != group:
                 os.chown(temp, -1, group)
-        except OSError:  # gone, or a group we aren't in. Then it's not for whoever has the folder's
-            mode &= 0o707 if not mode & 0o004 else 0o777
+        except OSError:  # gone, or a group we aren't in. A save taken back can have the bit to write
+            mode &= 0o707 if not mode & 0o004 else 0o757
     os.chmod(temp, mode)
 
 
@@ -10031,6 +10036,12 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
         root_check(Journal.name(config.target))
         # only two saves in the same instant could both get past this
         if os.path.lexists(Journal.name(config.target)):
+            stale: Journal | None = None
+            with suppress(OSError, ValueError, SaveCutOff):
+                stale = Journal.find(config.target)  # one that's all done but wouldn't go last time goes now
+            if stale:
+                stale.release()
+        if os.path.lexists(Journal.name(config.target)):
             raise SaveCutOff("an earlier save isn't finished. Restart sshcfg to sort it out. If that doesn't help and your "
                              f"files look right, delete {tilde(Journal.name(config.target))}")
         swaps: list[Swap] = []
@@ -10126,7 +10137,7 @@ def compared(a: Sequence[str], b: Sequence[str]) -> difflib.SequenceMatcher[str]
 
 
 def line_changes(a: Sequence[str], b: Sequence[str]) -> list[str]:
-    """What difflib.unified_diff() says, without the file names on top."""
+    """A diff in the format of difflib.unified_diff(), without the file names on top. The hunks are compared()'s."""
     def span(start: int, end: int) -> str:
         return f"{start + (end > start)}" + f",{end - start}" * (end - start != 1)
     out = []
@@ -10162,6 +10173,12 @@ class Piece(NamedTuple):
         return "" if not b else "the top of the file" if not b.header else \
             "Defaults" if b.patterns == ["*"] else " ".join(b.patterns) or f"{b.header.keyword} {b.header.value}".strip()
 
+    @property
+    def key(self) -> str:
+        """What it is to merge(). Two names can read the same: a host called Defaults and Host *, Host "a b" and Host a b."""
+        b = self.block
+        return "\0" + "\0".join(b.patterns) if b and b.patterns else self.name
+
 
 def pieces(doc: Document) -> list[Piece]:
     """The whole file, cut up block by block. Leaves out empty pieces."""
@@ -10176,7 +10193,7 @@ def pieces(doc: Document) -> list[Piece]:
 
 
 def keys(some: list[Piece]) -> list[tuple[str, int, bool]]:
-    """What makes it the same piece in another version: a block's name, or the block it comes after.
+    """What makes it the same piece in another version: a block's key, or the block it comes after.
 
     The number tells blocks with the same name apart. The last one is False for what's between blocks.
     """
@@ -10184,8 +10201,8 @@ def keys(some: list[Piece]) -> list[tuple[str, int, bool]]:
     seen: Counter[str] = Counter()
     for p in some:
         if p.block:
-            seen[p.name] += 1
-            out.append((p.name, seen[p.name], True))
+            seen[p.key] += 1
+            out.append((p.key, seen[p.key], True))
         else:
             out.append((*(out[-1][:2] if out else ("", 0)), False))
     return out
@@ -10208,12 +10225,13 @@ def summary(old: bytes, new: bytes) -> str:
     for data, texts in ((old, before), (new, after)):
         for p in pieces(Document.from_bytes(data)):
             if p.block:
-                texts.setdefault(p.name, []).append(p.text)
+                texts.setdefault(p.name, []).append(p.text.replace("\r\n", "\n"))  # CRLF alone is no change to a host
     groups = (("Added", [n for n in after if n not in before]),
               ("Changed", [n for n in after if n in before and before[n] != after[n]]),
               ("Removed", [n for n in before if n not in after]))
     return ". ".join(f"{what}: {and_so_on(names)}" for what, names in groups if names) or \
         ("The order differs, and that can matter to ssh" if hosts_in_order(old) != hosts_in_order(new) else
+         "Only line endings differ" if raw_lines(old) == raw_lines(new) else
          "Only comments or empty lines differ")
 
 
@@ -10256,7 +10274,7 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
                 raise Clash(and_so_on(list(dict.fromkeys(both))) or "the lines between hosts", dict.fromkeys(both))
             if i == at:
                 # new hosts in the same spot. Which goes first is a guess, so it can't matter
-                ours, others = ([p for p in e[3] if p.block and p.name not in [o.name for o in old[e[0]:e[1]]]]
+                ours, others = ([p for p in e[3] if p.block and p.key not in [o.key for o in old[e[0]:e[1]]]]
                                 for e in (last, edit))
                 hosts = [set(q for p in new if p.block for q in p.block.patterns or ["*"]) for new in (ours, others)]
                 if ours and others and (not all(map(is_concrete, hosts[0] | hosts[1])) or hosts[0] & hosts[1]):
@@ -10274,19 +10292,19 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
         if n > max(h[name] for h in had):
             raise Clash(name)
     # a move is a delete and an add, so the add can outlive a delete by the other one
-    there = [{p.name for p in ps if p.block} for ps in (old, *sides, pieces(doc))]
-    for name in sorted(there[0] & there[3]):
-        if name not in there[1] or name not in there[2]:
-            raise Clash(name)
-    named, had_named = (Counter(p.name for p in pieces(doc) if p.block), [Counter(p.name for p in ps if p.block) for ps in (old, *sides)])
-    for name, n in named.items():  # both moved it
-        if n > max(h[name] for h in had_named):
-            raise Clash(name)
+    there = [{p.key: p.name for p in ps if p.block} for ps in (old, *sides, pieces(doc))]
+    for key in sorted(there[0].keys() & there[3].keys()):
+        if key not in there[1] or key not in there[2]:
+            raise Clash(there[0][key])
+    named, had_named = (Counter(p.key for p in pieces(doc) if p.block), [Counter(p.key for p in ps if p.block) for ps in (old, *sides)])
+    for key, n in named.items():  # both moved it
+        if n > max(h[key] for h in had_named):
+            raise Clash(there[3][key])
     # the first value wins, so nobody gets to the other side of a shared block without somebody meaning it
     now = pieces(doc)
-    spots = [{p.name: n for n, p in enumerate(ps) if p.block} for ps in sides]
+    spots = [{p.key: n for n, p in enumerate(ps) if p.block} for ps in sides]
     # by name once, this gets to every pair
-    known = [(n, p.name, p.block, [s.get(p.name) for s in spots]) for n, p in enumerate(now) if p.block and p.block.kind != "preamble"]
+    known = [(n, p.name, p.block, [s.get(p.key) for s in spots]) for n, p in enumerate(now) if p.block and p.block.kind != "preamble"]
     for w, _, shared, theirs_at in known:
         if shared.patterns and all(map(is_concrete, shared.patterns)):
             continue
@@ -10301,9 +10319,11 @@ def merge(base: bytes, mine: bytes, theirs: bytes) -> bytes:
     for title, n in groups.items():
         if n > max(h[title] for h in had_groups):
             raise Clash(f"the group {title}")
-    for name in set(had[1]) | set(had[2]):
-        if name not in have and jumpers(doc, name) and not any(
-                name not in h and jumpers(d, name) for d, h in zip(docs[1:], had[1:])):
+    gone = [name for name in set(had[1]) | set(had[2]) if name not in have]
+    # once for all of them, a config per name takes seconds with hundreds gone
+    through = [{hop for b in d.blocks() for hop in jumps_of(b)} for d in ((doc, *docs[1:]) if gone else ())]
+    for name in gone:
+        if name in through[0] and not any(name not in h and name in t for t, h in zip(through[1:], had[1:])):
             raise Clash(name)
     return data
 
@@ -10462,15 +10482,24 @@ def changes(old: Document, new: Document) -> list[str]:
     """
     a, b = ([ln.raw.rstrip("\r\n") for ln in d.lines] for d in (old, new))
     out, head = [], None
-    for op, i, i2, j, j2 in difflib.SequenceMatcher(None, a, b).get_opcodes() if a != b else []:
+    spans = [[(blk.start, blk.end) for blk in d.blocks()[1:] if blk.start is not None] for d in (old, new)]
+
+    def inside(side: int, at: int) -> bool:
+        """Whether that line is one of a block's own, below its header."""
+        n = bisect_left(spans[side], (at,)) - 1
+        return n >= 0 and at < spans[side][n][1]
+
+    for op, i, i2, j, j2 in compared(a, b).get_opcodes() if a != b else []:
         if op == "equal":
             head = next((ln.raw.strip() for ln in reversed(old.lines[i:i2]) if ln.kind == "header"), head)
             continue
-        # not if a host starts right here, then it's between the two
-        first = next((ln.kind for ln in old.lines[i:i2] + new.lines[j:j2] if ln.kind in ("option", "header")), "")
-        if head and first == "option":
+        kinds = [ln.kind for ln in old.lines[i:i2] + new.lines[j:j2] if ln.kind in ("option", "header")]
+        # not for lines between two hosts, or if one starts right here
+        if head and kinds[:1] != ["header"] and (i < i2 and inside(0, i) or j < j2 and inside(1, j)):
             out.append(" " + head)
-        head = None
+            head = None  # once is enough
+        if "header" in kinds:
+            head = None  # the lines below it are in that one, and it's in the diff
         out += ["-" + ln for ln in a[i:i2]] + ["+" + ln for ln in b[j:j2]]
     return out
 
@@ -10581,7 +10610,8 @@ def put_back(doc: Document, old: Document, index: int, more: Iterable[str] = ())
         for shared in lists:
             if name not in shared.patterns:
                 continue
-            now = {b.index for b in name_lists(doc.blocks(), more)}
+            # as if it were back already, or the settings it still shares look like somebody else's
+            now = {b.index for b in name_lists(doc.blocks(), chain(more, filter(is_concrete, block.patterns)))}
             # it can be down to one name, so name_lists() won't do
             rest = [b for b in doc.blocks() if b.patterns and set(b.patterns) <= set(shared.patterns) and (
                 b.index in now or len(b.patterns) == 1 and (
@@ -10714,7 +10744,7 @@ class Finder:
 
     @staticmethod
     def first_hops(blocks: list[Block]) -> list[str]:
-        """What the first ProxyJump says, or nothing if a ProxyCommand comes before it. blocks in file order."""
+        """The hosts in the first ProxyJump, or the one in a ProxyCommand that comes before it. blocks in file order."""
         for b in blocks:
             line = next((ln for ln in b.options if ln.key in RIVAL), None)
             if line:
@@ -10841,7 +10871,8 @@ class Finder:
                 ascii = line.isascii()  # then cells and characters are the same thing, and that's much faster
                 start = sum(widths[:n]) + GAP * n if ascii else sum(
                     len(pad(c, w)) + GAP for c, w in zip(columns[:n], widths))
-                if (end if ascii else cells(clean(columns[n]))) > widths[n]:
+                # a column cut off before its wide characters leaves an ASCII line too
+                if (end if ascii and columns[n].isascii() else cells(clean(columns[n]))) > widths[n]:
                     end = len(fit(columns[n], widths[n] - 1))
             if found[0] < end:
                 spans.append((start + found[0], start + min(found[1], end)))
@@ -10972,9 +11003,9 @@ class Kept:
                     os.replace(real, f"{real}.broken")
                 elif self.KEEP_MODE and os.path.exists(real):
                     os.chmod(temp, stat.S_IMODE(os.stat(real).st_mode))
-                os.replace(temp, real)
                 if self.forget and os.path.lexists(f"{real}.broken"):
-                    os.unlink(f"{real}.broken")
+                    os.unlink(f"{real}.broken")  # first: if it fails after the swap, update() applies the change twice
+                os.replace(temp, real)
             except BaseException:
                 with suppress(OSError):
                     os.unlink(temp)

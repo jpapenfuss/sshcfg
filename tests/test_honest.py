@@ -300,7 +300,9 @@ class FileTests(EditCase):
     def test_group_is_kept_or_shut_out(self):
         path, temp = write(self.home + "/f", "x"), write(self.home + "/t", "x")
         group = os.stat(path).st_gid
-        for fails, mode, want in ((False, 0o640, 0o640), (True, 0o640, 0o600), (True, 0o644, 0o644)):
+        # the last three are a save taken back, that gets the old mode as it was
+        for fails, mode, want in ((False, 0o640, 0o640), (True, 0o640, 0o600), (True, 0o644, 0o644),
+                                  (False, 0o664, 0o664), (True, 0o664, 0o644), (True, 0o660, 0o600)):
             with mock.patch.object(m.os, "chown", side_effect=OSError if fails else None) as chown, \
                     mock.patch.object(m.os, "stat", side_effect=lambda p, *a, **k: mock.Mock(st_gid=group + (p == path))):
                 m._dress(temp, path, mode)
