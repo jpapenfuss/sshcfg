@@ -2630,26 +2630,49 @@ class MovePlan:
         return parts, new
 
 
-def join_group(doc: Document, alias: str, group: int, closed: bool = False) -> bool:
-    """Move a host that was just added to the end of a group, -1 for above all groups.
+def join_group(doc: Document, aliases: Sequence[str], group: int, closed: bool = False) -> list[str]:
+    """Move hosts that were just added to the end of a group, -1 for above all groups. They keep the order they're in.
 
     closed is for the hosts in no group below that group's "end of" heading instead.
-    False if it had to stay where it is, because something above that group would beat it.
+    Returns the ones that had to stay outside, because something above that group would beat them.
     """
-    plan = MovePlan(doc, {next(b.index for b in doc.blocks() if alias in b.patterns)})
-    if closed:
+    def end(plan: MovePlan) -> tuple[int, Callable[[int], bool]]:
+        """The place below its last host, and whether a place is in there at all."""
+        if not closed:
+            return plan.end_of(group), lambda n: plan.group_at(n) == group
         low = next(i + 1 for i, p in enumerate(plan.anchors) if p.kind == "close" and p.group == group)
         high = next((i for i in range(low, len(plan.anchors)) if plan.anchors[i].kind == "heading"), len(plan.anchors))
-        at = max((i + 1 for i in range(low, high) if plan._is_host(plan.anchors[i])), default=low)
-        there = list(range(low, high + 1))
-    else:
-        at, there = plan.end_of(group), [n for n in range(plan.start + 1) if plan.group_at(n) == group]
-    if at > plan.start:  # it's as far down as it can be
-        at = max((n for n in there if n <= plan.start), default=-1)
-    if at < 0:
-        return False
-    doc.lines[:] = plan.take(at)
-    return True
+        return max((i + 1 for i in range(low, high) if plan._is_host(plan.anchors[i])), default=low), \
+            lambda n: low <= n <= high
+
+    found: dict[str, int] = {}
+    for block in doc.blocks():
+        for p in block.patterns:
+            found.setdefault(p, block.index)
+    new = {found[a]: a for a in aliases}
+    if not new:
+        return []
+    # one plan for all of them, each takes a pass over the file
+    plan = MovePlan(doc, set(new))
+    at, inside = end(plan)
+    out, go, above = [], set(), 0
+    for part in plan.parts:
+        if part.kind in ("top", "loose"):
+            continue
+        if not part.block or part.block.index not in new:
+            above += 1
+        elif above >= at:
+            go.add(part.block.index)
+        elif not inside(above):  # or it's as far down as it can be
+            out.append(new[part.block.index])
+    if go and len(go) < len(new):
+        plan = MovePlan(doc, go)
+        at = end(plan)[0]
+    if go:
+        order = {a: n for n, a in enumerate(aliases)}
+        plan.moving.sort(key=lambda p: order[new[p.block.index]] if p.block else 0)  # as they were asked for
+        doc.lines[:] = plan.take(at)
+    return out
 
 
 def _common_name(a: str, b: str) -> str | None:
@@ -14099,11 +14122,11 @@ class App:
         here = self.group_here()
 
         def both() -> None:
-            """Add them, then move them one by one, so they keep their order."""
+            """Add them, then move them together. They stay in the order the file has them in."""
             change()
             group, closed = here or (-1, False)
-            for name in names:
-                if here and not join_group(self.doc, name, group, closed) and group >= 0 and not closed:
+            for name in join_group(self.doc, names, group, closed) if here else []:
+                if group >= 0 and not closed:
                     self.message(f"{name} isn't in {group_titles(self.doc)[group]}: a wildcard or Match above that "
                                  "group could override its settings.")
         return both

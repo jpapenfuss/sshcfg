@@ -165,6 +165,48 @@ class MoveTests(unittest.TestCase):
                 self.assertEqual(*notes, text)
 
 
+class JoinTests(unittest.TestCase):
+    """join_group(), for hosts that were just added."""
+
+    def joined(self, text: str, names: list[str], group: int, closed: bool = False) -> tuple[list[str], list[str]]:
+        """Who had to stay outside, and the Host lines of the file afterwards."""
+        d = doc(text)
+        for name in names:
+            m.add_host(d, name)
+        out = m.join_group(d, names, group, closed)
+        return out, [" ".join(b.patterns) for b in d.blocks()[1:]]
+
+    def test_together_in_the_order_asked_for(self):
+        out, hosts = self.joined(GROUPED, ["lost", "web5", "new1"], 1)  # add_host put web5 first, above web*
+        self.assertEqual(out, [])
+        self.assertEqual(hosts, ["jump", "web1", "web2", "nas", "lost", "web5", "new1", "web*", "*"])
+
+    def test_same_place_as_one_alone(self):
+        for group in (-1, 0, 1):
+            _, hosts = self.joined(GROUPED, ["lost", "new1"], group)
+            _, one = self.joined(GROUPED, ["lost"], group)
+            self.assertEqual([h for h in hosts if h != "new1"], one, group)
+            self.assertEqual(hosts.index("new1"), hosts.index("lost") + 1, group)
+
+    def test_says_who_stays_outside(self):
+        text = "Host *.lab\n  User l\n\n#### PROD ####\n\nHost web1\n"
+        out, hosts = self.joined(text, ["a.lab", "b"], 0)
+        self.assertEqual(out, ["a.lab"])
+        self.assertEqual(hosts, ["a.lab", "*.lab", "web1", "b"])
+
+    def test_stays_where_a_wildcard_of_the_group_needs_it(self):
+        text = "#### PROD ####\n\nHost web1\n\nHost web*\n  User w\n\nHost db1\n"
+        out, hosts = self.joined(text, ["web5", "new1"], 0)
+        self.assertEqual(out, [])
+        self.assertEqual(hosts, ["web1", "web5", "web*", "db1", "new1"])
+
+    def test_below_the_end_of_a_group(self):
+        text = "#### PROD ####\n\nHost web1\n\n#### end of PROD ####\n\nHost loose\n\n#### LAB ####\n\nHost nas\n"
+        out, hosts = self.joined(text, ["a", "b"], 0, True)
+        self.assertEqual(out, [])
+        self.assertEqual(hosts, ["web1", "loose", "a", "b", "nas"])
+
+
 class BetweenFilesTests(unittest.TestCase):
     def test_random_files(self):
         """Nothing gets lost or mixed up on the way from one file to another."""

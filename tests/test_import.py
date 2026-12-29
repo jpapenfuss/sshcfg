@@ -493,6 +493,25 @@ class ImportTests(EditCase):
         self.assertNotIn("nas.lan", t.redraw())
         self.assertNotIn("unsaved", t.screen())
 
+    def test_several_join_the_group_in_the_order_shown(self):
+        config = ("#### PROD ####\n\nHost web1\n  HostName 10.0.0.1\n\n#### LAB ####\n\nHost nas0\n  HostName 10.0.0.5\n\n"
+                  "Host srv*\n  User www\n\nHost *\n  User me\n")
+        write(os.path.join(self.home, ".zsh_history"), "ssh lost.example.com\nssh srv5\nssh srv4\n")
+        t = self.start(config)
+        self.pick(t, "nas0", "i")
+        t.wait_for("Read this to find hosts?")
+        t.send("y", "> [ ] ")
+        t.send(" j j ", "3 picked")
+        t.send("\r", "Add 3 hosts?")
+        t.redraw()
+        shown = [ln.split("│")[1].split()[0] for ln in t.lines() if ln.count("│") == 2 and ln.split("│")[1].strip()]
+        shown = [name for name in shown if name in ("lost", "srv5", "srv4")]
+        self.assertEqual(sorted(shown), ["lost", "srv4", "srv5"])
+        t.send("y", "Added 3 hosts")
+        self.save(t)
+        hosts = [ln.split()[1] for ln in self.text().splitlines() if ln.startswith("Host ")]
+        self.assertEqual(hosts, ["web1", "nas0", *shown, "srv*", "*"])  # srv5 has to be above srv* anyway
+
     def test_find(self):
         t = self.open()
         t.send("y", "> [ ] jo@nas.lan")
