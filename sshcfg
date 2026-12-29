@@ -1174,6 +1174,25 @@ def _keep_apart(doc: Document, top: Line | None, near: int = 0) -> None:
         doc.lines.insert(i, parse_line(doc.eol))
 
 
+def _in_order(old: list[str], new: list[str]) -> dict[int, int]:
+    """The most of old that can stay where it is to end up as new: index in old to index in new, earliest first."""
+    # longest common subsequence. These are a handful of values, the table is tiny
+    most = [[0] * (len(new) + 1) for _ in range(len(old) + 1)]
+    for i in reversed(range(len(old))):
+        for j in reversed(range(len(new))):
+            most[i][j] = most[i + 1][j + 1] + 1 if old[i] == new[j] else max(most[i + 1][j], most[i][j + 1])
+    out, i, j = {}, 0, 0
+    while i < len(old) and j < len(new):
+        if old[i] == new[j]:
+            out[i] = j
+            i, j = i + 1, j + 1
+        elif most[i + 1][j] >= most[i][j + 1]:
+            i += 1
+        else:
+            j += 1
+    return out
+
+
 def _put_value(doc: Document, line: Line, value: str, near: int = 0) -> None:
     """Rewrite one line's value where it stands, verbatim. near is for Document.lineno()."""
     i, new = doc.lineno(line, near) - 1, line.with_value(value)
@@ -1187,7 +1206,10 @@ def _put_value(doc: Document, line: Line, value: str, near: int = 0) -> None:
 
 
 def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None:
-    """Replace an option's values. An empty list unsets it. They come unquoted, unless its syntax is verbatim."""
+    """Replace an option's values. An empty list unsets it. They come unquoted, unless its syntax is verbatim.
+
+    With a line per value, the lines end up in the order of values.
+    """
     name = FIELD[key.lower()].name if key.lower() in FIELD else key  # an old ssh may only know the old one
     key = option_key(key)
     syntax, repeat = _rules(key)
@@ -1200,19 +1222,31 @@ def set_values(doc: Document, block: Block, key: str, values: list[str]) -> None
     at, top = block.end, _next_top(doc, block)
 
     if repeat == "lines":
-        todo = list(values)
-        for line in lines:
+        # order counts, ssh tries keys in it. So keep the most lines that are in the order asked for already, and
+        # move or write the rest around them
+        kept = _in_order([_decode(ln, syntax) for ln in lines], values)
+        spare = [ln for n, ln in enumerate(lines) if n not in kept]
+
+        def put(where: int, some: list[str]) -> None:
+            """New lines in front of index where. One that only moves keeps its spelling and its comment."""
+            for n, value in enumerate(some):
+                moved = next((ln for ln in spare if _decode(ln, syntax) == value), None)
+                if moved:
+                    spare.remove(moved)
+                _insert(doc, where + n, moved.raw.rstrip("\r\n") if moved else f"{indent}{name} {encode(value)}")
+
+        done, slot = 0, None
+        for n, line in enumerate(lines):
             i = doc.lineno(line, block.first) - 1
-            value = _decode(line, syntax)
-            if value in todo:
-                todo.remove(value)
-                at = i + 1
+            if n in kept:
+                ahead = values[done:kept[n]]
+                put(i if slot is None else slot, ahead)
+                done, slot, at = kept[n] + 1, None, i + len(ahead) + 1
             else:
                 # keep the slot, new values go where the old ones were
                 del doc.lines[i]
-                at = i
-        for n, value in enumerate(todo):
-            _insert(doc, at + n, f"{indent}{name} {encode(value)}")
+                slot = at = i
+        put(at, values[done:])
         _keep_apart(doc, top, block.first)
         return
 

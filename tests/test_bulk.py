@@ -338,6 +338,23 @@ Host *
         self.assertEqual(self.saved(t).count("SendEnv Z\n  SendEnv Y\n"), 2)
 
     @since(7, 8)
+    def test_the_same_keys_in_another_order(self):
+        for name in ("k1", "k2"):
+            write(os.path.join(self.ssh_dir, name), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
+        t = self.marked("*e", "Host a\n  IdentityFile ~/.ssh/k1\n  IdentityFile ~/.ssh/k2\n\n"
+                              "Host b\n  IdentityFile ~/.ssh/k2 # why\n  IdentityFile ~/.ssh/k1\n\nHost *\n")
+        self.pick(t, "Private keys")
+        t.wait_for("[ ] k2")
+        # ssh tries them in this order, so b did change
+        t.send(" j \r", "Set Private keys to k1, k2 on 1 host. U undoes it. 1 already had it that way.")
+        t.send("n", "Enter change")
+        t.redraw()
+        self.assertIn("> Private keys            k1, k2\n", "\n".join(t.lines()) + "\n")
+        self.back(t, "Space mark")
+        self.assertEqual(self.saved(t), "Host a\n  IdentityFile ~/.ssh/k1\n  IdentityFile ~/.ssh/k2\n\n"
+                                        "Host b\n  IdentityFile ~/.ssh/k1\n  IdentityFile ~/.ssh/k2 # why\n\nHost *\n")
+
+    @since(7, 8)
     def test_keys_are_one_undo(self):
         write(os.path.join(self.ssh_dir, "id_new"), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
         t = self.marked("*e", self.TEXT)
