@@ -8573,7 +8573,7 @@ def write_into(doc: Document, block: Block, sources: list[Source], names: list[s
     """
     root = root or doc
     ledger, blocks = ledger_of(root, sources, doc), doc.blocks()
-    lists = {b.index for b in name_lists(blocks, listed_names(sources, doc, root))} | {block.index}
+    lists = {b.index for b in name_lists(blocks, lone_names(sources, doc, root))} | {block.index}
     homes: dict[str, Block] = {}
     for b in blocks:
         for p in b.patterns if b.index not in lists else []:
@@ -8617,7 +8617,7 @@ def uses_from(ledger: Ledger, block: Block, name: str) -> list[Line]:
 def name_lists(blocks: list[Block], more: Iterable[str] = ()) -> list[Block]:
     """Blocks like Host web1 db1 where each has its own block too, so this only holds what they share.
 
-    more is names that are hosts already, from included files.
+    more is names that are hosts already in other files, see lone_names().
     """
     # further down only one with a single name counts, or Host a b and Host b a would share with each other
     seen, out = {p for b in blocks if len(b.patterns) == 1 for p in b.patterns}.union(more), []
@@ -8648,9 +8648,21 @@ def listed_names(sources: list[Source], doc: Document | None = None, root: Docum
     """The hosts from included files that show up in the list.
 
     For an edit in one of those, doc is that one and root the config: then it's the hosts from all files but doc.
+    That's every name another file provides. For name_lists() only lone_names() count.
     """
     docs = {id(d): d for d in [s.doc for s in sources if s.listed] + ([root] if root else []) if d is not doc}
     return {p for d in docs.values() for ln in d.lines if ln.key == "host" for p in split_args(ln.value)}
+
+
+def lone_names(sources: list[Source], doc: Document | None = None, root: Document | None = None) -> set[str]:
+    """The hosts from other files that count as hosts already for name_lists(): the ones with a Host line to themselves.
+
+    A name that's only on a line with others doesn't, or the same Host a b in two files would each be what the other
+    one's hosts share, and host_rows() goes by this too. doc and root are as for listed_names().
+    """
+    docs = {id(d): d for d in [s.doc for s in sources if s.listed] + ([root] if root else []) if d is not doc}
+    return {ps[0] for d in docs.values() for ps in (split_args(ln.value) for ln in d.lines if ln.key == "host")
+            if len(ps) == 1}
 
 
 def ledger_of(root: Document, sources: list[Source], doc: Document, new: Document | None = None) -> Ledger:
@@ -8669,7 +8681,7 @@ def follow_names(doc: Document, sources: list[Source], change: Callable[[], obje
     """
     root = root or doc
     barred = [b.header for b in shut_out(doc, new)]
-    headers = [b.header for b in name_lists(doc.blocks(), listed_names(sources, doc, root))
+    headers = [b.header for b in name_lists(doc.blocks(), lone_names(sources, doc, root))
                if set(new) & set(b.patterns)]
     change()
     for header in barred:
@@ -10202,12 +10214,15 @@ def _hosts_now(doc: Document, more: Iterable[str]) -> set[str]:
     return {p for b in blocks if b.index not in lists for p in b.patterns if is_concrete(p)}.union(more)
 
 
-def lost_hosts(old: Document, doc: Document, more: Iterable[str] = ()) -> list[tuple[int, str, bool]]:
+def lost_hosts(old: Document, doc: Document, more: Iterable[str] = (),
+               others: Iterable[str] | None = None) -> list[tuple[int, str, bool]]:
     """Hosts of old that aren't like that in doc: index, names, and whether they're gone altogether. Those go first.
 
     Shared settings are only in here if there are still two hosts to share them. more is as for name_lists().
+    others is every name another file has, a host isn't gone while it's one of those. Without it that's more.
     """
     pairs, blocks, have = pair_blocks(old, doc), doc.blocks(), _hosts_now(doc, more)
+    around = have.union(more if others is None else others)
     lists = {b.index for b in name_lists(old.blocks(), more)}
     out = []
     for b in old.blocks():
@@ -10216,7 +10231,7 @@ def lost_hosts(old: Document, doc: Document, more: Iterable[str] = ()) -> list[t
             continue
         shared = b.index in lists
         if not shared or len(have & set(b.patterns)) > 1:
-            out.append((b.index, block_label(b), b.index not in pairs and (shared or not have & set(b.patterns))))
+            out.append((b.index, block_label(b), b.index not in pairs and (shared or not around & set(b.patterns))))
     return sorted(out, key=lambda h: not h[2])
 
 
@@ -11578,6 +11593,10 @@ class App:
         """The hosts from all files but the one being edited."""
         return listed_names(self.sources, self.doc, self.main)
 
+    def lone_names(self) -> set[str]:
+        """The ones of those that make a Host a b here shared settings, see lone_names()."""
+        return lone_names(self.sources, self.doc, self.main)
+
     def ledger(self, new: Document | None = None) -> Ledger:
         """What everybody gets now, or with new in place of the file being edited."""
         return ledger_of(self.main, self.sources, self.doc, new)
@@ -11595,7 +11614,7 @@ class App:
         names is as for follow_names().
         """
         return [d for d in self.other_files() if any(len(b.patterns) > 1 and set(names) & set(b.patterns) for b in d.blocks()) and any(
-            set(names) & set(b.patterns) for b in name_lists(d.blocks(), listed_names(self.sources, d, self.main)))
+            set(names) & set(b.patterns) for b in name_lists(d.blocks(), lone_names(self.sources, d, self.main)))
             or not self.locked(d) and shut_out(d, names)]
 
     def other_files(self) -> list[Document]:
@@ -13712,7 +13731,7 @@ class App:
     def open_new(self, name: str) -> None:
         """Select the host that was just added and open its form on the address."""
         self.focus, self.filter = next(r for r in self.rows if r.alias == name and r.doc is self.doc), ""
-        self.edit_block(self.doc, own_block(self.doc, name, self.other_names()).index, name, at=2)
+        self.edit_block(self.doc, own_block(self.doc, name, self.lone_names()).index, name, at=2)
 
     # hosts from ssh commands
 
@@ -13986,7 +14005,7 @@ class App:
     def dependents(self, aliases: list[str], block: Block, rest: list[str] = []) -> list[Block]:
         """Blocks that jump through an alias nobody else provides. rest is what block keeps."""
         blocks = self.doc.blocks()
-        lists = {b.index for b in name_lists(blocks, self.other_names())}  # don't make it a host
+        lists = {b.index for b in name_lists(blocks, self.lone_names())}  # don't make it a host
         others = self.other_names() | {p for b in blocks if b.index != block.index and b.index not in lists for p in b.patterns}
         found = {b.index: b for a in aliases if a not in others and not host_matches(rest, a)
                  for b in jumpers(self.doc, a)}
@@ -13995,7 +14014,7 @@ class App:
     def leaving(self, aliases: list[str], doomed: Container[int]) -> dict[str, list[str]]:
         """For follow_names: the aliases that are gone once these blocks don't have them anymore."""
         blocks = self.doc.blocks()
-        lists = {b.index for b in name_lists(blocks, self.other_names())}
+        lists = {b.index for b in name_lists(blocks, self.lone_names())}
         left = {p for b in blocks if b.index not in doomed and b.index not in lists for p in b.patterns}
         return {a: [] for a in aliases if a not in left | self.other_names()}
 
@@ -14057,7 +14076,7 @@ class App:
     def shared_with_nobody(self, new: Mapping[str, list[str]], but: Container[int]) -> list[Line]:
         """The shared settings that go along with the last host they're for. new is from leaving(), but the blocks that
         go anyway."""
-        return [ln for b in name_lists(self.doc.blocks(), self.other_names())
+        return [ln for b in name_lists(self.doc.blocks(), self.lone_names())
                 if b.index not in but and all(new.get(p) == [] for p in b.patterns) for ln in delete_lines(self.doc, b)]
 
     def another_one(self, names: list[str]) -> str:
@@ -14110,7 +14129,7 @@ class App:
         blocks = [b for b in self.doc.blocks() if b.index in moving]
         names = [block_label(b) or "a host without a name" for b in blocks]
         name = names[0] if len(names) == 1 else count_hosts(len(names))
-        home = plan = MovePlan(self.doc, moving, (), self.other_names())
+        home = plan = MovePlan(self.doc, moving, (), self.lone_names())
         docs = {id(d): d for d in [self.main] + [s.doc for s in self.sources if s.listed]}
         # a block with an Include could end up in the file it includes, and take that out of the config
         stuck = any(ln.key == "include" for b in blocks for ln in b.options)
@@ -14134,7 +14153,7 @@ class App:
                     to = n + 1 if key == curses.KEY_DOWN else n - 1 if key == curses.KEY_UP else None
                 if to is not None and to != n:
                     plan = home if files[to] is self.doc else MovePlan(
-                        files[to], set(), home.moving, listed_names(self.sources, files[to], self.main))
+                        files[to], set(), home.moving, lone_names(self.sources, files[to], self.main))
                     check, title = self.move_check(home, plan), ""
                     at = 0 if key == curses.KEY_DOWN else len(plan.anchors) if key == curses.KEY_UP else \
                         plan.end_of(-1) if plan.guests else plan.start
@@ -14150,8 +14169,8 @@ class App:
                     elif self.outlived(plan.doc):
                         return
                     if done:
-                        home = MovePlan(self.doc, moving, (), self.other_names())
-                        plan = MovePlan(plan.doc, set(), home.moving, listed_names(
+                        home = MovePlan(self.doc, moving, (), self.lone_names())
+                        plan = MovePlan(plan.doc, set(), home.moving, lone_names(
                             self.sources, plan.doc, self.main)) if plan.guests else home
                         check = self.move_check(home, plan)
                 elif key in ENTER and self.keep_place(home, plan, check, at, title, name, rows[0]):
@@ -14598,7 +14617,7 @@ class App:
 
         when is for the title, and hosts in likely come first. False if nothing came back.
         """
-        lost = lost_hosts(old, self.doc, self.other_names())
+        lost = lost_hosts(old, self.doc, self.lone_names(), self.other_names())
         # the ones that changed right after it are probably why they picked this backup
         lost.sort(key=lambda h: (not h[2], not set(h[1].split()) & set(likely)))
         if not lost:
@@ -14612,7 +14631,7 @@ class App:
             return False
         index, name, _ = lost[pick]
         new = Document(list(self.doc.lines))
-        put_back(new, old, index, self.other_names())
+        put_back(new, old, index, self.lone_names())
         block = old.blocks()[index]
         now = {p for b in new.blocks() for p in b.patterns}  # shared settings only come back for hosts that are there
         alias = next((p for p in block.patterns if is_concrete(p) and p in now), None)
@@ -15063,7 +15082,7 @@ class App:
         rest = {i: [p for p in blocks[i].patterns if p not in names] for i, names in doomed.items()}
         keep = {i for i, left in rest.items() if any(not p.startswith("!") for p in left)}
         left = {b.index: rest.get(b.index, b.patterns) for b in blocks if b.index not in doomed or b.index in keep}
-        for b in name_lists(blocks, self.other_names()):  # these follow, see leaving()
+        for b in name_lists(blocks, self.lone_names()):  # these follow, see leaving()
             left[b.index] = [p for p in b.patterns if p not in {r.label for r in rows}]
         exact = {p for patterns in left.values() for p in patterns}
         gone = {r.label for r in rows if r.label not in exact | self.other_names()
@@ -15215,7 +15234,7 @@ class App:
         picks is what to share and names the hosts that have it. everyone is every_name().
         """
         options: list[tuple[str, list[str] | int, Document | None]] = []
-        lists = {b.index for b in name_lists(self.doc.blocks(), self.other_names())}
+        lists = {b.index for b in name_lists(self.doc.blocks(), self.lone_names())}
         gone = {id(ln) for c in picks for ln in c.lines}
         for b in self.doc.blocks():
             wild = any(not is_concrete(p) for p in b.patterns)
