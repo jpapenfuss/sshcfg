@@ -11818,14 +11818,15 @@ class Lease:
         """Put it there, whole, unless there's one. Dying halfway must not leave an empty one that nobody can tell is ours."""
         fd, temp = tempfile.mkstemp(prefix=f"{os.path.basename(self.path)}_", suffix=".tmp", dir=os.path.dirname(self.path))
         try:
+            with suppress(OSError):
+                os.fchmod(fd, 0o644)  # the others have to read who it is. Not by name, somebody could swap that for a link
             Store._fill(fd, temp, self.said)
-            os.chmod(temp, 0o644)  # the others have to read who it is
             try:
-                os.link(temp, self.path)  # unlike a rename that doesn't replace anything
+                os.link(temp, self.path, follow_symlinks=False)  # unlike a rename that doesn't replace anything
             except FileExistsError:
                 if os.stat(temp).st_nlink != 2:  # NFS can say that when it was us
                     raise
-            except OSError:  # no hard links on this drive
+            except (OSError, NotImplementedError):  # no hard links on this drive
                 fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
                 with suppress(OSError):
                     os.fchmod(fd, 0o644)
@@ -12805,16 +12806,23 @@ def _sync(folder: str) -> None:
 def _dress(temp: str, path: str, mode: int) -> None:
     """Give the new version of a file the mode and the group of the one it replaces. mode is from _new_mode(), or the old one's.
 
-    Without the group it's not for whoever has the folder's group instead.
+    Without the group it's not for whoever has the folder's group instead. OSError if temp is a link by now: in a folder
+    others can write to, it could lead to another file of ours. No look at its owner, some network drives make those up.
     """
-    if mode & 0o070:
-        try:
-            group = os.stat(path).st_gid
-            if os.stat(temp).st_gid != group:
-                os.chown(temp, -1, group)
-        except OSError:  # gone, or a group we aren't in. A save taken back can have the bit to write
-            mode &= 0o707 if not mode & 0o004 else 0o757
-    os.chmod(temp, mode)
+    fd = os.open(temp, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if os.fstat(fd).st_nlink > 1:
+            raise OSError(errno.EPERM, SWAPPED)
+        if mode & 0o070:
+            try:
+                group = os.stat(path).st_gid
+                if os.fstat(fd).st_gid != group:
+                    os.fchown(fd, -1, group)
+            except OSError:  # gone, or a group we aren't in. A save taken back can have the bit to write
+                mode &= 0o707 if not mode & 0o004 else 0o757
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
 
 
 def _new_mode(old: int) -> int:

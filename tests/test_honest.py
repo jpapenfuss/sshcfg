@@ -320,10 +320,10 @@ class FileTests(EditCase):
         # the last three are a save taken back, that gets the old mode as it was
         for fails, mode, want in ((False, 0o640, 0o640), (True, 0o640, 0o600), (True, 0o644, 0o644),
                                   (False, 0o664, 0o664), (True, 0o664, 0o644), (True, 0o660, 0o600)):
-            with mock.patch.object(m.os, "chown", side_effect=OSError if fails else None) as chown, \
+            with mock.patch.object(m.os, "fchown", side_effect=OSError if fails else None) as chown, \
                     mock.patch.object(m.os, "stat", side_effect=lambda p, *a, **k: mock.Mock(st_gid=group + (p == path))):
                 m._dress(temp, path, mode)
-            self.assertEqual(chown.call_args[0], (temp, -1, group + 1))
+            self.assertEqual(chown.call_args[0][1:], (-1, group + 1))
             self.assertEqual(stat.S_IMODE(os.stat(temp).st_mode), want)
 
     def test_no_warning_after_an_undone_move(self):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import errno
+import itertools
 import json
 import os
 import signal
@@ -196,6 +197,25 @@ class LeaseTests(LeaseCase):
                 os.utime(self.lock, (1, 1))
                 self.assertEqual(self.held(s).state, "silent")
 
+    def test_swapped_for_a_link_halfway(self):
+        """In a folder others can write to, a mode set by name could land on another file of ours."""
+        victim = write(os.path.join(self.dir, "victim"), "mine", 0o600)
+        fill = m.Store._fill
+
+        def swap(fd: int, path: str, data: bytes) -> None:
+            fill(fd, path, data)
+            os.unlink(path)
+            link(victim, path)
+        s = self.store()
+        for work, link in itertools.product((lambda: s.reserve(), lambda: s.save(doc("Host b\n"))), (os.symlink, os.link)):
+            s.release_lease()
+            with mock.patch.object(m.Store, "_fill", staticmethod(swap)), m.suppress(OSError):
+                work()
+            self.assertEqual((read(victim), os.stat(victim).st_mode & 0o777), ("mine", 0o600))
+            for path in (self.lock, self.path):
+                if os.path.lexists(path) and os.path.samefile(path, victim):
+                    os.unlink(path)
+
     def test_process_ids_that_are_none(self):
         s = self.store()
         for pid in (10 ** 30, 2 ** 31, -1, 0, True, 1.5, "7", 1e400, None):
@@ -278,7 +298,8 @@ class LeaseTests(LeaseCase):
         with mock.patch.object(m.Lease, "EVERY", 0.05):
             self.edited()
             os.utime(self.lock, (1, 1))
-            threading.Thread(target=m.Lease._keep, daemon=True).start()  # an earlier test's is asleep
+            with m.signals_held():  # it inherits that
+                threading.Thread(target=m.Lease._keep, daemon=True).start()  # an earlier test's is asleep
             end = time.monotonic() + 10
             while os.stat(self.lock).st_mtime < 1000 and time.monotonic() < end:
                 time.sleep(0.02)
