@@ -2,47 +2,13 @@
 
 A terminal UI for `~/.ssh/config`. Pick a host and connect, or edit hosts, keys and defaults without having to remember `ssh_config` syntax. Inspired by [sshs](https://github.com/quantumsheep/sshs), which picks and connects but doesn't edit.
 
+<img src="docs/screenshots/hosts.png" width="706" alt="The host list: hosts in groups with address, user and key, and below them the settings of the highlighted one">
+
 That file is where ssh keeps names for your servers. Once it has a host called `web1` with an address, user, port and key, `ssh web1` does the same as `ssh -p 2222 -i ~/.ssh/id_work deploy@10.0.0.5`, with or without sshcfg. The file doesn't have to exist yet.
-
-```
- sshcfg  ~/.ssh/config
-
-   Alias              Address              User    Key
- > web1               10.0.0.5             deploy  id_work
-   bastion            bastion.example.com  ops
-
- From ~/work
-   db1                10.0.0.9             admin
-
- Shared settings
-   Defaults (Host *)
-
- ── web1, line 3 ──────────────────────────────────────────────────────────────
- # billing server, ask Sam before rebooting
- HostName 10.0.0.5
- User deploy
- IdentityFile ~/.ssh/id_work
- ProxyJump bastion
- Enter connect  E edit  A add  C copy  D delete  G defaults  / filter  Q quit
-```
 
 Each host is one form. Pickers open next to the setting they change, and the bottom of the screen says what the setting does:
 
-```
- Connection
-   Address                 10.0.0.5
-   User                    deploy
-   Port
- > Jump through            bastion
-   Proxy command         ┌─ Jump through ───────────────────────────┐
-   Address family        │ > (*) bastion  bastion.example.com       │
-   Compress traffic      │   ( ) db1      10.0.0.9                  │
-   Connect timeout       │       Somewhere else...                  │
-   Keepalive interval    │   ( ) (unset)                            │
-   Keepalive misses      │                                          │
-                         │ Enter select  Esc cancel                 │
-                         └──────────────────────────────────────────┘
-```
+<img src="docs/screenshots/form.png" width="706" alt="The form of a host, with a list of hosts to jump through open next to the setting">
 
 ## Contents
 
@@ -277,24 +243,13 @@ Marks stay until `Esc`, so you can change something else next. `Enter` still con
 
 When five hosts have the same user and key, that can be in the file once. Mark them with `Space` and press `R`. sshcfg lists what they have in common:
 
-```
- sshcfg  ~/.ssh/config > share settings
- web-1, web-2, web-3
- The same on all of them
- > [*] Private keys            ~/.ssh/id_work
+<img src="docs/screenshots/share.png" width="706" alt="What three marked hosts have in common, ticked to be shared">
 
- The same on some, the others keep theirs
-   [ ] User                    deploy
-
- Can't be shared
-       Port                    2222
-```
-
-A setting can't be shared if a host without it would get it that way, like a third host with no `Port` here. The bottom of the screen says which host.
+A setting can't be shared if a host without it would get it that way, like `web3`, which has no `Jump through` here. The bottom of the screen says which host.
 
 `Space` ticks what to share, `Enter` goes on. Then you pick who it's for:
 
-- **A wildcard** like `web-*`, if it matches exactly the hosts you marked. New hosts with a name like that get the settings too. If it would also match others, sshcfg names them and doesn't offer it.
+- **A wildcard** like `web*`, if it matches exactly the hosts you marked. New hosts with a name like that get the settings too. If it would also match others, sshcfg names them and doesn't offer it.
 - **Only the marked hosts**, by name. Renaming, copying or deleting one of them in sshcfg updates that line.
 - **Shared settings you already have**, if they fit.
 
@@ -312,14 +267,7 @@ If `CanonicalizeHostname` is on, ssh also goes by full names it looks up. sshcfg
 
 `Add an option...` has everything else ssh can do. Each one asks in the way that fits it: choices say what they do, lists open as a list, and numbers, times and paths say what they mean while you type:
 
-```
- ┌─ RekeyLimit ───────────────────────────────────────┐
- │ 1G 1h                                              │
- │ new key after 1 GB or 1 hour                       │
- │                                                    │
- │ Enter accept  Ctrl-U clear  Esc cancel             │
- └────────────────────────────────────────────────────┘
-```
+<img src="docs/screenshots/option.png" width="706" alt="Typing a value for RekeyLimit, with what it means below it">
 
 Times can be `90`, `90s`, `10m` or `1h30m`. If a value looks wrong but your ssh takes it, sshcfg asks instead of refusing. A value you don't change stays exactly as it was.
 
@@ -331,19 +279,7 @@ If an old server fails with `no matching ... found`, pick `Add what an old serve
 
 `Local forwards`, `Remote forwards` and `SOCKS proxies` in the form list what a host has, each with what it does. `Add...` starts from a common one like PostgreSQL or VNC, or from an empty form:
 
-```
-   Direction               Open something on web1's side from here
- > Port here               8080
-   Address there           10.0.0.9
-   Port there              80
-   Who may use it          Only this machine
-   Require forwards        [ ] no
-   As text                 localhost:8080 10.0.0.9:80
-   Use this forward
-
- ── Port here ─────────────────────────────────────────────────────────────────
- localhost:8080 here opens 10.0.0.9:80 as web1 sees it
-```
+<img src="docs/screenshots/forward.png" width="706" alt="The form for a new port forward">
 
 - `Direction` is one of four: reach something on the server's side, let the server reach something here, or use either one as a SOCKS proxy.
 - `localhost` under `Address there` is the server itself, not your machine.
@@ -360,15 +296,7 @@ Nothing changes until you pick the last row, and a line you only looked at stays
 
 ssh accepts a lot that can't work. When sshcfg finds some, a line above the host list says how many, and `P` lists them:
 
-```
- Doesn't work
- > Defaults        User admin overrides 2 hosts
-   web1            Address deploy@10.0.0.5:2222 can't work
-   web1            key ~/.ssh/id_open is open to others
-
- Worth a look
-   web2            jumps through bastoin, which isn't in your list
-```
+<img src="docs/screenshots/problems.png" width="706" alt="The list of problems, sorted into what doesn't work and what's worth a look">
 
 The bottom of the screen says why and what to do. `Enter` goes to the setting, or asks which one if there are several. Where one fix is clearly right, `F` makes it, and for a key file that others can read that's its permissions. `U` undoes and `S` saves, as everywhere.
 
@@ -400,18 +328,7 @@ It covers the config and the included files you can edit. For files another prog
 
 `K` in the host list (with Shift, a small `k` moves up) shows the private keys in `~/.ssh`, plus every other key file the config names:
 
-```
-   Key         Type         Agent  Used by
- > deploy.pem  RSA                 prod-1, prod-2  open to others
-   id_ed25519  ED25519 256         1 host without a key
-   id_work     ED25519 256  yes    web1, web2, n0 and 8 more
-
- Not used by any host
-   spare       ED25519 256
-
- Missing
-   gone                            db1  not found
-```
+<img src="docs/screenshots/keys.png" width="706" alt="The keys screen: type, whether the agent has it, and who uses it">
 
 The bottom of the screen has the fingerprint, comment, whether there's a passphrase, and who uses the key, also through your defaults, wildcards and included files. It also says if ssh can't use a file, for example because copying it changed the line ends.
 
@@ -447,17 +364,7 @@ If `~/.ssh` doesn't exist, sshcfg makes it. If you can't write to the folder, or
 
 Press `Y` on a host to install your public key there. After that ssh logs in with the key and the server doesn't ask for your password anymore.
 
-```
- ┌─ Install a key on web1 ────────────────────────────────────────────────────┐
- │ Key     id_work.pub  ED25519                                               │
- │ Server  deploy@10.0.0.5, port 2222                                         │
- │                                                                            │
- │ Adds the public key to ~/.ssh/authorized_keys on the server, the keys that │
- │ may log in as deploy. The private key stays here.                          │
- │ ...                                                                        │
- │ I install it  O other key  N cancel                                        │
- └────────────────────────────────────────────────────────────────────────────┘
-```
+<img src="docs/screenshots/install.png" width="706" alt="What installing a key on web1 will do, before it happens">
 
 It takes the key the host is set to use, or the only one you have, and asks if there are several. Nothing connects before you press `I`. Then `ssh-copy-id` runs in the plain terminal and asks for the password itself. Port, user, jump hosts and `-F` all count, since it reads the same config.
 
@@ -471,12 +378,7 @@ Only a file that really is a public key gets sent. If a key has no `.pub`, `ssh-
 
 `T` checks if the highlighted host lets you in, or all marked ones, without opening a session:
 
-```
- web1         0.4 s  works
- db1          0.6 s  needs a password
- old          0.2 s  not reachable, connection refused
- lab          1.1 s  jump host needs a password
-```
+<img src="docs/screenshots/testing.png" width="706" alt="Test results for seven hosts">
 
 The bottom of the screen says what a result means. `Enter` connects if that can work and opens the host's settings if it can't. `Space` shows what ssh said, `T` tests that one again. `Esc` stops the tests, and once they're done it goes back.
 
@@ -491,25 +393,7 @@ The bottom of the screen says what a result means. `Enter` connects if that can 
 
 `W` connects to the highlighted host differently, just this once. The config stays as it is.
 
-```
- > Connect
-
- What to do
-   (*) Connect as usual
-   ( ) Run one command
-   ( ) Browse files
-   ( ) Only its forwards
-
- Just this time
-   User                    ops
-   Key                     id_work
-   Jump through            bastion
-   Forward a port          none extra
-   Debugging output        [ ]
-
- ── Command ───────────────────────────────────────────────────────────────────
- ssh -l ops -- web1
-```
+<img src="docs/screenshots/once.png" width="706" alt="The choices for connecting another way, with the command at the bottom">
 
 Pick what you need, together if you like, then `Enter` on `Connect`. `Space` changes a row and stays on it, `X` goes back to what the config says. `Browse files` uses sftp. `Only its forwards` opens no shell and lasts until `Ctrl-C`.
 
@@ -529,18 +413,7 @@ If you turned down the check for `Match exec`, ssh isn't asked and the screen sa
 
 If ssh gives up, its message stays on screen until you press a key. Press `W` there and sshcfg finds out why:
 
-```
- web1 doesn't let deploy in
-   It didn't take the key ssh offered: ~/.ssh/id_work.
-   It also takes a password. If you typed one, it was wrong or isn't for this
-   user.
-   ssh said: deploy@10.0.0.5: Permission denied (publickey,password).
-
- What to try
- > User                    deploy
-   Private keys            ~/.ssh/id_work
-   Install your key
-```
+<img src="docs/screenshots/why.png" width="706" alt="Why web1 didn't let deploy in, and what to try">
 
 `Enter` goes to the setting, or does what the row says. With a jump host in between it says which one failed.
 
@@ -556,19 +429,7 @@ Your real session isn't touched by any of this. ssh has the terminal to itself, 
 
 `V` shows what ssh ends up with for a host, unsaved changes included. It asks ssh itself, so it counts everything: defaults, included files, `Match` blocks and, unless you use `-F`, the system-wide `/etc/ssh/ssh_config`.
 
-```
- Connecting to db1
-   Command                 ssh -- db1
-   Address                 10.0.0.9  from ~/work, line 2
-   User                    admin  from ~/work, line 3
-   Port                    22  the default
-   Jump through            bastion  (ops@bastion.example.com:22)
-   Keys in your agent      first, all of them
-   Key 1                   ~/.ssh/id_work  not found
-
- Different from ssh's defaults
-   Compress traffic        yes  from Defaults, line 23
-```
+<img src="docs/screenshots/really.png" width="706" alt="What ssh ends up with for web1, and where each value comes from">
 
 - On `Defaults` or a wildcard like `*.example.com` it asks for a name to try. That works for any name, also one that isn't in the config.
 - `from` names the line a value comes from, and `L` opens it. If a `Match` block could have set it, or one setting changes another, there's no `from`.
