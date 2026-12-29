@@ -14620,7 +14620,8 @@ class App:
     def restore_host(self, old: Document, when: str, likely: list[str]) -> bool:
         """Let them pick a host that's gone or different now and bring it back from old.
 
-        when is for the title, and hosts in likely come first. False if nothing came back.
+        when is for the title. Hosts that are gone come first, and among those and the rest the ones in likely.
+        False if nothing came back.
         """
         lost = lost_hosts(old, self.doc, self.other_names())
         # the ones that changed right after it are probably why they picked this backup
@@ -14774,9 +14775,11 @@ class App:
             if not self.marked():
                 self.marks.clear()
             self.marks |= ours
-            far = sum(bool(self.locked(r.doc)) for r in rows)
+            # hosts, shared settings in those files have a row too
+            far = len({self.mark_of(r) for r in rows if r.alias and self.locked(r.doc)})
             self.message(f"Marked {count_hosts(len(ours))}." + (
-                f" Not the {far} from files that are read-only here." if far else ""), good=True)
+                f" {count_hosts(far)} " + ("isn't, its file is" if far == 1 else "aren't, their files are") +
+                " read-only here." if far else ""), good=True)
 
     def unmark(self, rows: list[Row]) -> None:
         """Drop all marks. rows are the ones that had one, only for the message."""
@@ -15023,13 +15026,21 @@ class App:
         elif nth is None and dropped and set(values) < set(same):
             what = f"Removed {brief(dropped)} from {name}"
         else:
-            *most, last = [f"{label(k)} to {brief(v)}" for k, v in options.items()]
+            # one option can go while another comes, like ProxyJump for ProxyCommand none
+            *most, last = [f"{label(k)} to {brief(v)}" for k, v in options.items() if v] + \
+                [f"unset {label(k)}" for k, v in options.items() if not v]
             what = f"Set {', '.join(most)} and {last}" if most else f"Set {last}"
         *most, last = map(label, options)
+
+        def ignored(block: MarkedBlock) -> dict[str, list[str]]:
+            """The options we set that an earlier line beats, each with the hosts where it does."""
+            doing = {a for a, _ in todo}
+            found = {k: [a for a, b in block.each if a in doing and find_shadow(self.doc, b, k, a, block.others(a, b))]
+                     for k, v in options.items() if v}
+            return {k: names for k, names in found.items() if names}
         # ssh only expands % for the host it's asked about, so ask about one that will use this
-        beaten = [a for a, b in todo if any(options.values()) and any(
-            find_shadow(self.doc, b, k, a, block.others(a, b)) for k in options)]
-        asked = next((a for a, _ in hit if a not in beaten), hit[0][0])
+        unused = {a for names in ignored(block).values() for a in names}
+        asked = next((a for a, _ in hit if a not in unused), hit[0][0])
         self.message("")  # whatever is there after this came from the check
         names = f"{', '.join(most)} and {last}" if most else last
         if not self.apply(change, asked, f"{names} on {count_hosts(len(hit))}", every=True):
@@ -15053,8 +15064,11 @@ class App:
         if left_out:
             text += f" Left out {few(left_out)}, " + (
                 "it can't jump through itself." if len(left_out) == 1 else "they can't jump through themselves.")
-        if beaten:
-            text += f" On {self.which(beaten, block.each)} ssh ignores it, an earlier line already sets it."
+        # only now, a line this took away doesn't beat anything anymore
+        beaten = ignored(self.marked_block(targets))
+        for k, losers in beaten.items():
+            text += f" On {self.which(losers, block.each)} ssh ignores {label(k) if len(options) > 1 else 'it'}, " \
+                "an earlier line already sets it."
         self.message(f"{text} {trouble}".strip(), good=not (beaten or trouble))
         return True
 
@@ -15396,7 +15410,7 @@ class App:
                  if used or host_matches(block.patterns, n)}
         users = [n for n, used in lines.items() if used]
         spare = [n for n in lines if n not in users]
-        where = {n: self.home_of(n, block) for n in lines}
+        where = self.home_of(list(lines), block)
         items = [Item([(pad(n, LABEL - 1) + " ", 0),
                        (", ".join(map(_setting, lines[n])) or "nothing, it has its own", 0 if lines[n] else self.dim)],
                       "", n,
@@ -15447,14 +15461,17 @@ class App:
                                      "U brings it back.", good=True)
                     return
 
-    def home_of(self, name: str, shared: Block) -> str:
-        """Why a host can't take over settings itself. Empty if it can, it needs an entry in this file."""
-        if any(name in b.patterns for b in self.doc.blocks() if b.index != shared.index):
-            return ""
-        row = next((r for r in self.rows if r.doc is not self.doc and r.alias == name), None)
-        if row:
-            return f"{name} is in {self.file_name(row.doc)}, and settings can't be moved to another file."
-        return f"{name} has no entry of its own. Add it first, with A in the list."
+    def home_of(self, names: list[str], shared: Block) -> dict[str, str]:
+        """Why each host can't take over settings itself. Empty if it can, it needs an entry in this file."""
+        # once for all of them, a wildcard can be for every host there is
+        own = {p for b in self.doc.blocks() if b.index != shared.index for p in b.patterns}
+        far: dict[str, Row] = {}
+        for r in self.rows:
+            if r.doc is not self.doc and r.alias:
+                far.setdefault(r.alias, r)
+        return {n: "" if n in own else
+                f"{n} is in {self.file_name(far[n].doc)}, and settings can't be moved to another file." if n in far else
+                f"{n} has no entry of its own. Add it first, with A in the list." for n in names}
 
     def new_shared(self) -> None:
         """Ask who it's for, then add an empty shared block and open its form."""
@@ -15575,7 +15592,8 @@ class App:
             return True  # don't create Host * just to unset something in it
 
         def change() -> None:
-            """Check every value before touching anything, then set them. Creates Defaults if index is None."""
+            """Set them one by one, each after checking its values. apply() takes it all back if one is no good.
+            Creates Defaults if index is None."""
             for key, values in options.items():
                 for v in values:
                     error = check_value(key, v)

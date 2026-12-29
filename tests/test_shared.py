@@ -393,6 +393,12 @@ class UnshareTests(SharedCase):
         t.send("\r", "3 hosts use it")
         t.send("\r", "web-far is in ~/work, and settings can't be moved")
 
+    def test_a_name_without_an_entry_has_nowhere_to_put_them(self):
+        t = self.marked("", "Host web-1\n  ProxyJump web-gate\n\nHost web-*\n  User x\n\nHost *\n  Compression yes\n")
+        self.pick(t, "web-*", "r")
+        t.send("\r", "2 hosts use it")
+        t.send("\r", "Can't do that: web-gate has no entry of its own. Add it first, with A in the list.")
+
     def test_two_names_in_one_block(self):
         t = self.marked("", "Host web-1 old\n  Port 1\n\nHost web-*\n  User x\n\nHost *\n  Compression yes\n")
         self.pick(t, "web-*", "r")
@@ -414,6 +420,18 @@ class UnshareTests(SharedCase):
         self.pick(t, "Port")
         self.type(t, "2222")
         self.assertIn("Host web-*\n    Port 2222\n\nHost *\n", self.saved(t))
+
+    def test_new_one_for_a_list_of_names(self):
+        t = self.marked("r")
+        t.send("web-1 db1\r", "Shared by: web-1, db1.")
+        self.pick(t, "Port")
+        self.type(t, "2222")
+        self.back(t, "Shared settings")
+        self.assertIn("Host web-1 db1\n    Port 2222\n\nHost *\n", self.saved(t))
+        t.send("r", "Who uses web-1 db1...")
+        t.send("j\r", "You have 4 hosts")
+        t.send("web-1 db1\r", "web-1 db1 is there already, these are its settings.")
+        self.assertIn("config > web-1 db1", t.redraw())
 
     def test_new_one_wants_known_names(self):
         t = self.marked("r")

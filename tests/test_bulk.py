@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import unittest
+from typing import Any
+from unittest import mock
 
-from helpers import Tui, load, since, takes_trailing_comments, write
+from helpers import Tui, doc, load, since, takes_trailing_comments, write
 from test_edit import EditCase
 
 m = load()
@@ -94,12 +96,17 @@ class MarkTests(BulkCase):
         inc = write(os.path.join(self.home, "work"), "Host far\n  User x\n", 0o400)
         t = self.marked("*", f"Include {inc}\n\n" + HOSTS)
         t.wait_for("5 marked")
-        self.assertIn("1 from files that are read-only", t.screen())
+        self.assertIn("Marked 5 hosts. 1 host isn't, its file is read-only here.", t.screen())
         self.pick(t, "far", " ")
         t.wait_for("read-only here")
         self.pick(t, "*.lab", " ")
         t.wait_for("Only single hosts")
         self.assertIn("5 marked", t.redraw())
+
+    def test_counts_hosts_we_cannot_edit_not_rows(self):
+        inc = write(os.path.join(self.home, "work"), "Host far1\n\nHost far2\n\nHost far*\n  User x\n", 0o400)
+        t = self.marked("*", f"Include {inc}\n\n" + HOSTS)
+        t.wait_for("Marked 5 hosts. 2 hosts aren't, their files are read-only here.")
 
     def test_enter_connects_to_the_highlighted_one(self):
         t = self.marked("  ")
@@ -118,6 +125,18 @@ class MarkTests(BulkCase):
         self.assertTrue(any("www" in ln for ln in t.lines() if ln.startswith("*")), t.lines())
         t.send("u", "Undid")
         self.assertEqual(self.stars(t), ["web1"])
+
+    def test_mark_stays_when_undo_puts_another_name_back_on_its_line(self):
+        t = self.marked("", "Host a b\n  User shared\n\nHost b\n  HostName 2.2.2.2\n\nHost *\n")
+        self.pick(t, "a", "e")
+        self.pick(t, "Alias")
+        self.type(t, "a")
+        t.wait_for("unsaved changes")
+        self.back(t, "Shared settings")
+        self.pick(t, "a", " ")
+        t.wait_for("1 marked")
+        t.send("u", "Undid")
+        self.assertEqual(self.stars(t), ["a"])
 
     def test_mark_goes_with_a_removed_alias_and_comes_back(self):
         t = self.marked("jjj ")
@@ -274,6 +293,41 @@ class ChangeTests(BulkCase):
         self.pick(t, "Address")
         self.type(t, "%z")
         t.wait_for("ssh doesn't accept this")
+
+
+class OldSshTests(unittest.TestCase):
+    """What "none, connect directly" does on marked hosts where ssh takes ProxyJump none for a host, 7.7 and older."""
+    DIRECT: dict[str, list[str]] = {"proxycommand": ["none"], "proxyjump": []}  # what pick() sends there
+
+    def set(self, text: str, *names: str) -> Any:
+        """An App without a screen or ssh, after that edit on those hosts."""
+        app = m.App.__new__(m.App)
+        app.doc, app.away = doc(text), None
+        app.sources, app.problems, app.undos, app.floor = [], [], [], 0
+        app.store = mock.Mock(target="/nowhere/config")
+        app.rows = m.host_rows(app.doc, [])
+        app.message("")
+
+        def apply(change: Any, alias: str | None, what: str = "that", **_: object) -> bool:
+            change()
+            app.undos.append(what)
+            return True
+        app.apply = apply
+        self.assertTrue(app.set_all(tuple((r.block.index, r.label) for r in app.rows if r.alias in names), self.DIRECT, None))
+        return app
+
+    def test_says_what_it_did(self):
+        app = self.set("Host a\n  ProxyJump gate\n\nHost b\n  ProxyJump gate\n\nHost gate\n", "a", "b")
+        self.assertEqual(app.doc.to_bytes().decode(), "Host a\n  ProxyCommand none\n\nHost b\n  ProxyCommand none\n\nHost gate\n")
+        self.assertEqual(app.note, "Set Proxy command to none and unset Jump through on 2 hosts. U undoes it.")
+        self.assertTrue(app.note_good)
+
+    def test_still_says_where_ssh_ignores_it(self):
+        text = "Host a*\n  ProxyJump gate\n\nHost a1\n  ProxyJump gate\n\nHost b\n  ProxyJump gate\n\nHost gate\n"
+        app = self.set(text, "a1", "b")
+        self.assertEqual(app.note, "Set Proxy command to none and unset Jump through on 2 hosts. U undoes it. "
+                                   "On a1 ssh ignores Proxy command, an earlier line already sets it.")
+        self.assertFalse(app.note_good)
 
 
 class AddingTests(BulkCase):

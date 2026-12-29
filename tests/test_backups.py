@@ -338,6 +338,13 @@ class ScreenTests(EditCase):
         t.send("jh", "Bring back which host?")
         self.assertRegex(t.redraw(), r"> \( \) web3 .*web1 ")
 
+    def test_a_host_that_is_gone_comes_before_one_that_is_different(self):
+        self.backup("20260201-100000", OLD)
+        self.backup("20260301-100000", OLD.replace("2200", "22"))  # so db is what the older one is about
+        t = self.open(OLD.replace("Host web1\n  HostName 10.0.0.5\n\n", "").replace("2200", "9"))
+        t.send("jh", "Bring back which host?")
+        self.assertRegex(t.redraw(), r"> \( \) web1 +not there now(.|\n)*db +different now")
+
     def test_one_host_gets_something_else_from_the_defaults(self):
         old = OLD.replace("  User deploy\n", "").replace("  Compression", "  User ops\n  Compression")
         self.backup("20260301-100000", old)
