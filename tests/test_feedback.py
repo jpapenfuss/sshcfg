@@ -126,7 +126,7 @@ class UnsetTests(EditCase):
         self.unset("Add an option", "Nothing to unset here.", SWAP)
 
     def test_include(self):
-        self.unset("Include", "Include lines are read-only.", "Host web\n  Include /nope/x\n")
+        self.unset("Include", "Include lines are read-only in sshcfg. Change them in a text editor.", "Host web\n  Include /nope/x\n")
 
     def test_unset_in_a_picker(self):
         t = self.edit("web", SWAP)
@@ -228,11 +228,11 @@ class OtherTests(EditCase):
     def test_read_only_form_refuses_every_edit_key(self):
         t = self.start("Host a\nMatch user git\n  Port 1\n")
         self.pick(t, "Match user git", "e")
-        t.wait_for("Esc back")
+        t.wait_for("Read-only: sshcfg doesn't change Match blocks. V shows what ssh does with it.")
         for key in ("\x1a", "s"):
             t.send("j")
-            self.assertNotIn("This one is read-only.", t.redraw())
-            t.send(key, "This one is read-only.")
+            self.assertNotIn("This is a Match block", t.redraw())
+            t.send(key, "This is a Match block, and sshcfg doesn't change those.")
 
 
 if __name__ == "__main__":

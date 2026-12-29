@@ -370,6 +370,32 @@ class FormTests(EditCase):
         self.save(t)
         self.assertIn(f'LocalForward "{self.home}/my sock" /run/x.sock\n', self.text())
 
+    def test_bad_paths(self):
+        t = self.list()
+        t.send("\r", "> Port here")
+        self.pick(t, "Port here")
+        for bad in ("$HOME", "/tmp/a:b", "/tmp/a\\b"):
+            self.type(t, bad)
+            t.wait_for("That path won't work, it needs a / and can't have a colon, quote or backslash.")
+            t.send("\x15")
+            t.redraw()
+
+    def test_one_address_of_several(self):
+        t = self.list()
+        t.send("\r", "> Port here")
+        self.pick(t, "Who may use it")
+        self.pick(t, "Whoever can reach one of its addresses...")
+        self.type(t, "192.168.1.5")
+        t.wait_for("Enter change")
+        self.pick(t, "Use this forward")
+        t.wait_for("Esc done")
+        t.send("\r", "> Port here")
+        self.pick(t, "Who may use it")
+        self.assertIn("> Whoever can reach 192.168.1.5...", t.redraw())
+        t.send(ESC + ESC, "Esc done")
+        self.save(t)
+        self.assertEqual(self.text(), "Host web1\n  LocalForward 192.168.1.5:8080 10.0.0.9:80\n")
+
     def test_bad_answers(self):
         t = self.list()
         t.send("\r", "> Port here")
@@ -411,6 +437,17 @@ class FormTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host a\n\nHost *\n    LocalForward 8080 h:80\n")
 
+    def test_a_line_for_several_hosts(self):
+        for names, several in (("web1 web2", True), ("web1 web*", True), ("web1 !web2", False), ("web1", False)):
+            with self.subTest(names):
+                t = self.start(f"Host {names}\n  HostName h\n")
+                self.pick(t, "web1", "e")
+                t.wait_for("Esc back")
+                self.pick(t, "Local forwards")
+                t.send("\r8080:h:80", "8080 here opens h:80")
+                self.assertEqual("Several hosts get this one" in t.redraw(), several)
+                t.close()
+
     def marked(self, text: str) -> Tui:
         """In the popup with the local forwards of all hosts, marked."""
         t = self.start(text)
@@ -441,7 +478,7 @@ class FormTests(EditCase):
         self.pick(t, "Direction")
         self.pick(t, "( ) Let the server reach")
         self.pick(t, "Use this forward")
-        t.wait_for("They don't all have the same Remote forwards")
+        t.wait_for("The marked hosts don't all have the same Remote forwards, so sshcfg can't move it there.")
         self.assertNotIn("unsaved", t.redraw())
 
     def test_small_screen(self):

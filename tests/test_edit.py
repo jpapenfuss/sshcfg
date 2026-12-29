@@ -430,7 +430,7 @@ class BlockTests(EditCase):
         t.wait_for("~/work is read-only here")
         t.send("e", "Esc back")
         self.pick(t, "User", "x")
-        t.wait_for("This one is read-only")
+        t.wait_for("~/work is read-only here: you can't write there.")
         t.wait_for("admin")
 
     def test_match_is_read_only(self):

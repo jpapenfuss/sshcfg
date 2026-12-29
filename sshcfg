@@ -16229,12 +16229,17 @@ class App:
             nonlocal index
             assert isinstance(index, int)
             index = self.edit_patterns(index)
+
+        def find_again() -> None:
+            """Go where the block is now. A form L went to can take one away above it as well."""
+            nonlocal index
+            if isinstance(index, int) and had:
+                now = doc.blocks()
+                if index >= len(now) or not any(now[index].header is h for h in had):
+                    index = next((b.index for h in reversed(had) for b in now if b.header is h), index)
         with self.layer():
             while True:
-                if isinstance(index, int) and had:
-                    now = doc.blocks()
-                    if index >= len(now) or not any(now[index].header is h for h in had):
-                        index = next((b.index for h in reversed(had) for b in now if b.header is h), index)
+                find_again()
                 block = self.block(doc, index)
                 if isinstance(index, int) and block.header and not any(block.header is h for h in had):
                     had.append(block.header)
@@ -16313,8 +16318,9 @@ class App:
                     assert isinstance(index, tuple)  # nothing else gets one
                     title, sub = self.marked_title(index)
                 if readonly:
-                    sub = "Read-only" if doc is self.main else f"Read-only, from {source}" + (
-                        f": {self.locked(doc)}" if self.locked(doc) else "") + ". V shows what ssh does with it."
+                    why = "sshcfg doesn't change Match blocks" if block.kind == "match" else self.locked(doc)
+                    sub = "Read-only" + ("" if doc is self.main else f", from {source}") + (
+                        f": {why}" if why else "") + ". V shows what ssh does with it."
                 for group in GROUPS:
                     head = group
                     for f in FIELDS:
@@ -16328,8 +16334,8 @@ class App:
                     if line.key == "include":
                         row("Include", line.value, "Include",
                             "Reads more settings from another file. They only apply when this host matches.",
-                            lambda: self.message("Include lines are read-only."),
-                            lambda: self.message("Include lines are read-only."))
+                            lambda: self.message("Include lines are read-only in sshcfg. Change them in a text editor."),
+                            lambda: self.message("Include lines are read-only in sshcfg. Change them in a text editor."))
                     elif line.key not in FIELD or line.key in self.hidden:
                         raw_row(line, index, alias)
                 for f in self.marked_others(block) if isinstance(block, MarkedBlock) else []:
@@ -16418,14 +16424,18 @@ class App:
                         done = len(self.undos)
                 elif readonly:
                     if key in ENTER + UNDO + (REDO, " ", "x", "X", "s", "S"):
-                        self.message("This one is read-only.")
+                        self.message("This is a Match block, and sshcfg doesn't change those." if block.kind == "match" else
+                                     f"{source} is read-only here: {self.locked(doc)}." if self.locked(doc) else
+                                     "This file is read-only here.")
                 elif key in ("s", "S"):
                     self.save()
                 elif key in UNDO:
                     self.undo(self.floor)
+                    find_again()
                     goto = self.moved(index, was)
                 elif key == REDO:
                     self.redo(self.ceiling)
+                    find_again()
                     goto, done = self.moved(index, was), len(self.undos)
                 elif key in ("x", "X") and unset:
                     before = len(self.undos)
@@ -16440,6 +16450,7 @@ class App:
                                    == FIELD[row_to.lower()].label and i), at)
                 if len(self.undos) > done:
                     self.changed = row_key
+                find_again()
                 if index is not None and block.kind == "host" and ours:
                     assert isinstance(index, int)  # marked ones aren't kind host
                     names = doc.blocks()[index].patterns
@@ -16471,6 +16482,8 @@ class App:
                 return index
             text = said
             names = split_args(text)
+            if names != self.block(self.doc, index).patterns:  # as it was, it stays as it was
+                names = list(dict.fromkeys(names))  # the same one twice would look like two hosts
             alias = next((n for n in names if is_concrete(n)), None)
             if any(self.included(n) for n in names if n not in self.block(self.doc, index).patterns):
                 continue
@@ -16672,6 +16685,8 @@ class App:
             if field.key == "hostname" and _BRACKETS.fullmatch(text):
                 text = text[1:-1]  # copied from a URL
             options = {field.key: typed_values(field.key, text)[:1] if text else []}
+            if self.direct(field.key, options[field.key]):
+                options = {"proxycommand": ["none"], "proxyjump": []}
             try:
                 login = read_command(text) if field.key == "hostname" else None
             except ValueError as e:
@@ -16729,18 +16744,29 @@ class App:
                              values.index(current) if current else None, field.name, field.help, free if other else None)
         if picked is None:
             return
+        if free and self.direct(field.key, free):
+            self.set_all(index, {"proxycommand": ["none"], "proxyjump": []}, alias)
+            return
         if free:
             self.set(index, field.key, free, alias)
             return
         if other and picked == len(values):
             keep = field.type == "enum" or current not in values[1:]
             self.edit_text(index, field, current if keep else "", alias)
-        elif field.key == "proxyjump" and values[picked:picked + 1] == ["none"] and jumps_to_none():
+        elif self.direct(field.key, values[picked:picked + 1]):
             self.set_all(index, {"proxycommand": ["none"], "proxyjump": []}, alias)
         elif picked < len(values):
             self.set(index, field.key, [values[picked]], alias)
         else:
             self.unset(index, field, alias)
+
+    @staticmethod
+    def direct(key: str, values: list[str]) -> bool:
+        """Whether that's no jump host, for an ssh that takes ProxyJump none for a host called none.
+
+        Then it has to be ProxyCommand none.
+        """
+        return key == "proxyjump" and [v.lower() for v in values] == ["none"] and jumps_to_none()
 
     def pick_keys(self, index: Index, field: Field, alias: str | None) -> None:
         """Tick the private keys to use, from ~/.ssh or by path. The first ones may bring up IdentitiesOnly."""
@@ -16893,7 +16919,7 @@ class App:
             self.message(f"{said} The new key is in {path}, but not used here.".strip())
             return
         if isinstance(index, tuple):
-            self.message(f"{said} The file {path} stays then. Next: get {pub} onto these servers, "
+            self.message(f"{said} If you undo, the file {path} stays. Next: get {pub} onto these servers, "
                          "the key doesn't work before that.", good=self.note_good)
             return
         folder = os.path.expanduser("~/.ssh")
@@ -17162,7 +17188,8 @@ class App:
                             uses.append(Use(f, line.value, line.key, seen[line.key], b, ours,
                                             ours and b.index in edited))
                         seen[line.key] += 1
-        wide = block.kind == "preamble" or (block.kind == "host" and not any(map(is_concrete, block.patterns)))
+        names = [p for p in block.patterns if p[:1] != "!"]  # Host web1 web2 is two hosts, and web1 web* is more
+        wide = block.kind == "preamble" or (block.kind == "host" and not (len(names) == 1 and is_concrete(names[0])))
         name = alias if alias and not isinstance(index, tuple) else "the server"
         return Scene(name if cells(clean(name)) <= 30 else fit(name, 27) + "...", uses,
                      isinstance(block, MarkedBlock), wide or len(edited) > 1, self.gateway_anywhere(),
@@ -17268,7 +17295,8 @@ class App:
                 return self.set(index, key, [value], alias, nth)
             assert isinstance(block, MarkedBlock)
             if any(get_values(b, key) != there for _, b in block.each):
-                self.message(f"They don't all have the same {label}, so add it there and remove this one.")
+                self.message(f"The marked hosts don't all have the same {label}, so sshcfg can't move it there. "
+                             f"Add it under {label} and remove it here.")
                 return False
             # the new one first, so it can still copy the old one's indent
             done = self.set_all(index, {key: there + [value], field.key: old[:nth] + old[nth + 1:]}, alias)
