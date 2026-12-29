@@ -120,6 +120,37 @@ class FormTests(EditCase):
         self.assertIn("Host *.b\n  HostName 5.5.5.5\n", self.text())
 
 
+class OldSshTests(unittest.TestCase):
+    """7.7 and older take ProxyJump none for a host called none, so "no jump host" has to be ProxyCommand none there."""
+    DIRECT = {"proxycommand": ["none"], "proxyjump": []}
+
+    def app(self) -> Any:
+        app = mock.Mock()
+        app.direct = m.App.direct
+        return app
+
+    def test_none_typed_in_the_picker(self):
+        for old, typed in ((True, "none"), (True, "None"), (False, "none"), (True, "bastion")):
+            app = self.app()
+            app.choose.side_effect = lambda *a: a[5].append(typed) or 0
+            with mock.patch.object(m, "jumps_to_none", return_value=old):
+                m.App.pick(app, 3, m.FIELD["proxyjump"], "", "a", [("b", "b")], "Somewhere else...")
+            if old and typed != "bastion":
+                app.set_all.assert_called_once_with(3, self.DIRECT, "a")
+                app.set.assert_not_called()
+            else:
+                app.set.assert_called_once_with(3, "proxyjump", [typed], "a")
+                app.set_all.assert_not_called()
+
+    def test_none_typed_as_somewhere_else(self):
+        for old in (True, False):
+            app = self.app()
+            app.prompt.return_value = app.ask_value.return_value = "none"
+            with mock.patch.object(m, "jumps_to_none", return_value=old):
+                m.App.edit_text(app, 3, m.FIELD["proxyjump"], "", "a")
+            app.set_all.assert_called_once_with(3, self.DIRECT if old else {"proxyjump": ["none"]}, "a")
+
+
 class CrashTests(UiCase):
     def test_empty_key_in_a_pasted_command(self):
         t = self.start("Host web1\n  HostName 10.0.0.5\n")

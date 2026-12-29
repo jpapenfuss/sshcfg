@@ -16285,6 +16285,8 @@ class App:
             if field.key == "hostname" and _BRACKETS.fullmatch(text):
                 text = text[1:-1]  # copied from a URL
             options = {field.key: typed_values(field.key, text)[:1] if text else []}
+            if self.direct(field.key, options[field.key]):
+                options = {"proxycommand": ["none"], "proxyjump": []}
             try:
                 login = read_command(text) if field.key == "hostname" else None
             except ValueError as e:
@@ -16342,18 +16344,29 @@ class App:
                              values.index(current) if current else None, field.name, field.help, free if other else None)
         if picked is None:
             return
+        if free and self.direct(field.key, free):
+            self.set_all(index, {"proxycommand": ["none"], "proxyjump": []}, alias)
+            return
         if free:
             self.set(index, field.key, free, alias)
             return
         if other and picked == len(values):
             keep = field.type == "enum" or current not in values[1:]
             self.edit_text(index, field, current if keep else "", alias)
-        elif field.key == "proxyjump" and values[picked:picked + 1] == ["none"] and jumps_to_none():
+        elif self.direct(field.key, values[picked:picked + 1]):
             self.set_all(index, {"proxycommand": ["none"], "proxyjump": []}, alias)
         elif picked < len(values):
             self.set(index, field.key, [values[picked]], alias)
         else:
             self.unset(index, field, alias)
+
+    @staticmethod
+    def direct(key: str, values: list[str]) -> bool:
+        """Whether that's no jump host, for an ssh that takes ProxyJump none for a host called none.
+
+        Then it has to be ProxyCommand none.
+        """
+        return key == "proxyjump" and [v.lower() for v in values] == ["none"] and jumps_to_none()
 
     def pick_keys(self, index: Index, field: Field, alias: str | None) -> None:
         """Tick the private keys to use, from ~/.ssh or by path. The first ones may bring up IdentitiesOnly."""
