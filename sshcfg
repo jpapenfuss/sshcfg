@@ -20084,7 +20084,7 @@ class App:
         user, jump = now.get("user", [""])[0], now.get("proxyjump", [""])[0]
         via = jump or "its proxy command" * ("proxycommand" in now)
         keys = [os.path.basename(k) for k in now.get("identityfile", []) if k.lower() != "none"]
-        with_keys = "ssh's standard ones" if now.get("identityfile") == ways.usual.get("identityfile") else few(keys)
+        with_keys = "ssh's standard ones" if now.get("identityfile") == ways.usual.get("identityfile") else few(keys) or "none"
 
         how = [f"as {way.user or user}"] * bool(way.user or user)
         how += [f"with {os.path.basename(way.key)}"] * bool(way.key)

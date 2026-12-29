@@ -446,6 +446,10 @@ class ScreenTests(EditCase):
         t.wait_for("-L localhost:5432")
         self.assertIn("P put in config", t.screen())
 
+    def test_no_key_files_in_the_config(self):
+        t = self.open("Host web1\n  HostName 10.0.0.5\n  IdentityFile none\n")
+        self.assertRegex(t.screen(), r"Key +none\b")
+
     def test_x_takes_a_choice_back(self):
         t = self.open()
         self.choose(t, "User", "( ) ops")
