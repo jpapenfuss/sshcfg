@@ -170,6 +170,12 @@ Host *
         out = moved(HOSTS.replace("\n", "\r\n"), ["user"], ["web-*"]).to_bytes()
         self.assertEqual(out.count(b"\n"), out.count(b"\r\n"))
 
+    def test_two_of_three(self):
+        """One value of an option is enough for two to have. Of keys and the like, it takes all of them."""
+        d = doc("Host a\n  User bob\n  IdentityFile ~/k\nHost b\n  User bob\n  IdentityFile ~/k\nHost c\n  Port 22\n")
+        self.assertEqual([(c.key, c.value, len(c.lines), c.why) for c in m.common_settings(d.blocks()[1:])], [("user", "bob", 2, "")])
+        self.assertEqual([c.key for c in m.common_settings(d.blocks()[1:3])], ["user", "identityfile"])
+
     def test_into_a_block_that_has_it(self):
         text = HOSTS.replace("Host *\n", "Host web-*\n  User deploy\n\nHost *\n")
         d = doc(text)

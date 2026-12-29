@@ -160,6 +160,8 @@ class RootTests(FileCase):
                     m.Store(f"{self.dir}/{path}")
             with self.assertRaisesRegex(OSError, "folder is a symlink"):
                 m.root_check(f"{self.dir}/folder/../real/config")
+            with self.assertRaisesRegex(OSError, "folder is a symlink"):
+                m.Store(f"{self.dir}/folder/../real/config")
         with self.root():
             m.root_check(f"{self.dir}/real/../real/config")
             m.Store(f"{self.dir}/real/config").close()

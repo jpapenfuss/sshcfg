@@ -5440,7 +5440,7 @@ class Ways:
         agreed is the answer about Match exec, see validate().
         """
         self.alias = alias
-        self.config = os.path.abspath(config) if config else None
+        self.config = true_path(config) if config else None
         self.commands = bool(agreed)
         self.plans: dict[Way, Plan] = {}
         self.why = ""  # why there's no asking ssh
@@ -7928,7 +7928,8 @@ class Tester:
             raise
 
     def load(self, data: bytes, commands: bool, edited: Mapping[str, bytes] = {}) -> None:
-        """Take this version of the config from now on, and forget what ssh -G said about the last one.
+        """Take this version of the config from now on, and forget what ssh -G said about the last one. On an OSError
+        nothing changes.
 
         data is the whole file. commands: they agreed that it may run its commands. edited has the included files with
         unsaved edits by real path, ssh reads those instead of what's on disk.
@@ -7942,10 +7943,17 @@ class Tester:
             except _BadInclude as e:
                 raise OSError(errno.EINVAL, f"can't follow an Include: {e}") from None
             whole = doc.to_bytes()
-        self.data, self.commands, self.edited, self.stands = data, commands, dict(edited), stands
         self.config = os.path.join(self.dir, "config")
-        with open(self.config, "wb") as f:
-            f.write(whole)
+        fresh = self.config + ".new"  # if this fails, all of it stays the old version
+        try:
+            with open(fresh, "wb") as f:
+                f.write(whole)
+            os.replace(fresh, self.config)
+        except OSError:
+            with suppress(OSError):
+                os.unlink(fresh)
+            raise
+        self.data, self.commands, self.edited, self.stands = data, commands, dict(edited), stands
         self.asked: dict[tuple[str, tuple[str, ...]], dict[str, list[str]] | Verdict] = {}
         for t in self.tests:
             t.plan = None
@@ -8449,7 +8457,11 @@ def _shared_line(lines: list[Line], value: str = "") -> str:
 
 
 def common_settings(blocks: list[Block]) -> list[Common]:
-    """What at least two of these blocks agree on, in the first one's order. Whether it's safe to move is open."""
+    """What at least two of these blocks agree on, in the first one's order. Whether it's safe to move is open.
+
+    Of an option that adds up, like IdentityFile, only what all of them have: last and in the same order, or elsewhere
+    and then with why it can't be shared.
+    """
     have = [{} for _ in blocks]  # type: list[dict[str, list[Line]]]
     for b, mine in zip(blocks, have):
         for ln in b.options:
@@ -8762,6 +8774,17 @@ def make_dirs(path: str) -> None:
         os.umask(old)
 
 
+def true_path(path: str) -> str:
+    """abspath() that goes where the kernel and ssh go: a .. behind a symlink is up from what the link points to."""
+    at = "/"
+    for part in os.path.join(os.getcwd(), path).split("/"):
+        if part == "..":
+            at = os.path.dirname(os.path.realpath(at) if os.path.islink(at) else at)
+        elif part not in ("", "."):
+            at = os.path.join(at, part)
+    return at
+
+
 def root_check(path: str) -> None:
     """OSError if we're root and there's a symlink on the way to path, or at the end, or if another user can change a
     folder on the way.
@@ -8823,7 +8846,8 @@ class Store:
 
         token is another store's from the same session, so the leftovers of both can be told to belong together.
         """
-        self.path = os.path.abspath(os.path.expanduser(path))
+        root_check(os.path.expanduser(path))  # true_path() takes a link in front of a .. out of sight
+        self.path = true_path(os.path.expanduser(path))
         self.wanted = token
         self.copy = ""  # its path. write() can move it, so don't hold on to this
         self.lock = -1  # open file that holds the copy's lock, -1 for none
@@ -8843,6 +8867,8 @@ class Store:
                 try:
                     self._publish(self.original, self.dir if usable else None)
                 except OSError as e:
+                    if e.errno == errno.ENAMETOOLONG:  # ours are some 20 longer, and strerror alone reads like a riddle
+                        raise OSError(e.errno, "its name is too long for the working copy and the backups sshcfg makes of it") from None
                     if not usable or e.errno not in (errno.ENOSPC, errno.EDQUOT):
                         raise
                     self._publish(self.original, None)  # it's enough to look around and connect
@@ -8944,7 +8970,9 @@ class Store:
         """
         # leading dot keeps it out of Include globs, mkstemp makes it 0600
         # .tmp ones live for a moment, so an old one is junk
-        tag = "" if where else self._tag()
+        # the tag is how leftovers() knows ours among everybody's, so the copy's later ones there need it too
+        shared = where in (None, tempfile.gettempdir()) and where != self.dir
+        tag = self._tag() if shared else ""
         fd, path = tempfile.mkstemp(prefix=f".{self.name}.sshcfg-{tag}", suffix=".tmp", dir=where)
         self._fill(fd, path, data)
         return path
@@ -8969,8 +8997,8 @@ class Store:
         """Update the working copy, so ssh can check it and a crash can't lose it. Never the live file.
 
         Swaps in a whole new one that's locked already. Only in a folder that went read-only does it write over the old
-        one in place, and being killed right then can leave half. If the copy or its folder is gone, starts a new one in
-        the system's temp folder. OSError if nothing works.
+        one in place, and being killed right then can leave half. If the copy is gone, a new one takes its place. If its
+        folder is gone too, or read-only by then, the new one goes to the system's temp folder. OSError if nothing works.
         """
         data, self.behind = doc.to_bytes(), True
         with signals_held():
@@ -9112,7 +9140,7 @@ class Store:
                 same = copy[:-len(self.token(copy))] + self.wanted
                 if self.wanted and not os.path.lexists(same):
                     copy = same
-                self.wanted = self.token(copy)
+                self.wanted = self.wanted or self.token(copy)  # if the name was taken, the session's others still match
             self.copy = copy
             if not os.path.exists(self._base(self.copy)):
                 self._write_base()
@@ -9233,7 +9261,7 @@ class Store:
     @staticmethod
     def places(path: str) -> list[tuple[str, str]]:
         """The folder and name of the real file, and of the link to it. Things from before it was one are still there."""
-        path = os.path.abspath(path)
+        path = true_path(path)
         return list(dict.fromkeys([os.path.split(os.path.realpath(path)),
                                    (os.path.realpath(os.path.dirname(path)), os.path.basename(path))]))
 
@@ -20005,7 +20033,7 @@ class App:
                 tester.pause()
                 tester.load(data, commands, edited)
         except OSError as e:
-            self.message(f"Still testing the old version, can't write the new one: {e.strerror}")
+            self.message(f"Still testing the old version, can't use the new one: {e.strerror}")
 
     def open_test(self, tester: Tester, t: HostTest, v: Verdict) -> None:
         """Connect to a host that was tested, or open its form if that can't work. The other tests wait."""

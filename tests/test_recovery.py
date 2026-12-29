@@ -330,6 +330,45 @@ class LeftoverTests(SaveCase):
             s = self.store(other)  # same name, different config
             self.assertEqual(s.leftovers(), ([], False, []))
 
+    @no_root
+    def test_half_written_files_in_the_temp_folder(self):
+        """What write() dies over there has the config's tag, or nobody could tell whose it is."""
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(m.tempfile, "tempdir", tmp):
+            os.chmod(self.dir, 0o500)
+            self.addCleanup(os.chmod, self.dir, 0o700)
+            s = self.store()
+            self.assertEqual(os.path.dirname(s.copy), tmp)
+            made, real = [], m.tempfile.mkstemp
+            with mock.patch.object(m.tempfile, "mkstemp", lambda *args, **kwargs: made.append(real(*args, **kwargs)) or made[-1]):
+                s.write(doc("Host b\n"))
+                s.rebase(b"Host a\n")
+                os.unlink(s._temp(b"for ssh to check", os.path.dirname(s.copy)))
+            self.assertEqual(len(made), 3)
+            for n, (_, path) in enumerate(made):
+                self.assertRegex(path, re.escape(f"{tmp}/.config.sshcfg-{s._tag()}") + r"[a-z0-9_]{8}\.tmp$")
+                half = write(path[:-len("12345678.tmp")] + f"half{n}000.tmp", "Host half\n", 0o600)
+                os.utime(half, (1, 1))
+            fresh = write(f"{tmp}/.config.sshcfg-{s._tag()}fresh000.tmp", "Host half\n", 0o600)
+            other = write(f"{tmp}/.config.sshcfg-half0000.tmp", "Host half\n", 0o600)  # of a config that lives here
+            os.utime(other, (1, 1))
+            m.Store.traces(self.path, {})
+            left = sorted(n for n in os.listdir(tmp) if n.endswith(".tmp"))
+            self.assertEqual(left, sorted(map(os.path.basename, (fresh, other))))
+            half = write(f"{tmp}/.config.sshcfg-{s._tag()}half0000.tmp", "Host half\n", 0o600)
+            os.utime(half, (1, 1))
+            self.assertEqual(s.leftovers(), ([], False, []))
+            self.assertEqual(sorted(n for n in os.listdir(tmp) if n.endswith(".tmp")), left)
+
+    def test_config_in_the_temp_folder(self):
+        """Then its files are next to it, named as anywhere else."""
+        with mock.patch.object(m.tempfile, "tempdir", self.dir):
+            s = self.store()
+            path = s._temp(b"Host half\n", self.dir)
+            self.assertRegex(s.copy + " " + path, r"/\.config\.sshcfg-[a-z0-9_]{8} .*/\.config\.sshcfg-[a-z0-9_]{8}\.tmp$")
+            os.utime(path, (1, 1))
+            self.assertEqual(s.leftovers(), ([], False, []))
+            self.assertFalse(os.path.exists(path))
+
     def test_folder_went_read_only(self):
         s = self.store()
         os.chmod(self.dir, 0o500)
