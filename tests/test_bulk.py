@@ -126,6 +126,18 @@ class MarkTests(BulkCase):
         t.send("u", "Undid")
         self.assertEqual(self.stars(t), ["web1"])
 
+    def test_mark_stays_when_undo_puts_another_name_back_on_its_line(self):
+        t = self.marked("", "Host a b\n  User shared\n\nHost b\n  HostName 2.2.2.2\n\nHost *\n")
+        self.pick(t, "a", "e")
+        self.pick(t, "Alias")
+        self.type(t, "a")
+        t.wait_for("unsaved changes")
+        self.back(t, "Shared settings")
+        self.pick(t, "a", " ")
+        t.wait_for("1 marked")
+        t.send("u", "Undid")
+        self.assertEqual(self.stars(t), ["a"])
+
     def test_mark_goes_with_a_removed_alias_and_comes_back(self):
         t = self.marked("jjj ")
         self.pick(t, "db1", "e")
