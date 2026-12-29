@@ -172,6 +172,13 @@ class MarkTests(unittest.TestCase):
         text = f"Host {'a' * 60}zz\n  HostName {'b' * 60}\n"
         self.assertEqual(self.marked(text, "zz", 40), [])
 
+    def test_cut_off_before_wide_characters(self):
+        """What's left of the line is ASCII then, and the ~ got the underline."""
+        text = "Host gateway\n  HostName 10.0.0.1\n  User We\u65e5\u672c\n"
+        self.assertEqual(self.marked(text, "user:\u65e5\u672c", 10), [])
+        self.assertEqual(self.marked(text, "user:\u65e5\u672c", 22), [["\u65e5"]])
+        self.assertEqual(self.marked(text, "user:we", 10), [["We"]])
+
 
 class HistoryTests(unittest.TestCase):
     def setUp(self):

@@ -10573,7 +10573,8 @@ class Finder:
                 ascii = line.isascii()  # then cells and characters are the same thing, and that's much faster
                 start = sum(widths[:n]) + GAP * n if ascii else sum(
                     len(pad(c, w)) + GAP for c, w in zip(columns[:n], widths))
-                if (end if ascii else cells(clean(columns[n]))) > widths[n]:
+                # a column cut off before its wide characters leaves an ASCII line too
+                if (end if ascii and columns[n].isascii() else cells(clean(columns[n]))) > widths[n]:
                     end = len(fit(columns[n], widths[n] - 1))
             if found[0] < end:
                 spans.append((start + found[0], start + min(found[1], end)))
