@@ -18524,10 +18524,13 @@ class App:
         """What P opens: every finding, with a way to go there or let sshcfg fix it."""
         at, was, floor = 0, None, len(self.undos)
         ceiling = self.redos, len(self.redos)
+        found: list[Finding] = []
+        stale = True  # P itself always looks, a key file may have changed since the last edit
         with self.layer():
             while True:
                 self.floor = floor  # forms move it
-                found = self.mistakes()
+                if stale or self.counted[0] is not self.rows:
+                    found = self.mistakes()
                 at = next((i for i, f in enumerate(found) if (f.where, f.what) == was), at)
                 wide = min(20, max((cells(clean(f.where)) for f in found), default=0))
                 heads = ["ssh rejects this" if i < self.rejects else "Doesn't work" if f.broken else "Worth a look"
@@ -18558,6 +18561,8 @@ class App:
                 was = (f.where, f.what) if f else None
                 if key == ESC:
                     return
+                # nothing else changes what's wrong, and going through a big config takes a while
+                stale = key in ("s", "S", *UNDO, REDO) or f is not None and (key in ("f", "F") and bool(f.fix) or key in ENTER or key == " ")
                 if key in ("s", "S"):
                     self.save()
                 elif key in UNDO:
