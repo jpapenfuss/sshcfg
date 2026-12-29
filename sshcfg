@@ -15921,8 +15921,9 @@ class App:
                     assert isinstance(index, tuple)  # nothing else gets one
                     title, sub = self.marked_title(index)
                 if readonly:
-                    sub = "Read-only" if doc is self.main else f"Read-only, from {source}" + (
-                        f": {self.locked(doc)}" if self.locked(doc) else "") + ". V shows what ssh does with it."
+                    why = "sshcfg doesn't change Match blocks" if block.kind == "match" else self.locked(doc)
+                    sub = "Read-only" + ("" if doc is self.main else f", from {source}") + (
+                        f": {why}" if why else "") + ". V shows what ssh does with it."
                 for group in GROUPS:
                     head = group
                     for f in FIELDS:
@@ -15936,8 +15937,8 @@ class App:
                     if line.key == "include":
                         row("Include", line.value, "Include",
                             "Reads more settings from another file. They only apply when this host matches.",
-                            lambda: self.message("Include lines are read-only."),
-                            lambda: self.message("Include lines are read-only."))
+                            lambda: self.message("Include lines are read-only in sshcfg. Change them in a text editor."),
+                            lambda: self.message("Include lines are read-only in sshcfg. Change them in a text editor."))
                     elif line.key not in FIELD or line.key in self.hidden:
                         raw_row(line, index, alias)
                 for f in self.marked_others(block) if isinstance(block, MarkedBlock) else []:
@@ -16026,7 +16027,9 @@ class App:
                         done = len(self.undos)
                 elif readonly:
                     if key in ENTER + UNDO + (REDO, " ", "x", "X", "s", "S"):
-                        self.message("This one is read-only.")
+                        self.message("This is a Match block, and sshcfg doesn't change those." if block.kind == "match" else
+                                     f"{source} is read-only here: {self.locked(doc)}." if self.locked(doc) else
+                                     "This file is read-only here.")
                 elif key in ("s", "S"):
                     self.save()
                 elif key in UNDO:
@@ -16519,7 +16522,7 @@ class App:
             self.message(f"{said} The new key is in {path}, but not used here.".strip())
             return
         if isinstance(index, tuple):
-            self.message(f"{said} The file {path} stays then. Next: get {pub} onto these servers, "
+            self.message(f"{said} If you undo, the file {path} stays. Next: get {pub} onto these servers, "
                          "the key doesn't work before that.", good=self.note_good)
             return
         folder = os.path.expanduser("~/.ssh")
@@ -16895,7 +16898,8 @@ class App:
                 return self.set(index, key, [value], alias, nth)
             assert isinstance(block, MarkedBlock)
             if any(get_values(b, key) != there for _, b in block.each):
-                self.message(f"They don't all have the same {label}, so add it there and remove this one.")
+                self.message(f"The marked hosts don't all have the same {label}, so sshcfg can't move it there. "
+                             f"Add it under {label} and remove it here.")
                 return False
             # the new one first, so it can still copy the old one's indent
             done = self.set_all(index, {key: there + [value], field.key: old[:nth] + old[nth + 1:]}, alias)

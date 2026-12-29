@@ -201,7 +201,7 @@ class MakeTests(NewKeyCase):
         self.answer(t)
         self.finish(t)
         t.send("", "Add or replace?")
-        t.send("a", "The file ~/.ssh/id_web stays then. Next: get id_web.pub onto these servers")
+        t.send("a", "If you undo, the file ~/.ssh/id_web stays. Next: get id_web.pub onto these servers")
         t.send("u", "The key file stays.")
         t.send("\x12", "Redid")
         self.save(t)

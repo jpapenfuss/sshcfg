@@ -452,7 +452,7 @@ class FormTests(EditCase):
         self.pick(t, "Direction")
         self.pick(t, "( ) Let the server reach")
         self.pick(t, "Use this forward")
-        t.wait_for("They don't all have the same Remote forwards")
+        t.wait_for("The marked hosts don't all have the same Remote forwards, so sshcfg can't move it there.")
         self.assertNotIn("unsaved", t.redraw())
 
     def test_small_screen(self):

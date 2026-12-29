@@ -204,7 +204,7 @@ class TableTests(KeyCase):
         works, table = self.working(*states, text=text), listed("any", "form")
         for key in works - table:
             self.session([*self.FORM, key], text=text)
-            self.assertEqual(self.app.note, "This one is read-only.", repr(key))
+            self.assertTrue(self.app.note.endswith("/inc is read-only here: you can't write there."), repr(key))
         self.assertEqual(table - works, set())
 
     def test_while_typing(self):
