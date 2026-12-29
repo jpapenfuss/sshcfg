@@ -246,6 +246,25 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual((found.values["port"], found.unread), (["22"], path))
         self.assertEqual(os.listdir(self.dir), before)
 
+    def test_line_of_a_value_without_a_newline_at_the_end(self):
+        """L in V. Behind the system-wide file our last line gets a newline it didn't have."""
+        path = self.file("sys", "Host *\n  Compression yes\n")
+        for text in ("Host a\n  Port 2222\n", "Host a\n  Port 2222", "Host a\r\n  Port 2222"):
+            app = m.App.__new__(m.App)
+            app.store = m.Store(self.file("c", text.encode()))
+            self.addCleanup(app.store.close)
+            app.doc, app.config_arg, said = app.store.load(), None, []
+            app.message = lambda text, good=False, bad=False: said.append(text)
+            app.show_line = lambda doc, line, alias, back: said.append(f"opens line {doc.lineno(line)}")
+            with mock.patch.object(m, "system_config", return_value=path), \
+                    mock.patch.object(m.App, "sources", new=[], create=True):
+                port = next(s for s in app.effective("a").settings if s.key == "port")
+                app.show_origin(port.origin, "a")
+                self.assertEqual(said, ["opens line 2"], text)
+                # a line that changed since ssh looked is still not ours
+                app.show_origin(port.origin._replace(line=m.parse_line("  Port 23\n")), "a")
+                self.assertEqual(said[-1], "That's Host a, line 2, which isn't part of this config.")
+
     def test_system_wide_file_we_cant_read_safely(self):
         for text in (f'Match exec "touch {self.marker}"\n', "Include %h\n", "Include conf.d/*\n"):
             self.assertIsNone(m.with_system(doc("Host a\n"), self.file("sys", text), self.dir), text)

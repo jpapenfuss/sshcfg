@@ -17785,7 +17785,8 @@ class App:
         line = doc.lines[origin.lineno - 1] if doc and origin and origin.lineno <= len(doc.lines) else None
         if not origin:
             self.message("No line sets this, or sshcfg can't tell which one.")
-        elif not doc or not line or line.raw != origin.line.raw or line.kind != "option":
+        # not the line ending: with_system() gives our last line one if it has none
+        elif not doc or not line or line.raw.rstrip("\r\n") != origin.line.raw.rstrip("\r\n") or line.kind != "option":
             self.message(f"That's {self.origin_text(origin)}, which isn't part of this config.")
         else:
             self.show_line(doc, line, name.rpartition("@")[2], f"what ssh will do for {name}")
