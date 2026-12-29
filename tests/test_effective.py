@@ -427,6 +427,22 @@ class ViewTests(EditCase):
         write(os.path.join(self.ssh_dir, "id_work.pub"), "x")
         self.open("Host web1\n  IdentityFile ~/.ssh/id_work\n").wait_for("only the .pub is here")
 
+    def test_help_for_a_key_that_isnt_there(self):
+        """The same sentence with and without colours."""
+        write(os.path.join(self.ssh_dir, "id_half.pub"), "x")
+        for env in ({}, {"TERM": "xterm-256color"}, {"TERM": "xterm-256color", "NO_COLOR": "1"}):
+            t = self.start("Host web1\n  IdentityFile ~/.ssh/id_gone\n  IdentityFile ~/.ssh/id_half\n", **env)
+            t.resize(40, 110)
+            t.send("V", self.SEEN)
+            self.pick(t, "Key 1", "")
+            self.assertEqual(self.row(t, "Key 1"), "Key 1 ~/.ssh/id_gone not found from Host web1, line 2")
+            self.assertIn("ssh skips it, the file isn't there.", t.screen(), env)
+            self.assertNotIn("your agent holds the private part", t.screen(), env)
+            self.pick(t, "Key 2", "")
+            self.assertIn("ssh can use this one if your agent holds the private part.", t.screen(), env)
+            self.assertNotIn("ssh skips it", t.screen(), env)
+            t.close()
+
     def test_small_ascii_screen(self):
         t = self.start(BASE.replace("10.0.0.5", "x" * 200), LC_ALL="C")
         t.resize(10, 60)

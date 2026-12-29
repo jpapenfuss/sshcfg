@@ -17990,14 +17990,15 @@ class App:
             add(head, "Keys", f"none tried, {why}", "IdentityFile", f"ssh won't log in with a key here. {help}")
             return
 
-        def state(path: str) -> Text:
-            """What's wrong with a key file. Empty if it's there or we can't tell."""
+        def state(path: str) -> str:
+            """What's wrong with a key file: "half" with only its .pub, or "gone". Empty if it's there or we can't tell."""
             real = fill_tokens(path, found.name, found.values)
             if real is None or not key_missing(real):
                 return ""
-            if not key_missing(real + ".pub"):
-                return [("  only the .pub is here", self.warn)]
-            return [("  not found", self.bad)]
+            return "gone" if key_missing(real + ".pub") else "half"
+
+        tails: dict[str, Text] = {"": "", "half": [("  only the .pub is here", self.warn)],
+                                  "gone": [("  not found", self.bad)]}
 
         only = value("identitiesonly") in ("yes", "true")
         socket = value("identityagent") or os.environ.get("SSH_AUTH_SOCK", "")
@@ -18014,7 +18015,7 @@ class App:
                 [("  no agent there", self.warn)] if gone else "")
         for s in by_key.get("certificatefile", []):
             add(head, "Certificate", s.value, "CertificateFile", "Goes together with its key, and before plain ones.",
-                state(s.value), s.origin)
+                tails[state(s.value)], s.origin)
         keys = [s for s in by_key.get("identityfile", []) if s.value.lower() != "none"]
         standard = bool(keys) and keys[0].default is None and not keys[0].origin
         if standard:
@@ -18022,13 +18023,11 @@ class App:
             help = f"No key is set, so ssh tries its standard names: {names}. {help}"
             keys = [s for s in keys if not key_missing(s.value)]
         for n, s in enumerate(keys, 1):
-            tail = state(s.value)
-            if tail and tail[0][1] == self.warn:
-                about = "ssh can use this one if your agent holds the private part. "
-            else:
-                about = "ssh skips it, the file isn't there. " if tail else ""
+            wrong = state(s.value)
+            about = {"": "", "half": "ssh can use this one if your agent holds the private part. ",
+                     "gone": "ssh skips it, the file isn't there. "}[wrong]
             add(head, f"Key {n}", s.value, "IdentityFile", about + help,
-                tail or ([("  standard name", self.dim)] if standard else ""), s.origin)
+                tails[wrong] or ([("  standard name", self.dim)] if standard else ""), s.origin)
         if not keys:
             add(head, "Key files", "none, no standard key exists" if standard else "none", "IdentityFile", help)
 
