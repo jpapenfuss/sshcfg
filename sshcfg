@@ -8867,6 +8867,8 @@ class Store:
                 try:
                     self._publish(self.original, self.dir if usable else None)
                 except OSError as e:
+                    if e.errno == errno.ENAMETOOLONG:  # ours are some 20 longer, and strerror alone reads like a riddle
+                        raise OSError(e.errno, "its name is too long for the working copy and the backups sshcfg makes of it") from None
                     if not usable or e.errno not in (errno.ENOSPC, errno.EDQUOT):
                         raise
                     self._publish(self.original, None)  # it's enough to look around and connect
@@ -9138,7 +9140,7 @@ class Store:
                 same = copy[:-len(self.token(copy))] + self.wanted
                 if self.wanted and not os.path.lexists(same):
                     copy = same
-                self.wanted = self.token(copy)
+                self.wanted = self.wanted or self.token(copy)  # if the name was taken, the session's others still match
             self.copy = copy
             if not os.path.exists(self._base(self.copy)):
                 self._write_base()

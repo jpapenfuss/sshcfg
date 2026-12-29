@@ -29,9 +29,9 @@ class StoreTests(unittest.TestCase):
         self.dir = os.path.realpath(tmp.name)
         self.path = os.path.join(self.dir, "config")
 
-    def store(self, path: str | None = None) -> m.Store:
-        """A Store for the config, or for another file."""
-        s = m.Store(path or self.path)
+    def store(self, path: str | None = None, token: str = "") -> m.Store:
+        """A Store for the config, or for another file. token is as for Store."""
+        s = m.Store(path or self.path, token)
         self.addCleanup(s.close)
         return s
 
@@ -62,6 +62,28 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(os.path.islink(self.path))
         self.assertEqual(read(real), NEW)
         self.assertTrue(re.match(re.escape(self.dir) + r"/dots/\.sshconf\.bak-", backup))
+
+    def test_token_taken_where_the_link_goes(self):
+        """This copy gets another name, but the session's other files still go by the same token."""
+        for name in ("A", "B"):
+            write(f"{self.dir}/{name}/config", f"Host {name}\n")
+        link = f"{self.dir}/link"
+        os.symlink("A/config", link)
+        s = self.store(link, "abcd1234")
+        self.assertEqual(s.copy, f"{self.dir}/A/.config.sshcfg-abcd1234")
+        taken = write(f"{self.dir}/B/.config.sshcfg-abcd1234", "Host theirs\n")
+        os.unlink(link)
+        os.symlink("B/config", link)
+        self.assertTrue(s.follow())
+        self.assertRegex(s.copy, re.escape(self.dir) + r"/B/\.config\.sshcfg-(?!abcd1234)[a-z0-9_]{8}$")
+        self.assertEqual((read(taken), read(s.copy), s.wanted), (b"Host theirs\n", b"Host A\n", "abcd1234"))
+
+    def test_name_too_long_for_our_files(self):
+        path = write(os.path.join(self.dir, "c" * 240), OLD)
+        with self.assertRaisesRegex(OSError, "its name is too long for the working copy and the backups sshcfg makes of it"):
+            m.Store(path)
+        self.assertEqual(os.listdir(self.dir), ["c" * 240])
+        self.store(write(os.path.join(self.dir, "c" * 230), OLD)).save(doc("Host b\n"))
 
     def test_dots_behind_a_linked_folder(self):
         """The kernel, and so ssh -F, goes up from where the link points, not from where it is."""
