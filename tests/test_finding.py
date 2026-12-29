@@ -443,12 +443,14 @@ class OrderTests(ListCase):
         t = self.start("Host a\n  User me\n\n#### PROD ####\n\nHost p1\n  User root\n\n#### end of PROD ####\n\n"
                        "Host c1\n  User root\n")
         self.connect(t, "a")
-        t.send("/user:root\t", "Tab keep filter")
+        t.send("/user:root", "Tab keep filter")
+        t.send("\t", "Q quit")
         self.assertEqual(self.names(t), ["PROD", "p1", "No", "c1"])
         t.send("\x1b")
         self.order(t, "jj", "Recently used hosts go first.")
         self.assertEqual(self.names(t), ["Recently", "a", "PROD", "p1", "Other", "c1"])
-        t.send("/user:root\t", "Tab keep filter")
+        t.send("/user:root", "Tab keep filter")
+        t.send("\t", "Q quit")
         self.assertEqual(self.names(t), ["PROD", "p1", "No", "c1"])
 
     def renamed(self, text: str, port: str = "") -> dict[str, int]:

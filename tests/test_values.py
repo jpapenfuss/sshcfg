@@ -22,6 +22,12 @@ def refusal() -> str:
 class NamesNobodyCanLookUp(unittest.TestCase):
     """A config is fine even if a name in it can't be resolved right now."""
 
+    def setUp(self):
+        # a slow nameserver would take longer than we wait for ssh
+        quick = mock.patch.dict(os.environ, RES_OPTIONS="timeout:1 attempts:1")
+        quick.start()
+        self.addCleanup(quick.stop)
+
     def problems(self, text: str) -> list[str]:
         """What check_config() has against it."""
         with tempfile.TemporaryDirectory() as d:
