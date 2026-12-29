@@ -446,6 +446,17 @@ class ScreenTests(EditCase):
         t.wait_for("-L localhost:5432")
         self.assertIn("P put in config", t.screen())
 
+    def test_a_kept_port_stays_on_this_machine(self):
+        for text, kept in ((CONFIG, "5432 localhost:5432"), (CONFIG + "  GatewayPorts yes\n", "localhost:5432 localhost:5432")):
+            with self.subTest(kept):
+                t = self.open(text, host="bastion")
+                self.pick(t, "Forward a port")
+                t.wait_for("Enter accept")
+                self.type(t, "5432")
+                t.wait_for("-L localhost:5432")
+                t.send("p", "Put this in the config for bastion?")
+                self.assertIn(f"Local forwards: {kept} ", t.screen() + " ")
+
     def test_no_key_files_in_the_config(self):
         t = self.open("Host web1\n  HostName 10.0.0.5\n  IdentityFile none\n")
         self.assertRegex(t.screen(), r"Key +none\b")
