@@ -1725,7 +1725,8 @@ _LEADS = re.compile(r"(?:\[([^\]\s]+)\]|([^:\s\[\]/]+)):([A-Za-z0-9-]+)")
 def port_number(port: str) -> int | None:
     """The port ssh would use, None if it's no good. Names come from /etc/services, as in ssh."""
     if re.fullmatch(r"[0-9]+", port):
-        return int(port) if len(port) < 9 and int(port) < 65536 else None
+        port = port.lstrip("0") or "0"  # ssh takes 00080 too
+        return int(port) if len(port) < 6 and int(port) < 65536 else None
     try:
         return socket.getservbyname(port, "tcp") if port else None
     except (OSError, UnicodeError):

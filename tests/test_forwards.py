@@ -51,6 +51,11 @@ class ReadTests(unittest.TestCase):
                 self.assertEqual(m.read_forward(key, value), want)
                 self.assertEqual(m.forward_text(want), value)
 
+    def test_the_port_ssh_would_use(self):
+        for port, number in (("80", 80), ("0", 0), ("65535", 65535), ("65536", None), ("00000000080", 80), ("0" * 5000, 0),
+                             ("9" * 5000, None), ("-1", None), ("", None), ("8o", None)):
+            self.assertEqual(m.port_number(port), number, port[:20])
+
     def test_stays_text(self):
         for key, value in (("localforward", "8080"), ("localforward", "0 h:80"), ("localforward", "8080 ::1:80"),
                            ("localforward", "70000 h:80"), ("localforward", "8080 h:0"), ("localforward", "nosuch h:1"),
