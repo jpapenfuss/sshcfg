@@ -11,6 +11,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Iterator
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+LIMIT = 900  # seconds for one class, a test that loops would take forever otherwise
 
 
 def cases(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
@@ -21,8 +22,12 @@ def cases(suite: unittest.TestSuite) -> Iterator[unittest.TestCase]:
 
 def run(name: str) -> subprocess.CompletedProcess[str]:
     """Run one class in its own process. name is module.Class."""
-    return subprocess.run([sys.executable, "-B", "-m", "unittest", name], cwd=HERE, stdin=subprocess.DEVNULL,
-                          capture_output=True, text=True, errors="replace")
+    command = [sys.executable, "-B", "-m", "unittest", name]
+    try:
+        return subprocess.run(command, cwd=HERE, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              errors="replace", timeout=LIMIT)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 1, "", f"FAIL: {name} was still going after {LIMIT} seconds\n")
 
 
 def main() -> bool:
