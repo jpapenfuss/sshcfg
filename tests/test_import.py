@@ -251,8 +251,34 @@ class HistoryTests(unittest.TestCase):
         self.put(".bash_history", "#1700000000\nls\nssh a@one\nssh b@two\ncd /\nssh -p 23 \\\nc@three\n")
         self.assertEqual(set(self.texts()), {"a@one", "b@two", "c@three:23"})
 
+    def test_bash_without_the_time_after_any_command(self):
+        # all of these are over before the ssh lines, whatever is in them
+        for text in ('git commit -m "don\'t"', "for i in 1 2; do echo $i; done", "echo $((1<<4))", "echo $((1<<x))", "ls # don't",
+                     "cat <<X\nssh a@no\nX", "cat <<-'E O'\nssh a@no\n\tE O", "echo 'one\nssh a@no\n'", "echo \\\nx",
+                     "if true; then ls; fi", "echo $'it\\'s'", "go() { ls; }", "function go { ls; }", "echo if for {a,b} \\'",
+                     "case $x in a) ls;; esac", "while read x; do\nssh a@no\ndone", "cat <<<x", 'echo "a\\"" "$(echo ")")"'):
+            with self.subTest(text):
+                self.put(".bash_history", f"#1700000000\nls\n{text}\nssh a@one\ncd /\nssh b@two\n")
+                self.assertEqual(set(self.texts()), {"a@one", "b@two"})
+
+    def test_bash_command_that_never_ends(self):
+        # nobody types a hundred lines, so it's us who got the quote wrong
+        rest = "".join(f"ls {i}\n" for i in range(150))
+        self.put(".bash_history", f"#1700000000\necho 'open\nssh a@no\n{rest}ssh a@late\nssh b@later\n")
+        self.assertEqual(set(self.texts()), {"a@late", "b@later"})
+
+    def test_bash_long_stretch_without_the_time(self):
+        lines = "".join(f"ls -l /tmp/{i}\nssh u@h{i}\n" for i in range(20000))
+        for first in ("ls", "echo 'open", "cat <<X"):
+            self.put(".bash_history", f"#1700000000\n{first}\n{lines}")
+            start = time.monotonic()
+            self.assertGreater(len(self.texts()), 19900)
+            self.assertLess(time.monotonic() - start, 20)  # hours, when every ssh line looked at all before it
+
     def test_bash_commands_with_ssh_inside(self):
-        for text in ("cat <<X\nssh a@no\nX", "echo 'one\nssh a@no\n'", "for i in 1 2; do\nssh a@no\ndone", "go() {\nssh a@no\n}"):
+        for text in ("cat <<X\nssh a@no\nX", "echo 'one\nssh a@no\n'", "for i in 1 2; do\nssh a@no\ndone", "go() {\nssh a@no\n}",
+                     'echo "one\nssh a@no\n"', "ls |\nssh a@no", "true &&\nssh a@no", "if true\nthen\nssh a@no\nfi", "(cd /\nssh a@no)",
+                     "function go {\nssh a@no\n}", "while read x\ndo\nssh a@no\ndone <f", "cat <<A <<B\nA\nssh a@no\nB"):
             with self.subTest(text):
                 self.put(".bash_history", f"#1700000000\n{text}\n#1700000001\nssh a@yes\n")
                 self.assertEqual(self.texts(), ["a@yes"])

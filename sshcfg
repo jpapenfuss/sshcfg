@@ -4345,6 +4345,80 @@ class Found(NamedTuple):
     score: float  # more for often and recently used
 
 
+_SPAN = 100  # lines. A command that's open for longer was more likely misread
+_SHELL_WORD = r"(?<![^\s;|&()]){}(?![^\s;|&()])"
+_SHELL = re.compile(
+    r"(?P<escape>\\.?)|(?P<quote>\$?['\"])|(?P<comment>(?<![^\s;|&()])#)|<<<"
+    r"|<<(?P<tabs>-?)[ \t]*(?:(?P<q>['\"])(?P<quoted>.+?)(?P=q)|\\?(?P<bare>[A-Za-z_][\w.-]*))"
+    r"|\(\(.*?\)\)|(?P<on>&&|\|\|?)|(?P<end>[;&()])"
+    "|" + _SHELL_WORD.format(r"(?P<word>for|while|until|select|if|case|\{|do|then|else|elif|done|fi|esac|\})"))
+_SHELL_CLOSE = {"'": re.compile(r"[^']*'"), '"': re.compile(r'(?:[^"\\]|\\.)*"'), "$'": re.compile(r"(?:[^'\\]|\\.)*'")}
+
+
+class _Shell:
+    """Tells whether bash would want more after the lines it got: an open quote, here document, loop and the like.
+
+    Not a parser. It only has to be right about what people type, and _SPAN covers for the rest.
+    """
+
+    def __init__(self) -> None:
+        """Before the first line."""
+        self.lines = self.closed = 0  # how many it got, and how many of them until nothing was open
+        self.quote = ""
+        self.here: list[tuple[str, str]] = []  # here documents to come: the word that ends it, - if tabs don't count
+        self.depth = self.parens = 0
+        self.more = False  # the line ended in a \, | or &&
+
+    @property
+    def open(self) -> bool:
+        """Whether the next line still belongs to the same command."""
+        return bool(self.quote or self.here or self.depth or self.parens or self.more)
+
+    def feed(self, line: str) -> None:
+        """Read the next line."""
+        self.lines += 1
+        self._read(line)
+        if not self.open:
+            self.closed = self.lines
+
+    def _read(self, line: str) -> None:
+        """feed() without the counting."""
+        if self.here and not self.quote:
+            if (line.lstrip("\t") if self.here[0][1] else line) == self.here[0][0]:
+                del self.here[0]
+            return
+        self.more = False
+        at = command = 0  # where the command starts that's being read. Only its first word can be a keyword
+        while True:
+            if self.quote:
+                close = _SHELL_CLOSE[self.quote].match(line, at)
+                if not close:
+                    return
+                at, self.quote = close.end(), ""
+            found = _SHELL.search(line, at)
+            if not found or found["comment"]:
+                return
+            at = found.end()
+            last = not line[at:].strip()
+            if found["escape"]:
+                self.more = found["escape"] == "\\"
+            elif found["quote"]:
+                self.quote = found["quote"]
+            elif found["quoted"] or found["bare"]:
+                self.here.append((found["quoted"] or found["bare"], found["tabs"]))
+            elif found["on"]:
+                self.more, command = last, at
+            elif found["end"]:
+                self.parens = max(0, self.parens + {"(": 1, ")": -1}.get(found["end"], 0))
+                command = at
+            elif found["word"] and (not line[command:found.start()].strip() or found["word"] == "{" and last):
+                if found["word"] in ("for", "while", "until", "select", "if", "case", "{"):
+                    self.depth += 1
+                elif found["word"] in ("done", "fi", "esac", "}"):
+                    self.depth = max(0, self.depth - 1)
+                command = at
+
+
 def history_files() -> list[str]:
     """The ones there are. Doesn't open any."""
     home = os.path.expanduser("~")
@@ -4376,16 +4450,17 @@ def history_entries(path: str, data: bytes) -> list[tuple[int, str]]:
     out: list[tuple[int, list[str]]] = []
     when, stamped, joined = 0, False, False
     loose = False  # these are from a session that wrote no stamps, so every line is a command
+    shell = _Shell()
     for line in data.decode(errors="replace").split("\n"):
         stamp = re.fullmatch(r"#(\d{9,})", line) if bash else None
         if stamp:
-            when, stamped, joined, loose = int(stamp[1]), True, False, False
+            when, stamped, joined, loose, shell = int(stamp[1]), True, False, False, _Shell()
             continue
         if joined and stamped and not loose and _HISTORY_LINE.match(line) and not line[:1].isspace():
-            before = "\n".join(out[-1][1])
+            for text in out[-1][1][shell.lines:]:  # only the ones since the last time, a long file has many of these
+                shell.feed(text)
             # part of a longer command it would be in quotes, in a here document or in a loop
-            loose = not re.search(r"<<|\\$|^\s*(?:for|while|until|if|case|function)\b|[({]\s*$|\b(?:do|then|else)\s*$", before, re.M) and \
-                not any(before.count(q) % 2 for q in "'\"")
+            loose = not shell.open or shell.lines - shell.closed > _SPAN
             joined = not loose
         if joined:
             out[-1][1].append(line)
