@@ -2319,6 +2319,9 @@ def _below(gap: list[Line], last: bool) -> int:
     return next((i for i, k in enumerate(kinds) if k != "option"), n)
 
 
+_END_OF = re.compile(r"(?i)(?:/|end\b(?:\s+of\b)?)\W*(.*)")  # the title of a heading that closes a group, and whose
+
+
 def split_parts(doc: Document) -> list[Part]:
     """The whole file in parts, in order. The first is always the top, even if it's empty."""
     blocks, lines = doc.blocks(), doc.lines
@@ -2354,7 +2357,7 @@ def split_parts(doc: Document) -> list[Part]:
     for part in out:
         if part.kind == "heading":
             # "end of work" closes a group rather than starting one
-            end_of = re.fullmatch(r"(?i)(?:/|end\b(?:\s+of\b)?)\W*(.*)", part.title)
+            end_of = _END_OF.fullmatch(part.title)
             if end_of and group >= 0 and fold(end_of[1]) in ("", fold(title)):
                 part.kind, part.group, group = "close", group, -1
                 continue
@@ -2414,10 +2417,13 @@ def rename_group(doc: Document, n: int, title: str) -> None:
     title = _check_title(doc, title, n)
     before, parts, old = list(doc.lines), split_parts(doc), group_titles(doc)
     for part in parts:
-        if part.group == n and part.named and (part.kind == "heading" or fold(old[n]) in fold(part.title)):
-            text = title if part.kind == "heading" else \
-                part.title[:len(part.title) - len(old[n])] + title  # "end of work"
-            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, text)
+        if part.group != n or not part.named:
+            continue
+        end_of = _END_OF.fullmatch(part.title)
+        if part.kind == "heading":
+            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, title)
+        elif end_of and end_of[1]:  # "end of work". A bare "end" has no name to change
+            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, part.title[:end_of.start(1)] + title)
     if [(p.kind, p.group) for p in split_parts(doc)] != [(p.kind, p.group) for p in parts] \
             or group_titles(doc) != old[:n] + [title] + old[n + 1:]:
         doc.lines[:] = before

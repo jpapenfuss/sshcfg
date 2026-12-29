@@ -113,6 +113,17 @@ class HeadingTests(unittest.TestCase):
             m.rename_group(d, 0, "stage")
             self.assertEqual(d.to_bytes().decode(), f"{new}\nHost a\n")
 
+    def test_rename_leaves_a_bare_end_alone(self):
+        for old in ("d", "en", "E", "prod"):  # all but the last are in the word end
+            d = doc(f"# --- {old} ---\n\nHost a\n\n# --- end ---\n\nHost b\n")
+            m.rename_group(d, 0, "work")
+            self.assertEqual(d.to_bytes().decode(), "# --- work ---\n\nHost a\n\n# --- end ---\n\nHost b\n", old)
+        for close in ("end of PROD", "End prod", "/prod"):
+            d = doc(f"# --- prod ---\n\nHost a\n\n# --- {close} ---\n\nHost b\n")
+            m.rename_group(d, 0, "work")
+            self.assertEqual(d.to_bytes().decode(), f"# --- work ---\n\nHost a\n\n# --- {close[:-4]}work ---\n\nHost b\n")
+            self.assertEqual(m.block_groups(d), {1: "work"})
+
     def test_rename_refuses(self):
         for name in ("", "lab", "x" * 50, "----"):
             d = doc(GROUPED)
