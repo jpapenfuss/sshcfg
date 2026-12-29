@@ -63,6 +63,35 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(read(real), NEW)
         self.assertTrue(re.match(re.escape(self.dir) + r"/dots/\.sshconf\.bak-", backup))
 
+    def test_dots_behind_a_linked_folder(self):
+        """The kernel, and so ssh -F, goes up from where the link points, not from where it is."""
+        write(f"{self.dir}/sub/config", "Host kernel\n")
+        write(self.path, "Host text\n")
+        os.makedirs(f"{self.dir}/sub/deeper")
+        os.symlink("sub/deeper", f"{self.dir}/link")
+        given = f"{self.dir}/link/../config"
+        self.assertEqual(read(given), b"Host kernel\n")
+        s = self.store(given)
+        self.assertEqual((s.original, s.path, s.target), (b"Host kernel\n",) + (f"{self.dir}/sub/config",) * 2)
+        s.save(doc("Host mine\n"))
+        self.assertEqual((read(given), read(self.path)), (b"Host mine\n", b"Host text\n"))
+        self.assertEqual(len(s.backups()), 1)
+        self.assertEqual(m.Store.places(given), [(f"{self.dir}/sub", "config")])
+        self.assertEqual(m.Ways(doc(""), given, "a", None).config, f"{self.dir}/sub/config")
+
+    def test_path_is_tidy(self):
+        """Dots, doubled slashes and a relative path come out as abspath() has them, links stay."""
+        write(f"{self.dir}/real/config", OLD)
+        os.symlink("real", f"{self.dir}/folder")
+        for given in ("folder/config", "./folder//config", "folder/./config/", "real/../folder/config", "folder/x/../config"):
+            self.assertEqual(m.true_path(f"{self.dir}/{given}"), f"{self.dir}/folder/config", given)
+        old = os.getcwd()
+        self.addCleanup(os.chdir, old)
+        os.chdir(self.dir)
+        self.assertEqual(m.true_path("folder/../real/config"), f"{self.dir}/real/config")
+        self.assertEqual(m.true_path("../" * 50 + "etc"), "/etc")
+        self.assertEqual(m.true_path("nothing/here/../yet"), f"{self.dir}/nothing/yet")
+
     def test_link_that_goes_elsewhere(self):
         for name in ("A", "B"):
             write(f"{self.dir}/{name}/config", f"Host {name}\n")

@@ -5440,7 +5440,7 @@ class Ways:
         agreed is the answer about Match exec, see validate().
         """
         self.alias = alias
-        self.config = os.path.abspath(config) if config else None
+        self.config = true_path(config) if config else None
         self.commands = bool(agreed)
         self.plans: dict[Way, Plan] = {}
         self.why = ""  # why there's no asking ssh
@@ -8762,6 +8762,17 @@ def make_dirs(path: str) -> None:
         os.umask(old)
 
 
+def true_path(path: str) -> str:
+    """abspath() that goes where the kernel and ssh go: a .. behind a symlink is up from what the link points to."""
+    at = "/"
+    for part in os.path.join(os.getcwd(), path).split("/"):
+        if part == "..":
+            at = os.path.dirname(os.path.realpath(at) if os.path.islink(at) else at)
+        elif part not in ("", "."):
+            at = os.path.join(at, part)
+    return at
+
+
 def root_check(path: str) -> None:
     """OSError if we're root and there's a symlink on the way to path, or at the end, or if another user can change a
     folder on the way.
@@ -8823,7 +8834,8 @@ class Store:
 
         token is another store's from the same session, so the leftovers of both can be told to belong together.
         """
-        self.path = os.path.abspath(os.path.expanduser(path))
+        root_check(os.path.expanduser(path))  # true_path() takes a link in front of a .. out of sight
+        self.path = true_path(os.path.expanduser(path))
         self.wanted = token
         self.copy = ""  # its path. write() can move it, so don't hold on to this
         self.lock = -1  # open file that holds the copy's lock, -1 for none
@@ -9233,7 +9245,7 @@ class Store:
     @staticmethod
     def places(path: str) -> list[tuple[str, str]]:
         """The folder and name of the real file, and of the link to it. Things from before it was one are still there."""
-        path = os.path.abspath(path)
+        path = true_path(path)
         return list(dict.fromkeys([os.path.split(os.path.realpath(path)),
                                    (os.path.realpath(os.path.dirname(path)), os.path.basename(path))]))
 
