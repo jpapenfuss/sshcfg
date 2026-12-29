@@ -274,9 +274,17 @@ class TextTests(unittest.TestCase):
                             ("-L 1:db:2", "1:db:2"), ("8080 localhost:80", "8080:localhost:80"),
                             ("127.0.0.1:1:h:2", "127.0.0.1:1:h:2"), ("1:[::1]:2", "1:[::1]:2")):
             self.assertEqual(m.way_forward(given), want)
-        for bad in ("", "x", "0", "70000", "1:h:99999", "1:h"):
+        for bad in ("", "x", "0", "70000", "1:h:99999", "1:h", "8080::80", "8080 :80", ":80", "1:h:"):
             with self.assertRaises(ValueError, msg=bad):
                 m.way_forward(bad)
+        # a name from /etc/services works wherever a number does, and the message says which part is wrong
+        self.assertEqual(m.way_forward("http"), "http:localhost:http")
+        self.assertEqual(m.way_forward("8080:http"), "8080:localhost:http")
+        for bad, port in (("70000", "70000"), ("1:h:99999", "99999"), ("nosuchport:h:80", "nosuchport"), ("0:80", "0")):
+            with self.assertRaisesRegex(ValueError, f"^{port} isn't a port\\. "):
+                m.way_forward(bad)
+        with self.assertRaisesRegex(ValueError, "^Type a port"):
+            m.way_forward("db1:80")
 
     def test_shell_gets_the_same_arguments(self):
         home = os.path.expanduser("~")
@@ -415,7 +423,7 @@ class ScreenTests(EditCase):
         self.pick(t, "( ) Only its forwards")
         t.wait_for("Enter accept")
         self.type(t, "99999")
-        t.wait_for("Ports go from 1 to 65535")
+        t.wait_for("99999 isn't a port. A port is a number from 1 to 65535")
         self.type(t, "5432")
         t.wait_for("ssh -F ~/.ssh/config -N -L localhost:5432:localhost:5432 -- bastion")
         t.send("\r", "stay open until you press Ctrl-C")

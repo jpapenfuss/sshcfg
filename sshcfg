@@ -5284,16 +5284,17 @@ def no_address(forward: str) -> bool:
 def way_forward(text: str) -> str:
     """A port, two, or all of it, as ssh -L wants it. ValueError if it's none of those."""
     text = re.sub(r"^-L\s*", "", text.strip())
-    short = re.fullmatch(r"(\d+)(?::(\d+))?", text)
-    if short:
+    short = re.fullmatch(r"([\w-]+)(?::([\w-]+))?", text)
+    if short and (text[:1].isdigit() or all(port_number(p) for p in short.groups() if p)):  # or it's host:port, which is neither
         text = f"{short[1]}:localhost:{short[2] or short[1]}"
     text = re.sub(r"\s+", ":", text)
     match = _FORWARD.fullmatch(text)
-    if not match:
+    if not match or match[2].startswith(":"):  # only the side that listens can do without an address
         raise ValueError("Type a port like 5432, two like 8080:80, or port:host:port like 8080:db1:80.")
     ports = [side.rpartition(":")[2] for side in (match[1], match[2]) if "/" not in side]
-    if any(not port_number(port) for port in ports):
-        raise ValueError("Ports go from 1 to 65535, or have a name like http.")
+    bad = next((port for port in ports if not port_number(port)), None)
+    if bad is not None:
+        raise ValueError(f"{bad} isn't a port. A port is a number from 1 to 65535, or a name like http.")
     return text
 
 
