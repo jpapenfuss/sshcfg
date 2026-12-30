@@ -2166,7 +2166,7 @@ DOESNT_MATCH_FILTER_ANYMORE = "{label} doesn't match the filter anymore."
 R_SHOWS_WHO_USES = ". R shows who uses it"
 SORTED_BY_NAME_2 = "Sorted by name"
 NO_HOSTS_YET_ADDS = "No hosts yet. A adds one, I finds some in shell history."
-OR_VIA_BASTION_USER_ROOT = "  or via:bastion  user:root  key:id_work"
+NAME_OR_VIA_BASTION = "  A name, or via:bastion  user:root  key:id_work"
 GROUP_PROD = "  group:prod"
 CHANGED_ON_DISK_SO = "{source} changed on disk, so that key did nothing."
 NOTHING_MATCHES_FILTER_ESC = "Nothing matches the filter. Esc shows all hosts."
@@ -22631,7 +22631,7 @@ class App:
                     if typing:
                         self.caret = 1, x
                         if not self.filter:
-                            self.put(1, OR_VIA_BASTION_USER_ROOT +
+                            self.put(1, NAME_OR_VIA_BASTION +
                                      GROUP_PROD * any(r.group for r in self.rows), self.dim, x)
                 if item:
                     self.put(y, finder.line(names, widths), self.dim, 3)
