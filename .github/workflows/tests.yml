@@ -80,6 +80,17 @@ jobs:
             mkdir -p /home/me; chown 1000:1000 /home/me'
       - run: docker exec -u 1000:1000 -e HOME=/home/me -e USER=me box sh -c "ssh -V && $PYTHON -V && $PYTHON -B tests/run.py 8"
 
+  # the others have a fake ssh for all that connects
+  logins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 build.py && docker build -q -t logins -f tests/logins/Dockerfile .
+      - run: docker run --rm --network none logins
+
   types:
     runs-on: ubuntu-latest
     timeout-minutes: 5

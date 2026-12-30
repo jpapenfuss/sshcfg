@@ -113,7 +113,9 @@ They drive the real program in a pseudo-terminal, with a fake `ssh` for connecti
 
 Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy==2.5.0`, after a build. The settings are in `mypy.ini`. GitHub also checks the modules one by one, see `types` in `.github/workflows/tests.yml`.
 
-GitHub runs both on every push to `main` and every pull request: the tests on macOS and on one Linux drawn at random from `.github/distros.json`, mypy once. The job is named after the one it got. `gh workflow run tests.yml` runs all of them, and `-f image=debian:12` just that one. Nothing gets uploaded or cached.
+GitHub runs both on every push to `main` and every pull request: the tests on macOS and on one Linux drawn at random from `.github/distros.json`, mypy and the logins once. The job is named after the Linux it got. `gh workflow run tests.yml` runs all of them, and `-f image=debian:12` just that one. Nothing gets uploaded or cached.
+
+`tests/logins` has a container with real ssh servers, and logs in there by password, by key and through a jump host. GitHub runs that too.
 
 `tests/scale` builds a Docker image of a client with 20,000 hosts and 10,000 keys, to see where sshcfg gets slow. The keys get made during the build. How to run it is at the top of its `Dockerfile`.
 
