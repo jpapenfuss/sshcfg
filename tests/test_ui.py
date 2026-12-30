@@ -252,6 +252,17 @@ class ListTests(UiCase):
         t.resize(24, 80)
         t.wait_for("bastion")
 
+    def test_too_small_to_ask_about_edits(self):
+        t = self.start()
+        t.send("dy", "Deleted")
+        t.resize(5, 40)
+        t.wait_for("Terminal too small")
+        t.send("\x03", "Unsaved changes. Make it bigger to quit")
+        t.resize(24, 80)
+        t.wait_for("d discard")
+        t.send("d")
+        self.assertEqual(t.wait_exit(), 0)
+
     def test_too_small_ignores_keys(self):
         t = self.start()
         t.resize(5, 40)

@@ -373,6 +373,20 @@ class KilledTests(JournalCase):
             self.assertIsNone(self.find())
             os.rename(f"{self.dir}/{name}", self.journal)
 
+    def test_says_its_damaged_in_plain_words(self):
+        stores = self.stores()
+        m.Journal.start(stores[-1][0], [m.Swap(s.target, OLD[n].encode(), NEW[n].encode(), 0o600) for n, (s, _) in zip(ORDER, stores)]).release()
+        write(f"{self.dir}/{ORDER[0]}", NEW[ORDER[0]])
+        good = read(self.journal)
+        for bad, why in ((good[:-9], m.ITS_DAMAGED), (good.replace('"new": "', '"new": "!'), m.ITS_DAMAGED), ("\xff", m.ITS_DAMAGED),
+                         (good.replace('"version": 1', '"version": 2'), m.NEWER_SSHCFG_WROTE)):
+            with self.subTest(bad[-20:]):
+                self.assertNotEqual(bad, good)
+                write(self.journal, bad, 0o600)
+                with self.assertRaises(ValueError) as said:
+                    self.find()
+                self.assertEqual(str(said.exception), why)
+
     def test_damaged_ones_never_get_to_the_config(self):
         rng = random.Random(8)
         stores = self.stores()

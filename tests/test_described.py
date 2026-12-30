@@ -126,6 +126,15 @@ class AddTests(EditCase):
         t.send("/visualhost", "Add an option has it")
 
     @no_root
+    def test_a_read_only_form_opens_at_the_same_setting_too(self):
+        t = self.edit("b", f"Include {write(os.path.join(self.home, 'inc'), 'Host a', 0o400)}\n\nHost b\n")
+        self.pick(t, "Port")
+        self.type(t, "99")
+        t.send("\x1b", "q quit")
+        self.pick(t, "a", "e")
+        t.wait_for("> Port")
+
+    @no_root
     def test_a_read_only_form_has_no_such_list(self):
         t = self.edit("a", f"Include {write(os.path.join(self.home, 'inc'), 'Host a', 0o400)}\n")
         t.send("/visualhost", "no match")
