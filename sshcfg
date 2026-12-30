@@ -1655,6 +1655,10 @@ THIS_IS_MATCH_BLOCK = "This is a Match block, and sshcfg doesn't change those."
 THIS_FILE_IS_READ = "This file is read-only here."
 UNSET_U_BRINGS_IT_BACK = "{name} unset. U brings it back."
 SEPARATE_SEVERAL_WITH_SPACES = "Separate several with spaces. They all share these settings. * and ? are wildcards, and !name excludes one."
+GIVE_IT_ALIASES = "Give this host {n} aliases?"
+EACH_WORD_IS_ALIAS = "For ssh every word is an alias of its own, so it'd be in the list {n} times: {names}."
+USE_AS_ALIASES = "use as aliases"
+MAKE_IT_NOTE = "make it the note"
 KEEP_CONNECTING = "Keep connecting to {old}?"
 IT_HAS_NO_ADDRESS = "It has no address of its own, so ssh connects to its alias. As {new} it would look for {new2}."
 SET_ADDRESS = "set Address to {old}"
@@ -19458,6 +19462,16 @@ class App:
             if any(self.included(n) for n in names if n not in self.block(self.doc, index).patterns):
                 continue
             block = self.block(self.doc, index)
+            # more likely a note that landed here, the form opens on this row. Only one more behind the first is no accident
+            if len(block.patterns) == 1 and len(names) > 1 and all(map(is_concrete, block.patterns + names)) and (block.patterns[0] != names[0] or len(names) > 2):
+                note = {} if get_note(self.doc, block) else {"n": MAKE_IT_NOTE}
+                answer = self.confirm(GIVE_IT_ALIASES.format(n=len(names)), [EACH_WORD_IS_ALIAS.format(n=len(names), names=few(names))],
+                                      {"y": USE_AS_ALIASES, **note, "c": CANCEL})
+                if answer == "n":
+                    self.write_note(index, text, block.patterns[0])
+                    return index
+                if answer != "y":
+                    continue
             old = list(dict.fromkeys(n for n in block.patterns if is_concrete(n) and n not in names))
             new = list(dict.fromkeys(n for n in names if is_concrete(n) and n not in block.patterns))
             pairs = list(zip(old, new)) if len(old) == len(new) else []  # what became what. Else there's no telling

@@ -346,6 +346,41 @@ class BlockTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "Host web web2\n  User x\n")
 
+    def test_a_note_typed_as_the_alias(self):
+        """The form opens on Alias, and a sentence there would turn one host into several."""
+        t = self.edit("nas", "Host nas\n  User x\n")
+        t.send("\r")
+        self.type(t, "me on nas LAN")
+        t.wait_for("Give this host 4 aliases?")
+        t.send("c")  # back to what they typed
+        t.wait_for("me on nas LAN")
+        t.send("\r", "Give this host 4 aliases?")
+        t.send("n", "Esc back")
+        self.save(t)
+        self.assertEqual(self.text(), "# me on nas LAN\nHost nas\n  User x\n")
+
+    def test_a_note_that_starts_with_the_alias(self):
+        t = self.edit("nas", "Host nas\n  User x\n")
+        t.send("\r")
+        self.type(t, "nas in the basement")
+        t.wait_for("Give this host 4 aliases?")
+        t.send("n", "Esc back")
+        self.save(t)
+        self.assertEqual(self.text(), "# nas in the basement\nHost nas\n  User x\n")
+
+    def test_several_aliases_on_purpose(self):
+        t = self.edit("nas", "# mine\nHost nas\n  User x\n")
+        t.send("\r")
+        self.type(t, "nas box")  # one more behind the one it has, that's no accident
+        t.wait_for("Shared by: nas, box")
+        t.send("\r")
+        self.type(t, "nas")
+        t.send("\r")
+        self.type(t, "disk shelf")
+        t.wait_for("Give this host 2 aliases?")
+        self.assertNotIn("make it the note", t.redraw())  # there's one already
+        t.send("y", "Shared by: disk, shelf")
+
     def test_rename_onto_another_host_is_refused(self):
         t = self.edit("bastion")
         self.pick(t, "Alias")
