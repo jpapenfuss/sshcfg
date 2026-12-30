@@ -46,8 +46,8 @@ from .header import VERSION
 # --- text ---
 #
 # Everything sshcfg says, in one place to read and reword. The code fills in the {}, sometimes with a word that's here too:
-# {has_have} gets one of those two. Every text is on one line, so a search finds it. They're grouped by who uses them, in
-# the order of the file, then come the tables of options, keys and algorithms.
+# {has_have} gets one of those two. Every text is on one line, so a search finds it. They're grouped by who uses them,
+# then come the tables of options, keys and algorithms.
 #
 # In a line of key hints like "Enter select  Esc back" every hint starts with its key, and two spaces go between them.
 # That's what makes them clickable.
@@ -3086,6 +3086,89 @@ Those are in ~/.config/sshcfg/settings.json, or under $XDG_CONFIG_HOME.
 """
 
 
+# --- measuring text ---
+
+def tilde(path: str) -> str:
+    """Shorten a path in the home folder to ~/..., for showing it."""
+    home = os.path.expanduser("~").rstrip("/")
+    return "~" + path[len(home):] if path.startswith(home + "/") else path
+
+
+def _shell(path: str) -> str:
+    """Quote a path for a command the user can paste."""
+    return re.sub(r"([^\w@%+=:,./~-])", r"\\\1", path)  # shlex would quote the ~ too
+
+
+def fold(text: str) -> str:
+    """For comparing. An accent can be its own character or not, and that looks the same."""
+    return text.lower() if text.isascii() else unicodedata.normalize("NFC", text).casefold()
+
+
+def by_name(name: str) -> list[str | tuple[int, str]]:
+    """Sort key that puts web2 before web10."""
+    parts = re.split(r"([0-9]+)", fold(name))
+    return [(len(p.lstrip("0")), p.lstrip("0")) if i % 2 else p for i, p in enumerate(parts)]
+
+
+def spaced(text: str) -> str:
+    """Text with plain spaces for all the other kinds. Web pages are full of no-break ones, and Option-Space types one."""
+    return text if text.isascii() else "".join(" " if unicodedata.category(c) == "Zs" else c for c in text)
+
+
+def clean(text: str) -> str:
+    """Config text can hold anything, don't let it near the terminal raw."""
+    if text.isprintable():
+        return text
+    return "".join(c if c.isprintable() else " " if c == "\t" else "?" for c in spaced(text))
+
+
+# vowel signs and the like that take up room. Linux gives them a column, macOS puts them on the letter
+_BESIDE = sys.platform == "linux"
+
+
+def cells(text: str) -> int:
+    """How many columns the terminal needs for it. Not for raw config text, clean() that first."""
+    if text.isascii():  # nearly all of it, and this runs for everything we draw
+        return len(text)
+    # marks sit on the character before them, and so do the later parts of a loose hangul syllable
+    return sum(1 if _BESIDE and unicodedata.category(c) == "Mc" else
+               0 if unicodedata.category(c)[0] == "M" or "\u1160" <= c <= "\u11ff" else
+               2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
+
+
+def fit(text: str, width: int) -> str:
+    """As much as goes into width cells, cleaned. No sign that something's missing, see pad() and cut() for that."""
+    text = clean(text)
+    if text.isascii():
+        return text[:max(0, width)]
+    out, used = [], 0
+    for c in text:
+        used += cells(c)
+        if used > width:
+            break
+        out.append(c)
+    return "".join(out)
+
+
+def pad(text: str, width: int) -> str:
+    """Exactly width cells, cleaned. Ends in a ~ if it had to be cut."""
+    text = clean(text)
+    if cells(text) > width:
+        text = fit(text, width - 1) + "~" * (width > 0)
+    return text + " " * (width - cells(text))
+
+
+GAP = 2
+
+
+def column_widths(rows: list[tuple[str, ...]], width: int) -> list[int]:
+    """As wide as the content, taking from the widest when it doesn't fit. rows can't be empty."""
+    widths = [max(cells(clean(c)) for c in col) for col in zip(*rows)]
+    while sum(widths) + GAP * (len(widths) - 1) > width and max(widths) > 4:
+        widths[widths.index(max(widths))] -= 1
+    return widths
+
+
 # --- line model ---
 #
 # The file stays a list of its original lines, and an edit only swaps the lines it's about.
@@ -3341,6 +3424,497 @@ def describe(name: str) -> str:
     if key in GONE:
         return f"{GONE[key]} {_GONE}"
     return SSHCFG_DOESNT_KNOW_IT_COULD.format(name=name)
+
+
+def is_concrete(pattern: str) -> bool:
+    """Whether it's a plain alias you can connect to, not a wildcard or a !name."""
+    return not pattern.startswith("!") and not set("*?") & set(pattern)
+
+
+_IPV6 = r"[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?"
+_BRACKETS = re.compile(rf"\[({_IPV6})\]")
+
+
+# --- running ssh ---
+
+SSH_TIMEOUT = 5  # CanonicalizeHostname can sit in DNS
+
+
+class NotChecked(Exception):
+    """ssh didn't get to judge the config, so it may be fine or not. The message says why."""
+
+
+NO_SHELL = "/dev/null"
+
+
+def _ssh_g(args: list[str], commands: bool = False, tty: bool = False, more: Mapping[str, str] = {}) -> subprocess.CompletedProcess[str]:
+    """Run ssh -G, which prints settings and never connects. args go after -G.
+
+    commands lets it run Match exec. tty leaves out our -T, which would hide what RequestTTY says.
+    more is for its environment. Raises NotChecked if it takes too long, OSError if it won't start.
+    """
+    # ssh hands Match exec to $SHELL and dies if it can't, so nothing runs even if a file changed after the scan
+    env = {**os.environ, **more, **({} if commands else {"SHELL": NO_SHELL})}
+    # -T or it moans about stdin not being a terminal. It also overrides RequestTTY, tty is for when that matters
+    ssh = subprocess.Popen(["ssh"] + ([] if tty else ["-T"]) + ["-G"] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, text=True, errors="replace", env=env)
+    try:
+        out, err = ssh.communicate(timeout=SSH_TIMEOUT)
+    except BaseException as e:
+        ssh.kill()
+        # run() would wait forever here, but stuck in the kernel (dead network drive) even kill -9 has to wait
+        with suppress(subprocess.TimeoutExpired):
+            ssh.wait(1)
+        assert ssh.stdout and ssh.stderr  # we asked for pipes
+        ssh.stdout.close()
+        ssh.stderr.close()
+        if isinstance(e, subprocess.TimeoutExpired):
+            raise NotChecked(SSH_TOOK_TOO_LONG) from None
+        raise
+    # the 9.9 in macOS 15 has no name for yes there. It does for no, so that's what it means
+    out = re.sub("^compression UNKNOWN$", "compression yes", out, flags=re.M)
+    return subprocess.CompletedProcess(ssh.args, ssh.returncode, out, err)
+
+
+CANONICAL = {"canonicalizehostname": "CanonicalizeHostname=no",
+             "canonicalizepermittedcnames": "CanonicalizePermittedCNAMEs=none"}
+
+
+@lru_cache(maxsize=None)
+def _takes_no_cnames() -> bool:
+    """Whether CanonicalizePermittedCNAMEs can be none. Not before OpenSSH 8.8 or so."""
+    try:
+        return _ssh_g(["-F", "/dev/null", "-o", CANONICAL["canonicalizepermittedcnames"], "--", "sshcfg-check"]).returncode == 0
+    except (OSError, NotChecked):
+        return False
+
+
+def no_dns(written: Container[str]) -> tuple[str, ...]:
+    """Arguments that keep ssh -G from asking DNS, nobody expects that from just looking.
+
+    written are the options in the config. An old ssh may still ask if CanonicalizePermittedCNAMEs is one.
+    """
+    keys = ["canonicalizehostname"]
+    if "canonicalizepermittedcnames" in written and _takes_no_cnames():
+        keys.append("canonicalizepermittedcnames")
+    return tuple(a for k in keys for a in ("-o", CANONICAL[k]))
+
+
+# --- notes ---
+#
+# A host's note is just the comment people already write above it, so there's nothing to convert or mark.
+# The hard part is what isn't one: an edit must never eat a commented-out setting. When it's not clear
+# we leave the line alone and the form says it's there.
+
+# every option without a form row. Only for telling "#Tunnel yes" from prose
+OTHER_KEYS = {"include", *MORE, *RENAMED, *GONE}
+_MATCH_ON = {"all", "canonical", "final", "exec", "host", "originalhost", "tagged", "command", "user", "localuser",
+             "localnetwork", "version", "sessiontype"}
+_PROSE = set("the an is are was were in on at of for from to and or with without behind via that this it its not "
+             "has needs only uses key keys".split())
+_COMMENT = re.compile(r"([ \t\r\f\v]*#+[ \t\r\f\v]*)(.*?)([ \t\r\f\v]*)", re.S)
+_DECO = r"[-=~+_#\u2500-\u257f]"
+_BANNER = re.compile(rf"{_DECO}{{3}}|.*{_DECO}{{3}}$|{_DECO}{{2}}.*{_DECO}{{2}}$", re.S)
+# a file some program writes over
+_GENERATED = re.compile(r"\b(?:auto-?|automatically )?generated\b|\bdo(?: not|n't) (?:edit|modify|change)\b|\bmanaged by\b", re.I)
+# editors and tools look for these
+_MARKER = re.compile(r"-\*-|(?:^|\s)(?:vim?:|ex:\s*(?:set?\s|\w+=))|^(?:BEGIN|END)\b.*\b(?:MANAGED|BLOCK|GENERATED)\b")
+NOTE_WIDTH = 76
+
+
+def _split_comment(line: Line) -> tuple[str, str, str]:
+    """Marks, text and trailing space, also for the comment behind a Host line."""
+    text = line.trail if line.kind == "header" else line.raw[:len(line.raw) - len(line.eol)]
+    match = _COMMENT.fullmatch(text)
+    return (match[1], match[2], match[3]) if match else (text, "", "")
+
+
+def _words(text: str) -> list[str]:
+    """Split at plain whitespace only. str.split() would also eat no-break spaces."""
+    return re.findall(r"[^ \t\r\n\f\v]+", text)
+
+
+def _switched_off(text: str) -> str:
+    """header or option if this is config with a # in front, else nothing."""
+    line = parse_line(text)
+    if not line.value or not (line.key in ("host", "match") or line.key in FIELD or line.key in OTHER_KEYS):
+        return ""
+    args = split_args(line.value)
+    prose = len(args) > 1 and any(a.lower() in _PROSE or a[-1:] in tuple(",.:;)!") for a in args)
+    if line.key == "match":
+        return "header" if args and args[0].lower().lstrip("!").partition("=")[0] in _MATCH_ON else ""
+    if line.key == "host":
+        return "" if prose else "header"
+    field = FIELD.get(line.key)
+    if not field:
+        return "" if prose else "option"
+    if field.syntax != "single" or field.repeat == "one_line":
+        return "option"  # commands and lists can look like anything, so play safe
+    if len(args) != 1:
+        return ""
+    if field.type == "int":
+        return "option" if args[0].isdigit() else ""
+    known = field.choices or (("yes", "no", "true", "false") if field.type == "bool" else ())
+    return "" if known and not field.custom and args[0].lower() not in known else "option"
+
+
+def _comment_kind(line: Line) -> str:
+    """What a comment is: note, blank (a bare #), rule (a line of dashes and such), other (banners, editor markers),
+    or header or option for config that's switched off.
+    """
+    marks, text, _ = _split_comment(line)
+    if not text:
+        return "rule" if marks.count("#") > 2 else "blank"
+    if not re.search(r"[^\W_]|[^\x00-\x7f\u2500-\u257f]", text):
+        return "rule"  # nothing but punctuation
+    if marks.count("#") > 3 or _BANNER.match(text) or _MARKER.search(text):
+        return "other"
+    return _switched_off(text) or "note"
+
+
+def _heading(lines: list[Line]) -> int:
+    """How many of these comment lines are a section title, with whatever is above it. 0 if there's none."""
+    end = 0
+    for i, line in enumerate(lines, 1):
+        marks, text, _ = _split_comment(line)
+        if _comment_kind(line) == "rule" or text and (marks.count("#") > 3 or _BANNER.match(text)):
+            end = i
+    return end
+
+
+def _pick_note(lines: list[Line]) -> list[Line]:
+    """The lines of one comment that are for people."""
+    kinds = [_comment_kind(ln) for ln in lines]
+    if "header" in kinds:
+        # a whole host switched off. What's above and inside it is about that one
+        last = max(i for i, k in enumerate(kinds) if k in ("header", "option"))
+        kinds[:last + 1] = ["other"] * (last + 1)
+    for i, kind in enumerate(kinds):
+        end = i + 1
+        while end < len(kinds) and kinds[end] in ("note", "blank"):
+            end += 1
+        if kind == "rule" and end < len(kinds) and kinds[end] == "rule":
+            kinds[i + 1:end] = ["other"] * (end - i - 1)  # a title in a box
+    out: list[Line] = []
+    gap: list[Line] = []
+    for line, kind in zip(lines, kinds):
+        if kind == "note":
+            out += gap + [line]
+            gap = []
+        elif kind == "blank" and out:
+            gap.append(line)  # a bare # between paragraphs is part of it
+        else:
+            gap = []
+    return out
+
+
+_DECOS = rf"(?:{_DECO}|\s)*"
+
+
+def _title(line: Line, boxed: bool = False) -> str:
+    """The title if this line is a heading, or with boxed if it would be one between two lines of dashes.
+
+    Empty when that's not clear.
+    """
+    kind, text = _comment_kind(line), _split_comment(line)[1]
+    if line.kind != "comment" or line.indent or kind not in ("other", "note") or (kind == "note" and not boxed) \
+            or _MARKER.search(text):
+        return ""
+    title = re.sub(rf"^{_DECOS}|{_DECOS}$", "", text)
+    if not re.search(r"[^\W_]", title) or len(title) > 40 or len(title.split()) > 6:
+        return ""  # a warning or an explanation, not a name
+    # nothing behind it, so it can still be a setting that somebody switched off with a lot of #
+    return "" if text.endswith(title) and _switched_off(title) else title
+
+
+def _titles(run: list[Line]) -> list[tuple[int, int, Line, str]]:
+    """The headings in run, which is one comment.
+
+    For each where it starts and ends, lines of dashes included, its line and its title.
+    """
+    kinds, out, at = [_comment_kind(ln) for ln in run], [], 0
+    while at < len(run):
+        n = at
+        while n < len(run) and kinds[n] == "rule":
+            n += 1
+        inside = n
+        while n > at and n < len(run) and kinds[n] not in ("rule", "header", "option"):
+            n += 1
+        text = [ln for ln, k in zip(run[inside:n], kinds[inside:n]) if k != "blank"]
+        found = None
+        if len(text) == 1 and n < len(run) and kinds[n] == "rule" and _title(text[0], True):
+            found, end = text[0], n
+        elif inside < len(run) and _title(run[inside]):
+            found, end = run[inside], inside + 1
+        if not found:
+            at = max(at, inside) + 1
+            continue
+        if end == n < len(run) and kinds[n] == "rule":
+            end += 1  # its own bottom line
+        while end < len(run) and kinds[end] == "rule":
+            if len(run) > end + 2 and kinds[end + 1] != "rule" and kinds[end + 2] == "rule" and _title(run[end + 1], True):
+                break  # the top of the next box
+            end += 1
+        out.append((at, end, found, _title(found, True)))
+        at = end
+    return out
+
+
+def _note_places(doc: Document, block: Block) -> list[list[Line]]:
+    """Comments that can hold the note, best first: above the Host line, behind it, right below it.
+
+    Only hosts have notes, anything else gets an empty list.
+    """
+    if block.kind != "host" or block.start is None or block.header is None:
+        return []
+    end = block.start + 1
+    while end < block.end and doc.lines[end].kind == "comment":
+        end += 1
+    behind = [block.header] if block.patterns and "#" in block.header.trail else []
+    above = doc.lines[block.first:block.start]
+    titles = _titles(above)
+    if not titles or titles[-1][3] not in block.patterns:
+        above = above[_heading(above):]  # what's on top of a group's heading is about the group
+    return [above, behind, doc.lines[block.start + 1:end]]
+
+
+def note_lines(doc: Document, block: Block) -> list[Line]:
+    """The lines that make up a host's note. Just the header if it's behind the alias."""
+    return next(filter(None, map(_pick_note, _note_places(doc, block))), [])
+
+
+def get_note(doc: Document, block: Block) -> list[str]:
+    """The note, line by line, without the # and bare ones. Empty if there's none."""
+    return [text for text in (_split_comment(ln)[1] for ln in note_lines(doc, block)) if text]
+
+
+def other_comments(doc: Document, block: Block) -> int:
+    """How many comment lines around the Host line aren't in the note. Bare ones and lines of dashes don't count."""
+    note = note_lines(doc, block)
+    return sum(ln not in note and _comment_kind(ln) not in ("rule", "blank")
+               for place in _note_places(doc, block) for ln in place)
+
+
+def _next_top(doc: Document, block: Block) -> Line | None:
+    """The next block's first line, None if this is the last. Get it before an edit, for _keep_apart() after."""
+    # look for it from here, blocks() for each of thousands of marked hosts takes seconds
+    i = next((i for i in range(block.end, len(doc.lines)) if doc.lines[i].kind == "header"), None)
+    return None if i is None else doc.lines[_top_of(doc.lines, i, block.end)]
+
+
+def _keep_apart(doc: Document, top: Line | None, near: int = 0) -> None:
+    """Put a blank line above top, a block's first line, if there's a comment right there now.
+
+    With the option between them gone, that comment would pass for the next host's and go with it. near is for
+    Document.lineno().
+    """
+    i = doc.lineno(top, near) - 1 if top else 0
+    header = next((n for n in range(i, len(doc.lines)) if doc.lines[n].kind == "header"), i)
+    if i and _top_of(doc.lines, header) < i:
+        doc.lines.insert(i, parse_line(doc.eol))
+
+
+def _write_note(doc: Document, block: Block, words: list[str], keep: bool, width: int) -> None:
+    """Replace the note with words, wrapped at width. A new one goes above the Host line.
+
+    Without keep every line gets rewritten, not just the ones that changed. Doesn't check how it reads afterwards,
+    set_note() does.
+    """
+    assert block.header and block.start is not None  # nothing else has a note
+    old, text = note_lines(doc, block), " ".join(words)
+    if old and old[0] is block.header:
+        marks, _, space = _split_comment(old[0])
+        raw = old[0].raw[:len(old[0].raw) - len(old[0].eol) - len(old[0].trail)]
+        doc.lines[block.start] = parse_line(raw + (marks + text + space if words else "") + old[0].eol)
+        return
+    if not old:
+        eol = block.header.eol if block.header.eol.endswith("\n") else doc.eol
+        doc.lines[block.start:block.start] = [
+            parse_line(f"{block.header.indent}# {part}{eol}") for part in _wrap_note(text, width)]
+        return
+
+    lines = [_words(_split_comment(ln)[1]) for ln in old]
+    a, b = 0, len(old)  # old[a:b] is what changes
+    if keep:
+        while a < b and words[:len(lines[a])] == lines[a]:
+            words = words[len(lines[a]):]
+            a += 1
+        while a < b and len(lines[b - 1]) <= len(words) and words[len(words) - len(lines[b - 1]):] == lines[b - 1]:
+            words = words[:len(words) - len(lines[b - 1])]
+            b -= 1
+        if words and a == b:  # only added something, so it continues the line it's next to
+            if a and lines[a - 1]:
+                a -= 1
+                words = lines[a] + words
+            else:
+                words = words + lines[b]
+                b += 1
+        elif not words:  # don't leave a bare # at either end
+            while a and b == len(old) and not lines[a - 1]:
+                a -= 1
+            while b < len(old) and not a and not lines[b]:
+                b += 1
+    gone = old[a:b]
+    if not gone:
+        return
+    styles = [ln for ln in gone if _split_comment(ln)[1]] or gone
+    # only an indented comment is sure to stay with the host above it
+    style = next((ln for ln in styles if ln.indent), styles[0])
+    marks = _split_comment(style)[0] if keep else style.indent + "# "
+    longest = max(len(ln.raw.rstrip()) for ln in gone)
+    parts = _wrap_note(" ".join(words), sys.maxsize if longest > 80 else width - len(style.indent))
+    eol = style.eol if style.eol.endswith("\n") else doc.eol
+    raws = [marks + part + eol for part in parts]
+    ending, new = doc.lines[-1].eol, [parse_line(raw) for raw in raws]
+    top = _next_top(doc, block)
+    at = doc.lineno(gone[0]) - 1
+    for line in gone:
+        del doc.lines[doc.lineno(line) - 1]
+    doc.lines[at:at] = new
+    _keep_apart(doc, top)
+    if not ending.endswith("\n") and doc.lines:  # only the last one can go without
+        doc.lines[:-1] = [ln if ln.eol.endswith("\n") else parse_line(ln.raw + eol) for ln in doc.lines[:-1]]
+        if new and doc.lines[-1] is new[-1]:
+            doc.lines[-1] = parse_line(new[-1].raw[:-len(eol)] + ending)
+
+
+def _wrap_note(text: str, width: int) -> list[str]:
+    """Wrap at width, never below 20. Long words like URLs stay whole."""
+    return textwrap.wrap(text, max(20, width), break_long_words=False, break_on_hyphens=False)
+
+
+def set_note(doc: Document, block: Block, text: str) -> None:
+    """Change the note's own lines and nothing around them. Empty text removes it.
+
+    ValueError, and nothing changed, if it would read as a setting or a heading however it's wrapped.
+    """
+    words, old = _words(text), _words(" ".join(get_note(doc, block)))
+    while words != old and words and not words[0].strip("#"):  # typed the # too
+        del words[0]
+    if words == old:
+        return
+    if not words:
+        _write_note(doc, block, words, False, NOTE_WIDTH)
+        return
+    before = list(doc.lines)
+    # a line that happens to start with "Port 22" would read as a setting, so break it somewhere else
+    for keep in (True, False):
+        for width in (NOTE_WIDTH, NOTE_WIDTH - 10, NOTE_WIDTH - 20, sys.maxsize):
+            _write_note(doc, doc.blocks()[block.index], words, keep, width)
+            if _words(" ".join(get_note(doc, doc.blocks()[block.index]))) == words:
+                return
+            doc.lines[:] = before
+    raise ValueError(THAT_LOOKS_LIKE_SWITCHED_OFF)
+
+
+@dataclass(eq=False)
+class Part:
+    """Some lines of the file that stay together, and the blank ones below them."""
+    kind: str  # top (what counts for every host), heading, close (the end of a group), block, loose
+    lines: list[Line]
+    after: list[Line]
+    title: str = ""  # of a heading or close
+    named: Line | None = None  # the line the title is on
+    block: Block | None = None
+    group: int = -1  # which one it's in, counting from the top. A heading is in its own
+
+    @property
+    def hosts(self) -> bool:
+        """Whether there's something to connect to in it, so not for wildcards."""
+        return bool(self.block and any(map(is_concrete, self.block.patterns)))
+
+
+def _above(run: list[Line], patterns: list[str]) -> int:
+    """How many lines of the comment on top of a Host line aren't about that host, like the heading of its group.
+
+    run is that comment, patterns are the host's. A heading that only repeats the alias is a label, and those go with
+    their host.
+    """
+    found = _titles(run)
+    return found[-1][0] if found and found[-1][3] in patterns else _heading(run)
+
+
+def _below(gap: list[Line], last: bool) -> int:
+    """How many comment lines right below a block are still about it. last if there's no host after the gap."""
+    n = 0
+    while n < len(gap) and gap[n].kind == "comment":
+        n += 1
+    kinds = [_comment_kind(ln) for ln in gap[:n]]
+    if (n < len(gap) or last) and not {"header", "rule", "other"} & set(kinds):
+        return n
+    # it runs into something else, so only what nobody puts above a host: a switched-off setting
+    return next((i for i, k in enumerate(kinds) if k != "option"), n)
+
+
+_END_OF = re.compile(r"(?i)(?:/|end\b(?:\s+of\b)?)\W*(.*)")  # the title of a heading that closes a group, and whose
+
+
+def split_parts(doc: Document) -> list[Part]:
+    """The whole file in parts, in order. The first is always the top, even if it's empty."""
+    blocks, lines = doc.blocks(), doc.lines
+    at = blocks[0].end
+    out = [Part("top", lines[:at], [], block=blocks[0])]
+    for block in [*blocks[1:], None]:
+        start = len(lines) if block is None or block.start is None else block.start
+        gap = lines[at:start]
+        n = _below(gap, not block) if out[-1].lines else 0
+        out[-1].lines += gap[:n]
+        own: list[Line] = []
+        while n < len(gap):
+            if gap[n].kind == "blank":
+                out[-1].after.append(gap[n])
+                n += 1
+                continue
+            end = n
+            while end < len(gap) and gap[end].kind != "blank":
+                end += 1
+            run, n = gap[n:end], end
+            upto = _above(run, block.patterns) if block and end == len(gap) else len(run)
+            i = 0
+            for a, b, named, title in _titles(run):
+                if b <= upto:
+                    out += [Part("loose", run[i:a], [])] * (a > i) + [Part("heading", run[a:b], [], title, named)]
+                    i = b
+            out += [Part("loose", run[i:upto], [])] * (upto > i)
+            own = run[upto:]
+        if block:
+            out.append(Part("block", own + lines[start:block.end], [], block=block))
+            at = block.end
+    count, group, title = -1, -1, ""
+    for part in out:
+        if part.kind == "heading":
+            # "end of work" closes a group rather than starting one
+            end_of = _END_OF.fullmatch(part.title)
+            if end_of and group >= 0 and fold(end_of[1]) in ("", fold(title)):
+                part.kind, part.group, group = "close", group, -1
+                continue
+            count, title = count + 1, part.title
+            group = count
+        part.group = group
+    return out
+
+
+def block_groups(doc: Document) -> dict[int, str]:
+    """The title of the group each block is in, by index. Blocks outside of one aren't in here."""
+    if not any(ln.kind == "comment" and not ln.indent for ln in doc.lines):
+        return {}
+    parts = split_parts(doc)
+    titles = [p.title for p in parts if p.kind == "heading"]
+    return {p.block.index: titles[p.group] for p in parts if p.block and p.group >= 0}
+
+
+def _retitle(line: Line, title: str) -> Line:
+    """The heading with another title. A long line behind it gives or takes, so the right edge stays put."""
+    old, (marks, text, space) = _title(line, True), _split_comment(line)
+    lead, tail = text[:text.index(old)], text[text.index(old) + len(old):]
+    gap = len(tail) - len(tail.lstrip())
+    more, front = len(title) - len(old), len((marks + lead).strip())
+    if gap > 1:  # the right side of a box
+        tail = " " * max(1, gap - more) + tail.lstrip()
+    elif len(tail.strip()) > front + 1 and len(set(tail.strip())) == 1:
+        tail = tail[:gap] + tail[gap] * max(3, front, len(tail) - gap - more)
+    return parse_line(marks + lead + title + tail + space + line.eol)
+
 
 # --- widgets for the options without a row ---
 #
@@ -3786,25 +4360,6 @@ def _indent(block: Block) -> str:
     return re.findall(r"\s*", block.options[-1].indent)[0] if block.options else "    " if block.header else ""
 
 
-def _next_top(doc: Document, block: Block) -> Line | None:
-    """The next block's first line, None if this is the last. Get it before an edit, for _keep_apart() after."""
-    # look for it from here, blocks() for each of thousands of marked hosts takes seconds
-    i = next((i for i in range(block.end, len(doc.lines)) if doc.lines[i].kind == "header"), None)
-    return None if i is None else doc.lines[_top_of(doc.lines, i, block.end)]
-
-
-def _keep_apart(doc: Document, top: Line | None, near: int = 0) -> None:
-    """Put a blank line above top, a block's first line, if there's a comment right there now.
-
-    With the option between them gone, that comment would pass for the next host's and go with it. near is for
-    Document.lineno().
-    """
-    i = doc.lineno(top, near) - 1 if top else 0
-    header = next((n for n in range(i, len(doc.lines)) if doc.lines[n].kind == "header"), i)
-    if i and _top_of(doc.lines, header) < i:
-        doc.lines.insert(i, parse_line(doc.eol))
-
-
 def _in_order(old: list[str], new: list[str]) -> dict[int, int]:
     """The most of old that can stay where it is to end up as new: index in old to index in new, earliest first."""
     # longest common subsequence. These are a handful of values, the table is tiny
@@ -3906,11 +4461,6 @@ def replace_value(doc: Document, block: Block, key: str, n: int, value: str) -> 
 
 
 # --- host blocks ---
-
-def is_concrete(pattern: str) -> bool:
-    """Whether it's a plain alias you can connect to, not a wildcard or a !name."""
-    return not pattern.startswith("!") and not set("*?") & set(pattern)
-
 
 # what web pages and word processors make of plain quotes. ssh takes them for part of the text
 CURLY = "\u201c\u201d\u201e\u2018\u2019"
@@ -4284,6 +4834,10 @@ def replace_hop(value: str, old: str, new: str) -> str:
     return ",".join(parts)
 
 
+PROGRAMS = {  # and their flags that take a value
+    "ssh": "BbcDEeFIiJLlmOoPpQRSWw", "scp": "cDFiJloPSX", "sftp": "BbcDFiJloPRSsX", "ssh-copy-id": "iopFt"}
+
+
 def command_hop(value: str) -> tuple[int, int] | None:
     """Where the host is in a ProxyCommand that's just an ssh to a jump host, the way it was done before ProxyJump.
 
@@ -4565,6 +5119,15 @@ def free_port(f: Forward, scene: Scene) -> str:
     return str(next((p for p in range(port, 65536) if p not in taken), port))
 
 
+def _spot(block: Block) -> str:
+    """What to call a block in the list."""
+    if not block.header:
+        return TOP_OF_FILE
+    if block.kind == "match":
+        return MATCH_VALUE.format(value=block.header.value)
+    return DEFAULTS if block.patterns == ["*"] else " ".join(block.patterns)
+
+
 def forward_trouble(f: Forward, scene: Scene, skip: tuple[str, int] | None = None,
                     required: bool | None = None) -> list[str]:
     """What may go wrong with a forward, a sentence or two each. skip is the option and place it has now.
@@ -4679,941 +5242,6 @@ def defaults_block(doc: Document) -> Block:
     return [b for b in doc.blocks() if b.patterns == ["*"]][-1]
 
 
-# --- notes ---
-#
-# A host's note is just the comment people already write above it, so there's nothing to convert or mark.
-# The hard part is what isn't one: an edit must never eat a commented-out setting. When it's not clear
-# we leave the line alone and the form says it's there.
-
-# every option without a form row. Only for telling "#Tunnel yes" from prose
-OTHER_KEYS = {"include", *MORE, *RENAMED, *GONE}
-_MATCH_ON = {"all", "canonical", "final", "exec", "host", "originalhost", "tagged", "command", "user", "localuser",
-             "localnetwork", "version", "sessiontype"}
-_PROSE = set("the an is are was were in on at of for from to and or with without behind via that this it its not "
-             "has needs only uses key keys".split())
-_COMMENT = re.compile(r"([ \t\r\f\v]*#+[ \t\r\f\v]*)(.*?)([ \t\r\f\v]*)", re.S)
-_DECO = r"[-=~+_#\u2500-\u257f]"
-_BANNER = re.compile(rf"{_DECO}{{3}}|.*{_DECO}{{3}}$|{_DECO}{{2}}.*{_DECO}{{2}}$", re.S)
-# a file some program writes over
-_GENERATED = re.compile(r"\b(?:auto-?|automatically )?generated\b|\bdo(?: not|n't) (?:edit|modify|change)\b|\bmanaged by\b", re.I)
-# editors and tools look for these
-_MARKER = re.compile(r"-\*-|(?:^|\s)(?:vim?:|ex:\s*(?:set?\s|\w+=))|^(?:BEGIN|END)\b.*\b(?:MANAGED|BLOCK|GENERATED)\b")
-NOTE_WIDTH = 76
-
-
-def _split_comment(line: Line) -> tuple[str, str, str]:
-    """Marks, text and trailing space, also for the comment behind a Host line."""
-    text = line.trail if line.kind == "header" else line.raw[:len(line.raw) - len(line.eol)]
-    match = _COMMENT.fullmatch(text)
-    return (match[1], match[2], match[3]) if match else (text, "", "")
-
-
-def _words(text: str) -> list[str]:
-    """Split at plain whitespace only. str.split() would also eat no-break spaces."""
-    return re.findall(r"[^ \t\r\n\f\v]+", text)
-
-
-def _switched_off(text: str) -> str:
-    """header or option if this is config with a # in front, else nothing."""
-    line = parse_line(text)
-    if not line.value or not (line.key in ("host", "match") or line.key in FIELD or line.key in OTHER_KEYS):
-        return ""
-    args = split_args(line.value)
-    prose = len(args) > 1 and any(a.lower() in _PROSE or a[-1:] in tuple(",.:;)!") for a in args)
-    if line.key == "match":
-        return "header" if args and args[0].lower().lstrip("!").partition("=")[0] in _MATCH_ON else ""
-    if line.key == "host":
-        return "" if prose else "header"
-    field = FIELD.get(line.key)
-    if not field:
-        return "" if prose else "option"
-    if field.syntax != "single" or field.repeat == "one_line":
-        return "option"  # commands and lists can look like anything, so play safe
-    if len(args) != 1:
-        return ""
-    if field.type == "int":
-        return "option" if args[0].isdigit() else ""
-    known = field.choices or (("yes", "no", "true", "false") if field.type == "bool" else ())
-    return "" if known and not field.custom and args[0].lower() not in known else "option"
-
-
-def _comment_kind(line: Line) -> str:
-    """What a comment is: note, blank (a bare #), rule (a line of dashes and such), other (banners, editor markers),
-    or header or option for config that's switched off.
-    """
-    marks, text, _ = _split_comment(line)
-    if not text:
-        return "rule" if marks.count("#") > 2 else "blank"
-    if not re.search(r"[^\W_]|[^\x00-\x7f\u2500-\u257f]", text):
-        return "rule"  # nothing but punctuation
-    if marks.count("#") > 3 or _BANNER.match(text) or _MARKER.search(text):
-        return "other"
-    return _switched_off(text) or "note"
-
-
-def _heading(lines: list[Line]) -> int:
-    """How many of these comment lines are a section title, with whatever is above it. 0 if there's none."""
-    end = 0
-    for i, line in enumerate(lines, 1):
-        marks, text, _ = _split_comment(line)
-        if _comment_kind(line) == "rule" or text and (marks.count("#") > 3 or _BANNER.match(text)):
-            end = i
-    return end
-
-
-def _pick_note(lines: list[Line]) -> list[Line]:
-    """The lines of one comment that are for people."""
-    kinds = [_comment_kind(ln) for ln in lines]
-    if "header" in kinds:
-        # a whole host switched off. What's above and inside it is about that one
-        last = max(i for i, k in enumerate(kinds) if k in ("header", "option"))
-        kinds[:last + 1] = ["other"] * (last + 1)
-    for i, kind in enumerate(kinds):
-        end = i + 1
-        while end < len(kinds) and kinds[end] in ("note", "blank"):
-            end += 1
-        if kind == "rule" and end < len(kinds) and kinds[end] == "rule":
-            kinds[i + 1:end] = ["other"] * (end - i - 1)  # a title in a box
-    out: list[Line] = []
-    gap: list[Line] = []
-    for line, kind in zip(lines, kinds):
-        if kind == "note":
-            out += gap + [line]
-            gap = []
-        elif kind == "blank" and out:
-            gap.append(line)  # a bare # between paragraphs is part of it
-        else:
-            gap = []
-    return out
-
-
-def _note_places(doc: Document, block: Block) -> list[list[Line]]:
-    """Comments that can hold the note, best first: above the Host line, behind it, right below it.
-
-    Only hosts have notes, anything else gets an empty list.
-    """
-    if block.kind != "host" or block.start is None or block.header is None:
-        return []
-    end = block.start + 1
-    while end < block.end and doc.lines[end].kind == "comment":
-        end += 1
-    behind = [block.header] if block.patterns and "#" in block.header.trail else []
-    above = doc.lines[block.first:block.start]
-    titles = _titles(above)
-    if not titles or titles[-1][3] not in block.patterns:
-        above = above[_heading(above):]  # what's on top of a group's heading is about the group
-    return [above, behind, doc.lines[block.start + 1:end]]
-
-
-def note_lines(doc: Document, block: Block) -> list[Line]:
-    """The lines that make up a host's note. Just the header if it's behind the alias."""
-    return next(filter(None, map(_pick_note, _note_places(doc, block))), [])
-
-
-def get_note(doc: Document, block: Block) -> list[str]:
-    """The note, line by line, without the # and bare ones. Empty if there's none."""
-    return [text for text in (_split_comment(ln)[1] for ln in note_lines(doc, block)) if text]
-
-
-def other_comments(doc: Document, block: Block) -> int:
-    """How many comment lines around the Host line aren't in the note. Bare ones and lines of dashes don't count."""
-    note = note_lines(doc, block)
-    return sum(ln not in note and _comment_kind(ln) not in ("rule", "blank")
-               for place in _note_places(doc, block) for ln in place)
-
-
-def _write_note(doc: Document, block: Block, words: list[str], keep: bool, width: int) -> None:
-    """Replace the note with words, wrapped at width. A new one goes above the Host line.
-
-    Without keep every line gets rewritten, not just the ones that changed. Doesn't check how it reads afterwards,
-    set_note() does.
-    """
-    assert block.header and block.start is not None  # nothing else has a note
-    old, text = note_lines(doc, block), " ".join(words)
-    if old and old[0] is block.header:
-        marks, _, space = _split_comment(old[0])
-        raw = old[0].raw[:len(old[0].raw) - len(old[0].eol) - len(old[0].trail)]
-        doc.lines[block.start] = parse_line(raw + (marks + text + space if words else "") + old[0].eol)
-        return
-    if not old:
-        eol = block.header.eol if block.header.eol.endswith("\n") else doc.eol
-        doc.lines[block.start:block.start] = [
-            parse_line(f"{block.header.indent}# {part}{eol}") for part in _wrap_note(text, width)]
-        return
-
-    lines = [_words(_split_comment(ln)[1]) for ln in old]
-    a, b = 0, len(old)  # old[a:b] is what changes
-    if keep:
-        while a < b and words[:len(lines[a])] == lines[a]:
-            words = words[len(lines[a]):]
-            a += 1
-        while a < b and len(lines[b - 1]) <= len(words) and words[len(words) - len(lines[b - 1]):] == lines[b - 1]:
-            words = words[:len(words) - len(lines[b - 1])]
-            b -= 1
-        if words and a == b:  # only added something, so it continues the line it's next to
-            if a and lines[a - 1]:
-                a -= 1
-                words = lines[a] + words
-            else:
-                words = words + lines[b]
-                b += 1
-        elif not words:  # don't leave a bare # at either end
-            while a and b == len(old) and not lines[a - 1]:
-                a -= 1
-            while b < len(old) and not a and not lines[b]:
-                b += 1
-    gone = old[a:b]
-    if not gone:
-        return
-    styles = [ln for ln in gone if _split_comment(ln)[1]] or gone
-    # only an indented comment is sure to stay with the host above it
-    style = next((ln for ln in styles if ln.indent), styles[0])
-    marks = _split_comment(style)[0] if keep else style.indent + "# "
-    longest = max(len(ln.raw.rstrip()) for ln in gone)
-    parts = _wrap_note(" ".join(words), sys.maxsize if longest > 80 else width - len(style.indent))
-    eol = style.eol if style.eol.endswith("\n") else doc.eol
-    raws = [marks + part + eol for part in parts]
-    ending, new = doc.lines[-1].eol, [parse_line(raw) for raw in raws]
-    top = _next_top(doc, block)
-    at = doc.lineno(gone[0]) - 1
-    for line in gone:
-        del doc.lines[doc.lineno(line) - 1]
-    doc.lines[at:at] = new
-    _keep_apart(doc, top)
-    if not ending.endswith("\n") and doc.lines:  # only the last one can go without
-        doc.lines[:-1] = [ln if ln.eol.endswith("\n") else parse_line(ln.raw + eol) for ln in doc.lines[:-1]]
-        if new and doc.lines[-1] is new[-1]:
-            doc.lines[-1] = parse_line(new[-1].raw[:-len(eol)] + ending)
-
-
-def _wrap_note(text: str, width: int) -> list[str]:
-    """Wrap at width, never below 20. Long words like URLs stay whole."""
-    return textwrap.wrap(text, max(20, width), break_long_words=False, break_on_hyphens=False)
-
-
-def set_note(doc: Document, block: Block, text: str) -> None:
-    """Change the note's own lines and nothing around them. Empty text removes it.
-
-    ValueError, and nothing changed, if it would read as a setting or a heading however it's wrapped.
-    """
-    words, old = _words(text), _words(" ".join(get_note(doc, block)))
-    while words != old and words and not words[0].strip("#"):  # typed the # too
-        del words[0]
-    if words == old:
-        return
-    if not words:
-        _write_note(doc, block, words, False, NOTE_WIDTH)
-        return
-    before = list(doc.lines)
-    # a line that happens to start with "Port 22" would read as a setting, so break it somewhere else
-    for keep in (True, False):
-        for width in (NOTE_WIDTH, NOTE_WIDTH - 10, NOTE_WIDTH - 20, sys.maxsize):
-            _write_note(doc, doc.blocks()[block.index], words, keep, width)
-            if _words(" ".join(get_note(doc, doc.blocks()[block.index]))) == words:
-                return
-            doc.lines[:] = before
-    raise ValueError(THAT_LOOKS_LIKE_SWITCHED_OFF)
-
-
-# --- groups and moving ---
-#
-# A group is a heading comment and the hosts below it, up to the next heading. Like notes that's only a way of
-# reading the file, nothing marks them. Moving works on the file cut into parts: every line is in exactly one,
-# so a move can only shuffle them. What's in between and belongs to nobody stays where it is.
-
-_DECOS = rf"(?:{_DECO}|\s)*"
-
-
-@dataclass(eq=False)
-class Part:
-    """Some lines of the file that stay together, and the blank ones below them."""
-    kind: str  # top (what counts for every host), heading, close (the end of a group), block, loose
-    lines: list[Line]
-    after: list[Line]
-    title: str = ""  # of a heading or close
-    named: Line | None = None  # the line the title is on
-    block: Block | None = None
-    group: int = -1  # which one it's in, counting from the top. A heading is in its own
-
-    @property
-    def hosts(self) -> bool:
-        """Whether there's something to connect to in it, so not for wildcards."""
-        return bool(self.block and any(map(is_concrete, self.block.patterns)))
-
-
-def _title(line: Line, boxed: bool = False) -> str:
-    """The title if this line is a heading, or with boxed if it would be one between two lines of dashes.
-
-    Empty when that's not clear.
-    """
-    kind, text = _comment_kind(line), _split_comment(line)[1]
-    if line.kind != "comment" or line.indent or kind not in ("other", "note") or (kind == "note" and not boxed) \
-            or _MARKER.search(text):
-        return ""
-    title = re.sub(rf"^{_DECOS}|{_DECOS}$", "", text)
-    if not re.search(r"[^\W_]", title) or len(title) > 40 or len(title.split()) > 6:
-        return ""  # a warning or an explanation, not a name
-    # nothing behind it, so it can still be a setting that somebody switched off with a lot of #
-    return "" if text.endswith(title) and _switched_off(title) else title
-
-
-def _titles(run: list[Line]) -> list[tuple[int, int, Line, str]]:
-    """The headings in run, which is one comment.
-
-    For each where it starts and ends, lines of dashes included, its line and its title.
-    """
-    kinds, out, at = [_comment_kind(ln) for ln in run], [], 0
-    while at < len(run):
-        n = at
-        while n < len(run) and kinds[n] == "rule":
-            n += 1
-        inside = n
-        while n > at and n < len(run) and kinds[n] not in ("rule", "header", "option"):
-            n += 1
-        text = [ln for ln, k in zip(run[inside:n], kinds[inside:n]) if k != "blank"]
-        found = None
-        if len(text) == 1 and n < len(run) and kinds[n] == "rule" and _title(text[0], True):
-            found, end = text[0], n
-        elif inside < len(run) and _title(run[inside]):
-            found, end = run[inside], inside + 1
-        if not found:
-            at = max(at, inside) + 1
-            continue
-        if end == n < len(run) and kinds[n] == "rule":
-            end += 1  # its own bottom line
-        while end < len(run) and kinds[end] == "rule":
-            if len(run) > end + 2 and kinds[end + 1] != "rule" and kinds[end + 2] == "rule" and _title(run[end + 1], True):
-                break  # the top of the next box
-            end += 1
-        out.append((at, end, found, _title(found, True)))
-        at = end
-    return out
-
-
-def _above(run: list[Line], patterns: list[str]) -> int:
-    """How many lines of the comment on top of a Host line aren't about that host, like the heading of its group.
-
-    run is that comment, patterns are the host's. A heading that only repeats the alias is a label, and those go with
-    their host.
-    """
-    found = _titles(run)
-    return found[-1][0] if found and found[-1][3] in patterns else _heading(run)
-
-
-def _below(gap: list[Line], last: bool) -> int:
-    """How many comment lines right below a block are still about it. last if there's no host after the gap."""
-    n = 0
-    while n < len(gap) and gap[n].kind == "comment":
-        n += 1
-    kinds = [_comment_kind(ln) for ln in gap[:n]]
-    if (n < len(gap) or last) and not {"header", "rule", "other"} & set(kinds):
-        return n
-    # it runs into something else, so only what nobody puts above a host: a switched-off setting
-    return next((i for i, k in enumerate(kinds) if k != "option"), n)
-
-
-_END_OF = re.compile(r"(?i)(?:/|end\b(?:\s+of\b)?)\W*(.*)")  # the title of a heading that closes a group, and whose
-
-
-def split_parts(doc: Document) -> list[Part]:
-    """The whole file in parts, in order. The first is always the top, even if it's empty."""
-    blocks, lines = doc.blocks(), doc.lines
-    at = blocks[0].end
-    out = [Part("top", lines[:at], [], block=blocks[0])]
-    for block in [*blocks[1:], None]:
-        start = len(lines) if block is None or block.start is None else block.start
-        gap = lines[at:start]
-        n = _below(gap, not block) if out[-1].lines else 0
-        out[-1].lines += gap[:n]
-        own: list[Line] = []
-        while n < len(gap):
-            if gap[n].kind == "blank":
-                out[-1].after.append(gap[n])
-                n += 1
-                continue
-            end = n
-            while end < len(gap) and gap[end].kind != "blank":
-                end += 1
-            run, n = gap[n:end], end
-            upto = _above(run, block.patterns) if block and end == len(gap) else len(run)
-            i = 0
-            for a, b, named, title in _titles(run):
-                if b <= upto:
-                    out += [Part("loose", run[i:a], [])] * (a > i) + [Part("heading", run[a:b], [], title, named)]
-                    i = b
-            out += [Part("loose", run[i:upto], [])] * (upto > i)
-            own = run[upto:]
-        if block:
-            out.append(Part("block", own + lines[start:block.end], [], block=block))
-            at = block.end
-    count, group, title = -1, -1, ""
-    for part in out:
-        if part.kind == "heading":
-            # "end of work" closes a group rather than starting one
-            end_of = _END_OF.fullmatch(part.title)
-            if end_of and group >= 0 and fold(end_of[1]) in ("", fold(title)):
-                part.kind, part.group, group = "close", group, -1
-                continue
-            count, title = count + 1, part.title
-            group = count
-        part.group = group
-    return out
-
-
-def group_titles(doc: Document) -> list[str]:
-    """The title of every group in the file, in order. Part.group is an index in here."""
-    return [p.title for p in split_parts(doc) if p.kind == "heading"]
-
-
-def block_groups(doc: Document) -> dict[int, str]:
-    """The title of the group each block is in, by index. Blocks outside of one aren't in here."""
-    if not any(ln.kind == "comment" and not ln.indent for ln in doc.lines):
-        return {}
-    parts = split_parts(doc)
-    titles = [p.title for p in parts if p.kind == "heading"]
-    return {p.block.index: titles[p.group] for p in parts if p.block and p.group >= 0}
-
-
-def _retitle(line: Line, title: str) -> Line:
-    """The heading with another title. A long line behind it gives or takes, so the right edge stays put."""
-    old, (marks, text, space) = _title(line, True), _split_comment(line)
-    lead, tail = text[:text.index(old)], text[text.index(old) + len(old):]
-    gap = len(tail) - len(tail.lstrip())
-    more, front = len(title) - len(old), len((marks + lead).strip())
-    if gap > 1:  # the right side of a box
-        tail = " " * max(1, gap - more) + tail.lstrip()
-    elif len(tail.strip()) > front + 1 and len(set(tail.strip())) == 1:
-        tail = tail[:gap] + tail[gap] * max(3, front, len(tail) - gap - more)
-    return parse_line(marks + lead + title + tail + space + line.eol)
-
-
-def _check_title(doc: Document, title: str, but: int = -1) -> str:
-    """The title, tidied. ValueError if it's no good or another group has it. but is the one being renamed."""
-    title = " ".join(_words(title))
-    if not title or not all(c.isprintable() for c in title):
-        raise ValueError(GROUP_NEEDS_NAME_LIKE_WORK)
-    if len(title) > 40 or len(title.split()) > 6:
-        raise ValueError(THATS_TOO_LONG_FOR_NAME)
-    if any(fold(t) == fold(title) for n, t in enumerate(group_titles(doc)) if n != but):
-        raise ValueError(THERES_ALREADY_GROUP.format(title=title))
-    return title
-
-
-def rename_group(doc: Document, n: int, title: str) -> None:
-    """Give the nth group another title, counting from 0. The look of the heading stays.
-
-    ValueError if that title won't do.
-    """
-    title = _check_title(doc, title, n)
-    before, parts, old = list(doc.lines), split_parts(doc), group_titles(doc)
-    for part in parts:
-        if part.group != n or not part.named:
-            continue
-        end_of = _END_OF.fullmatch(part.title)
-        if part.kind == "heading":
-            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, title)
-        elif end_of and end_of[1]:  # "end of work". A bare "end" has no name to change
-            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, part.title[:end_of.start(1)] + title)
-    if [(p.kind, p.group) for p in split_parts(doc)] != [(p.kind, p.group) for p in parts] \
-            or group_titles(doc) != old[:n] + [title] + old[n + 1:]:
-        doc.lines[:] = before
-        raise ValueError(BAD_TITLE)
-
-
-class MovePlan:
-    """Some blocks of a file taken out, and every place they could go. Nothing changes until take() is applied.
-
-    A place is a number: how many of the anchors, the headings and other blocks, are above it.
-    Only good until the next edit.
-    """
-
-    def __init__(self, doc: Document, moving: set[int], guests: Sequence[Part] = (), more: Iterable[str] = ()) -> None:
-        """moving has the indexes of the blocks to move. They stay in file order, and end up next to each other.
-
-        guests come from another file instead, that plan's moving. Then start is only where to begin looking.
-        more is as for name_lists().
-        """
-        self.shared = {b.index for b in name_lists(doc.blocks(), more)}
-        self._ends: dict[int, int] | None = None  # end_of()'s
-        self.doc, self.parts, self.guests = doc, split_parts(doc), bool(guests)
-        if guests:
-            self.moving = [replace(p, lines=[self._ours(ln) for ln in p.lines], after=[], group=-1) for p in guests]
-            self.anchors = [p for p in self.parts if p.kind not in ("top", "loose")]
-            self.titles = [p.title for p in self.anchors if p.kind == "heading"]
-            self.start, self.together = 0, False
-            return
-        self.moving = [p for p in self.parts if p.kind == "block" and p.block and p.block.index in moving]
-        kept = [p for p in self.parts if p.kind not in ("top", "loose")]
-        self.anchors = [p for p in kept if not p.block or p.block.index not in moving]
-        self.titles = [p.title for p in kept if p.kind == "heading"]
-        first = kept.index(self.moving[0])
-        self.start = first  # where they are now, or the first of them
-        self.together = kept[first:first + len(self.moving)] == self.moving
-
-    def _ours(self, line: Line) -> Line:
-        """A line with the line ending this file uses."""
-        return line if line.eol == self.doc.eol else parse_line(line.raw.rstrip("\r\n") + self.doc.eol)
-
-    def _is_host(self, part: Part) -> bool:
-        """Whether it's somebody's own block. What several share by name has to stay below those, like a wildcard."""
-        return bool(part.hosts) and not (part.block and part.block.index in self.shared)
-
-    def group_at(self, at: int) -> int:
-        """Which group a place is in, -1 for none. at is one of places()."""
-        above = self.anchors[at - 1] if at else None
-        return above.group if above and above.kind != "close" else -1
-
-    def end_of(self, group: int) -> int:
-        """The place below the last host of a group, -1 for no group. Wildcards there stay below it, or they'd win."""
-        if self._ends is None:  # all of them in one go, the place picker asks for every group
-            self._ends, headed = {}, False
-            for i, p in enumerate(self.anchors):
-                headed = headed or p.kind == "heading"
-                # an empty group ends below its heading. No group is only what's above the first heading
-                if p.kind == "heading" or self._is_host(p) and (p.group >= 0 or not headed):
-                    self._ends[p.group] = i + 1
-        return self._ends.get(group, 0)
-
-    def places(self, new: bool = False) -> list[int]:
-        """Where they can go. new is for a group of their own, which mustn't swallow the hosts below it."""
-        every = list(range(len(self.anchors) + 1))
-        if not new:
-            return every
-        out, free = [], True
-        for at in reversed(every):
-            below = self.anchors[at] if at < len(self.anchors) else None
-            free = not below or below.kind == "heading" or (free and below.kind == "block" and not self._is_host(below))
-            out += [at] * free
-        return out[::-1]
-
-    def new_place(self) -> int:
-        """Where a new group goes to start with: below all hosts, but above shared settings and defaults."""
-        last = max((i + 1 for i, p in enumerate(self.anchors) if self._is_host(p) or p.kind != "block"), default=0)
-        return next(at for at in self.places(True) if at >= last)
-
-    def order(self, at: int) -> list[Block]:
-        """All blocks as they'd be in the file with the moving ones at that place, see places()."""
-        parts = self.anchors[:at] + self.moving + self.anchors[at:]
-        return [p.block for p in [self.parts[0], *parts] if p.block]
-
-    def _heading(self, title: str) -> tuple[Part, int]:
-        """A new heading in the style of the last one here, and how many blank lines go above it."""
-        n = next((n for n in reversed(range(len(self.parts))) if self.parts[n].kind == "heading"), None)
-        if n is None:
-            line = parse_line(HEADING.format(title) + self.doc.eol)
-            return Part("heading", [line], [], title, line), 1
-        style = self.parts[n]
-        assert style.named
-        named = _retitle(style.named, title)
-        # new ones, a line can only be in the file once
-        lines = [named if ln is style.named else parse_line(ln.raw) for ln in style.lines]
-        above = self.parts[n - 1]
-        return Part("heading", lines, self._blank(len(style.after) if n + 1 < len(self.parts) else 0), title, named), \
-            max(1, len(above.after))
-
-    def _blank(self, n: int) -> list[Line]:
-        """n new empty lines."""
-        return [parse_line(self.doc.eol) for _ in range(n)]
-
-    def take(self, at: int, title: str = "") -> list[Line]:
-        """The lines of the file with the blocks moved there, below a new heading if there's a title.
-
-        ValueError if that would leave a comment with the wrong host, or the title won't do.
-        """
-        if title:
-            title = _check_title(self.doc, title)
-        elif at == self.start and self.together:
-            return list(self.doc.lines)
-
-        lines = self._checked(self.anchors[:at] + self.moving + self.anchors[at:],
-                              lambda careful: self._arrange(at, title, careful), at)
-        if lines is None:
-            raise ValueError(BAD_TITLE if title else IT_CANT_GO_THERE_WITHOUT)
-        return lines
-
-    def leave(self) -> list[Line]:
-        """The lines of the file without the moving blocks. ValueError if a comment would end up with the wrong host."""
-        def without(careful: bool) -> tuple[list[Part], None]:
-            """What _arrange() does, with nothing to put back in."""
-            parts, _, met, _ = self._pull()
-            self._space(parts, met, careful)
-            return parts, None
-        lines = self._checked(self.anchors, without)
-        if lines is None:
-            raise ValueError(IT_CANT_LEAVE_WITHOUT_MIXING)
-        return lines
-
-    def _checked(self, order: list[Part], arrange: Callable[[bool], tuple[list[Part], Part | None]],
-                 at: int = 0) -> list[Line] | None:
-        """The lines arrange() comes up with, once reading them gives these parts again. None if they never do.
-
-        It gets False first, then True to be more careful. The heading it can add goes to place at.
-        """
-        def shape(parts: list[Part]) -> list[tuple[str, str, list[str]]]:
-            """What has to be the same afterwards."""
-            return [(p.kind, p.title, [ln.raw.rstrip("\r\n") for ln in p.lines]) for p in parts]
-        want = shape(order)
-        # a stray comment right below a host can become its own once something else no longer follows. That's fine
-        stray = {id(a): shape([b])[0][2] for a, b in zip(self.parts, self.parts[1:])
-                 if b.kind == "loose" and not a.after}
-        follow = [stray.get(id(p), []) for p in order]
-        for careful in (False, True):
-            parts, new = arrange(careful)
-            lines = [ln for p in parts for ln in p.lines + p.after]
-            for i, line in enumerate(lines[:-1]):
-                if not line.eol.endswith("\n"):  # was the last one
-                    lines[i] = parse_line(line.raw.rstrip("\r\n") + self.doc.eol)
-            got = shape([p for p in split_parts(Document(lines)) if p.kind not in ("top", "loose")])
-            if new:
-                if got[at:at + 1] != shape([new]):
-                    continue
-                del got[at]
-            if len(got) == len(want) and all(g == w or g[:2] == w[:2] and g[2] == w[2] + more[:len(g[2]) - len(w[2])]
-                                             for g, w, more in zip(got, want, follow)):
-                return lines
-        return None
-
-    def _pull(self) -> tuple[list[Part], list[Part], set[tuple[int, int]], int]:
-        """Copies of the parts without the moving ones, copies of those, and the spacing: who was next to whom, by
-        id(), and how many blank lines usually go below a host."""
-        copy = {id(p): replace(p, after=list(p.after)) for p in self.parts}
-        parts = [copy[id(p)] for p in self.parts]
-        met = {(id(a), id(b)) for a, b in zip(parts, parts[1:])}
-        gaps = [bool(a.after) for a, b in zip(parts[1:], parts[2:]) if b.kind == "block"]
-        if self.guests:
-            return parts, [replace(p) for p in self.moving], met, int(any(gaps) or not gaps)
-        moving, usual = [copy[id(p)] for p in self.moving], 0
-        for part in moving:
-            i = parts.index(part)
-            above, below = parts[i - 1], parts[i + 1] if i + 1 < len(parts) else None
-            if below and below.kind == "block":
-                usual = usual or len(part.after)
-                if part.after and not above.after and above.lines and above.kind != "heading":
-                    above.after = part.after
-            else:  # what sets a group apart stays, not what was between two hosts
-                usual = usual or (len(above.after) if above.kind == "block" else 0)
-                if above.lines:  # or the file starts with it
-                    above.after = part.after
-            del parts[i]
-        return parts, moving, met, usual or int(any(gaps))
-
-    def _space(self, parts: list[Part], met: set[tuple[int, int]], careful: bool) -> None:
-        """Put a blank line between new neighbors where they'd run into each other. careful means between all."""
-        for a, b in zip(parts, parts[1:]):
-            if a.lines and b.lines and not a.after and (id(a), id(b)) not in met and (
-                    careful or (a.lines[-1].kind == "comment" and a.kind != "heading")
-                    or _comment_kind(b.lines[0]) == "option" and b.lines[0].kind == "comment"):
-                a.after = self._blank(1)
-
-    def _arrange(self, at: int, title: str, careful: bool) -> tuple[list[Part], Part | None]:
-        """Put the parts in their new order and sort out the blank lines between them, plus the new heading if any.
-
-        careful puts one in wherever two parts are next to each other that weren't.
-        """
-        parts, moving, met, usual = self._pull()
-        for part in moving:
-            part.after = self._blank(usual)
-        new, space = self._heading(title) if title else (None, usual)
-        group = ([new] if new else []) + moving
-        # copies, so go by the lines they share
-        anchor = self.anchors[at - 1] if at else self.anchors[0] if self.anchors else None
-        i = next((n for n, p in enumerate(parts) if anchor and p.lines is anchor.lines), len(parts)) + (at > 0)
-        above, below = parts[i - 1], parts[i] if i < len(parts) else None
-        if not at:
-            above.after = above.after or self._blank(space if above.lines else 0)
-        elif above.kind != "heading" or new:
-            moving[-1].after = above.after or (self._blank(usual) if below else [])
-            above.after = self._blank(space)
-        elif not below or below.kind != "block":  # the group is empty
-            style = next((len(a.after) for a, b in zip(parts, parts[1:])
-                          if a.kind == "heading" and b.kind == "block"), 0)
-            moving[-1].after, above.after = above.after or (self._blank(usual) if below else []), self._blank(style)
-        if not below:
-            moving[-1].after = moving[-1].after if at and above.kind != "top" else []
-        if new and below and not moving[-1].after:
-            moving[-1].after = self._blank(1)
-        parts[i:i] = group
-        self._space(parts, met, careful)
-        return parts, new
-
-
-def join_group(doc: Document, aliases: Sequence[str], group: int, closed: bool = False,
-               more: Iterable[str] = ()) -> list[str]:
-    """Move hosts that were just added to the end of a group, -1 for above all groups. Moved ones go in aliases' order.
-
-    closed is for the hosts in no group below that group's "end of" heading instead. more is as for name_lists().
-    Returns the ones that had to stay outside, because something above that group would beat them.
-    """
-    def end(plan: MovePlan) -> tuple[int, Callable[[int], bool]]:
-        """The place below its last host, and whether a place is in there at all."""
-        if not closed:
-            return plan.end_of(group), lambda n: plan.group_at(n) == group
-        low = next(i + 1 for i, p in enumerate(plan.anchors) if p.kind == "close" and p.group == group)
-        high = next((i for i in range(low, len(plan.anchors)) if plan.anchors[i].kind == "heading"), len(plan.anchors))
-        return max((i + 1 for i in range(low, high) if plan._is_host(plan.anchors[i])), default=low), \
-            lambda n: low <= n <= high
-
-    found: dict[str, int] = {}
-    for block in doc.blocks():
-        for p in block.patterns:
-            found.setdefault(p, block.index)
-    new = {found[a]: a for a in aliases}
-    if not new:
-        return []
-    # one plan for all of them, each takes a pass over the file
-    plan = MovePlan(doc, set(new), (), more)
-    at, inside = end(plan)
-    out, go, above = [], set(), 0
-    for part in plan.parts:
-        if part.kind in ("top", "loose"):
-            continue
-        if not part.block or part.block.index not in new:
-            above += 1
-        elif above >= at:
-            go.add(part.block.index)
-        elif not inside(above):  # or it's as far down as it can be
-            out.append(new[part.block.index])
-    if go and len(go) < len(new):
-        plan = MovePlan(doc, go, (), more)
-        at = end(plan)[0]
-    if go:
-        order = {a: n for n, a in enumerate(aliases)}
-        plan.moving.sort(key=lambda p: order[new[p.block.index]] if p.block else 0)  # as they were asked for
-        doc.lines[:] = plan.take(at)
-    return out
-
-
-def _common_name(a: str, b: str) -> str | None:
-    """A name that two wildcards both match, with a character nobody uses where anything goes. None if there's none."""
-    # how we got to each pair of places in the two: from where, and with what character
-    came: dict[tuple[int, int], tuple[tuple[int, int], str]] = {}
-    todo = [((-1, -1), "", 0, 0)]  # not recursive, long patterns would run into Python's limit
-    while todo:
-        before, c, i, j = todo.pop()
-        here = i, j
-        if here in came:
-            continue  # it led nowhere
-        came[here] = before, c
-        p, q = a[i:i + 1], b[j:j + 1]
-        if not p and not q:
-            name = []
-            while here in came:
-                here, c = came[here]
-                name.append(c)
-            return "".join(reversed(name))
-        steps = []
-        if p == q == "*":
-            steps = [("\ue000", i + 1, j), ("\ue000", i, j + 1)]
-        elif p == "*":
-            steps = [(q.replace("?", "\ue000"), i, j + 1)] * bool(q) + [("", i + 1, j)]
-        elif q == "*":
-            steps = [(p.replace("?", "\ue000"), i + 1, j)] * bool(p) + [("", i, j + 1)]
-        elif p and q and (p == q or "?" in (p, q)):
-            steps = [((q if p == "?" else p).replace("?", "\ue000"), i + 1, j + 1)]
-        todo += [(here, c, x, y) for c, x, y in reversed(steps)]
-    return None
-
-
-Said = Tuple[str, Tuple[str, ...]]  # an option's name for the user, and its values
-
-
-# what the words on a Match line look at. exec gets most of it through %
-_ASKS = {"user": ("user",), "host": ("hostname",), "tagged": ("tag",),
-         "exec": ("hostname", "user", "port", "proxyjump", "hostkeyalias")}
-
-
-def match_words(header: Line) -> set[str]:
-    """What a Match line asks, without the answers it wants."""
-    words, args = set(), split_args(header.value)
-    while args:
-        word, given, _ = args.pop(0).lower().lstrip("!").partition("=")
-        words.add(word)
-        if not given and word not in ("all", "canonical", "final"):
-            del args[:1]
-    return words
-
-
-def match_names(header: Line, words: Container[str]) -> list[list[str]]:
-    """The patterns behind these words of a Match line, which are host or originalhost."""
-    out, args = [], split_args(header.value)
-    while args:
-        word, given, value = args.pop(0).partition("=")
-        word = word.lower().lstrip("!")  # not the names, host_matches() minds their case
-        if not given and word not in ("all", "canonical", "final"):
-            value = args.pop(0) if args else ""
-        if word in words:
-            out.append(value.split(","))
-    return out
-
-
-def match_asks(header: Line) -> list[str]:
-    """The options that decide whether a Match applies, as in share_key()."""
-    words = match_words(header)
-    return list(dict.fromkeys(key for word, keys in _ASKS.items() if word in words for key in keys))
-
-
-class OrderCheck:
-    """Tells what another order of the blocks means to ssh, which takes the first value it finds.
-
-    Follows included files. Only ssh knows when a Match applies, so those come out as a maybe.
-    """
-
-    def __init__(self, doc: Document, sources: list[Source]) -> None:
-        """Look everything up once, the screen asks again for every key."""
-        self.doc, self.blocks = doc, doc.blocks()
-        self.reach = Reach([b for b in self.blocks if b.kind != "match"])
-        self.pulled = pulled_in(sources)
-        self.inside: dict[int, list[Block]] = {}  # an included document's blocks, by id()
-        self.behinds: dict[int, Reach] = {}  # what's behind an Include line, by id()
-        every = self.blocks + [b for s in sources for b in self.within(s.doc)]
-        self.names = list(dict.fromkeys(p for b in every for p in b.patterns if is_concrete(p)))
-        self.near: dict[str, list[Block]] = {}  # name to the blocks that apply to it
-        self.all_said: dict[int, tuple[dict[str, set[Said]], dict[str, set[Said]]]] = {}  # says() by index
-
-    def within(self, doc: Document) -> list[Block]:
-        """The blocks of an included file, cut up only once."""
-        if id(doc) not in self.inside:
-            self.inside[id(doc)] = doc.blocks()
-        return self.inside[id(doc)]
-
-    def behind(self, line: Line, name: str) -> list[Block]:
-        """The blocks an Include reads that apply to name, in order. Trying them all for every name takes forever with
-        a file per host."""
-        if id(line) not in self.behinds:
-            self.behinds[id(line)] = Reach([b for s in self.pulled.get(id(line), []) for b in self.within(s.doc)
-                                            if b.kind != "match" and b.options])
-        return self.behinds[id(line)].blocks(name)
-
-    @staticmethod
-    def slot(line: Line) -> str:
-        """The name for what a line competes for."""
-        key = RENAMED.get(line.key, line.key)
-        return min(key, RIVAL.get(key, key))
-
-    @staticmethod
-    def value(lines: list[Line]) -> Said:
-        """What lines of the same option come down to, to compare and to show."""
-        key = lines[0].key
-        values = [_whole(ln) for ln in lines]
-        if adds_up(key) and key not in ("identityfile", "certificatefile") and not (
-                key == "sendenv" and re.search(r"(?:^|\s)-", " ".join(values))):  # -NAME only takes out what's before it
-            values.sort()  # ssh uses all of them at once, unlike keys
-        return _label(lines[0]), tuple(values)
-
-    def wins(self, blocks: Iterable[Block], name: str) -> dict[str, list[Line]]:
-        """The lines that count for name if the blocks come in this order."""
-        out: dict[str, list[Line]] = {}
-
-        def walk(block: Block) -> None:
-            """Add one block's lines, going into its includes where they stand."""
-            for line in block.options:
-                if line.key == "include":
-                    for b in self.behind(line, name):
-                        walk(b)
-                elif beats(line, line) and (adds_up(line.key) or self.slot(line) not in out or
-                                            not beats(out[self.slot(line)][0], line)):
-                    lines = out.setdefault(self.slot(line), [])
-                    if line.key not in ("identityfile", "certificatefile") or not any(
-                            share_value(ln) == share_value(line) for ln in lines):  # ssh skips a key it already has
-                        lines.append(line)
-        for block in blocks:
-            walk(block)
-        return out
-
-    def says(self, block: Block) -> tuple[dict[str, set[Said]], dict[str, set[Said]]]:
-        """What a block may set: everything, and only what a Match decides on. "include" is one we can't follow."""
-        if block.index in self.all_said:
-            return self.all_said[block.index]
-        every: dict[str, set[Said]] = {}
-        maybe: dict[str, set[Said]] = {}
-
-        def walk(b: Block, sure: bool) -> None:
-            """Collect one block, and the files it includes."""
-            sure = sure and b.kind != "match"
-            for line in b.options:
-                if line.key == "include":
-                    for s in self.pulled.get(id(line), []):
-                        for inner in self.within(s.doc):
-                            walk(inner, sure)
-                    if not set(line.value) & set("%[\\"):
-                        continue
-                for out in [every] if sure and line.key != "include" else [every, maybe]:
-                    out.setdefault(self.slot(line), set()).add(self.value([line]))
-        walk(block, True)
-        self.all_said[block.index] = every, maybe
-        return every, maybe
-
-    def changes(self, order: list[Block], moving: set[int]) -> tuple[dict[str, list[str]], list[str]]:
-        """What the order changes, with the names it's for, and what it may change, in whole sentences.
-
-        moving are the indexes of the blocks that moved, all the others have to be in the order they were.
-        """
-        place = {b.index: n for n, b in enumerate(order)}
-        out: dict[str, list[str]] = {}
-
-        def compare(name: str, called: str) -> None:
-            """See what name gets before and after. called is for the user."""
-            if name not in self.near:
-                self.near[name] = self.reach.blocks(name)
-            before = self.near[name]
-            after = sorted(before, key=lambda b: place[b.index])
-            if after == before:
-                return
-            was, now = self.wins(before, name), self.wins(after, name)
-            for key in was:
-                if [id(ln) for ln in was[key]] == [id(ln) for ln in now[key]]:
-                    continue
-                (old, had), (new, has) = self.value(was[key]), self.value(now[key])
-                if (was[key][0].key, had) != (now[key][0].key, has) and \
-                        list(map(share_value, was[key])) != list(map(share_value, now[key])):
-                    text = NEW_HAS_WAS_OLD_HAD.format(new=new, has=', '.join(has), old=(old + ' ') * (old != new), had=', '.join(had))
-                    names = out.setdefault(text, [])
-                    names += [called] * (called not in names)
-
-        moved = [b for b in self.blocks if b.index in moving]
-        plain = all(is_concrete(p) for b in moved for p in b.patterns)
-        for name in dict.fromkeys(p for b in moved for p in b.patterns) if plain else self.names:
-            compare(name, name)
-        def meet(p: str, q: str) -> bool:
-            """Whether some name matches both."""
-            if is_concrete(q):
-                return host_matches([p], q)
-            return host_matches([q], p) if is_concrete(p) else "!" not in (p[0], q[0]) and _common_name(p, q) is not None
-        unsure = any(self.says(m)[1] for m in moved)  # then it can clash with whoever it shares a name with
-        others = [b for b in self.blocks[1:] if b.index not in moving and (
-            unsure and any(meet(p, q) for m in moved for p in m.patterns for q in b.patterns) or b.kind == "match" or self.says(b)[1] or not all(map(is_concrete, b.patterns)))]
-        maybe: dict[str, None] = {}
-        behind: dict[str, list[str]] = {}  # the same for many hosts, by how it starts
-        for m in moved:
-            for c in [c for c in others if (c.index < m.index) != (place[c.index] < place[m.index])]:
-                for p in m.patterns:
-                    for q in c.patterns:
-                        if is_concrete(p) or is_concrete(q) or "!" in (p[0:1], q[0:1]):
-                            continue  # those are names we know
-                        shared = _common_name(p, q)
-                        if shared is not None:
-                            both = p if q in ("*", p) else q if p == "*" else BOTH_AND.format(p=p, q=q)
-                            # a third wildcard can have that one name. So also with nothing and with a lot for anything
-                            for name in dict.fromkeys([shared, shared.replace("\ue000", ""), shared.replace("\ue000", "\ue000" * 8)]):
-                                if name == shared or host_matches([p], name) and host_matches([q], name):
-                                    compare(name, OTHER_NAMES_THAT_MATCH.format(both=both))
-                (all_m, maybe_m), (all_c, maybe_c) = self.says(m), self.says(c)
-                clash = [k for k in all_m if k in maybe_c or k in maybe_m if k in all_c and all_m[k] != all_c[k]]
-                labels = [sorted(all_m[k])[0][0] for k in clash if k != "include"]
-                where = ON_LINE.format(block_label=block_label(c), lineno=self.doc.lineno(c.header)) if c.header else ""
-                if "include" in all_m or "include" in all_c:
-                    maybe[OR_HAS_INCLUDE.format(block_label=block_label(m), where=where)] = None
-                elif labels and not set(clash) & set(maybe_c):
-                    behind.setdefault(INCLUDES_MATCH_THAT_SETS.format(block_label=block_label(m), labels=', '.join(labels)), []).append(where)
-                elif labels:
-                    maybe[ALSO_SETS_ONLY_SSH_KNOWS.format(where=where, labels=', '.join(labels), block_label=block_label(m))] = None
-                asks = {min(k, RIVAL.get(k, k)) for k in match_asks(c.header)} if c.kind == "match" and c.header and c.options else set()
-                looks = [sorted(all_m[k])[0][0] for k in all_m if k in asks]
-                if looks:
-                    maybe[LOOKS_AT_SSH_ONLY_GOES.format(where=where, looks=', '.join(looks), block_label=block_label(m))] = None
-        return out, list(maybe) + [f"{text} {few(who)} {GET if who[1:] else GETS_WORD}." for text, who in behind.items()]
-
-
 # --- several hosts at once ---
 
 Targets = Tuple[Tuple[int, str], ...]  # block index and alias of each marked host
@@ -5655,6 +5283,99 @@ def few(names: list[str], most: int = 3) -> str:
 def count_hosts(n: int) -> str:
     """1 host or 3 hosts, for messages."""
     return N_HOST.format(n=n, s='s' * (n != 1))
+
+
+def _common_name(a: str, b: str) -> str | None:
+    """A name that two wildcards both match, with a character nobody uses where anything goes. None if there's none."""
+    # how we got to each pair of places in the two: from where, and with what character
+    came: dict[tuple[int, int], tuple[tuple[int, int], str]] = {}
+    todo = [((-1, -1), "", 0, 0)]  # not recursive, long patterns would run into Python's limit
+    while todo:
+        before, c, i, j = todo.pop()
+        here = i, j
+        if here in came:
+            continue  # it led nowhere
+        came[here] = before, c
+        p, q = a[i:i + 1], b[j:j + 1]
+        if not p and not q:
+            name = []
+            while here in came:
+                here, c = came[here]
+                name.append(c)
+            return "".join(reversed(name))
+        steps = []
+        if p == q == "*":
+            steps = [("\ue000", i + 1, j), ("\ue000", i, j + 1)]
+        elif p == "*":
+            steps = [(q.replace("?", "\ue000"), i, j + 1)] * bool(q) + [("", i + 1, j)]
+        elif q == "*":
+            steps = [(p.replace("?", "\ue000"), i + 1, j)] * bool(p) + [("", i, j + 1)]
+        elif p and q and (p == q or "?" in (p, q)):
+            steps = [((q if p == "?" else p).replace("?", "\ue000"), i + 1, j + 1)]
+        todo += [(here, c, x, y) for c, x, y in reversed(steps)]
+    return None
+
+
+def _label(line: Line) -> str:
+    """The option's name in our forms, or as the file spells it if we have none."""
+    return FIELD[line.key].label if line.key in FIELD else line.keyword.replace('"', "")
+
+
+class Reach:
+    """Finds the blocks for a name without trying them all."""
+
+    def __init__(self, blocks: list[Block]) -> None:
+        """Sort the blocks by what their patterns look like, so a lookup only tries the few that could match."""
+        # the numbers are places in blocks, to get them back in file order
+        self.exact: dict[str, list[tuple[int, Block]]] = {}
+        self.picky = {n for n, b in enumerate(blocks) if any(p.startswith("!") for p in b.patterns)}  # have exclusions
+        self.starts: dict[str, list[tuple[int, Block]]] = {}  # by what's in front of the first wildcard
+        self.ends: dict[str, list[tuple[int, Block]]] = {}  # or behind the last, for *.example.com
+        for n, b in enumerate(blocks):
+            for p in ["*"] if b.kind == "preamble" else dict.fromkeys(b.patterns):
+                if is_concrete(p):
+                    self.exact.setdefault(p, []).append((n, b))
+                elif not p.startswith("!"):
+                    first, *_, last = re.split(r"[*?]", p)
+                    (self.ends if last and not first else self.starts).setdefault(first or last, []).append((n, b))
+        # only these can hit, and there are few, however long the names and the list
+        self.start_sizes, self.end_sizes = {len(p) for p in self.starts}, {len(p) for p in self.ends}
+        self.marks = min(8, max((p.count("?") for b in blocks for p in b.patterns), default=0))
+
+    def blocks(self, name: str) -> list[Block]:
+        """The ones that apply to a name, in file order, so the first to set something wins."""
+        maybe = dict(self.exact.get(name, []))
+        # a long list of aliases takes a while to go through, and without exclusions we know already
+        found = {n: b for n, b in maybe.items() if n not in self.picky}
+        for size in self.start_sizes:
+            maybe.update(self.starts.get(name[:size], []))
+        for size in self.end_sizes:
+            maybe.update(self.ends.get(name[-size:], []))
+        found.update((n, b) for n, b in maybe.items()
+                     if n not in found and (b.kind == "preamble" or host_matches(b.patterns, name)))
+        return [found[n] for n in sorted(found)]
+
+    def covering(self, pattern: str) -> list[Block]:
+        """The ones sure to apply to everything a wildcard stands for."""
+        # characters nobody uses, so only a wildcard can match them. Once for * as a lot, and as every length that a
+        # pattern with ? in it could tell apart, like node??* next to node*
+        long, *short = (pattern.replace("?", "\ue000").replace("*", "\ue001" * n) for n in (64, *range(self.marks + 2)))
+        every = [{b.index for b in self.blocks(name)} for name in short]
+        return [b for b in self.blocks(long) if all(b.index in found for found in every) and not any(
+            p.startswith("!") and _common_name(pattern, p[1:]) is not None for p in b.patterns)]
+
+
+def _setting(line: Line) -> str:
+    """A line the way the list shows it, 50 columns at most."""
+    text = f"{_label(line)} {line.value}"
+    return text if cells(text) <= 50 else fit(text, 49) + "~"
+
+
+def block_label(block: Block) -> str:
+    """What to call a block when talking about it, all its names included."""
+    if block.kind != "host":
+        return MATCH_VALUE.format(value=block.header.value) if block.header else TOP_OF_FILE
+    return DEFAULTS if block.patterns == ["*"] else " ".join(block.patterns)
 
 
 # --- included files ---
@@ -6046,6 +5767,20 @@ class Row(NamedTuple):
         return self.label + note, self.hostname, self.user, self.key
 
 
+def name_lists(blocks: list[Block], more: Iterable[str] = ()) -> list[Block]:
+    """Blocks like Host web1 db1 where each has its own block too, so this only holds what they share.
+
+    more is names that are hosts already in other files, see lone_names().
+    """
+    # further down only one with a single name counts, or Host a b and Host b a would share with each other
+    seen, out = {p for b in blocks if len(b.patterns) == 1 for p in b.patterns}.union(more), []
+    for b in blocks:
+        if len(b.patterns) > 1 and all(is_concrete(p) and p in seen for p in b.patterns):
+            out.append(b)
+        seen.update(b.patterns)
+    return out
+
+
 def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
     """One row per alias, so Host a b shows up once for each name. One that name_lists() finds gets a single row."""
     rows: list[Row] = []
@@ -6102,591 +5837,1273 @@ def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
     return rows
 
 
-# --- keys and users ---
+# --- talking to ssh ---
 
-class Key(NamedTuple):
-    """A private key somebody can pick."""
-    path: str
-    name: str
-    info: str  # type and fingerprint, empty if it's an old format without a .pub
+ALIKE = 8  # hosts of the same kind to ask ssh about, see token_hosts()
+AT_ONCE = min(8, max(4, os.cpu_count() or 1))  # ssh and ssh-keygen we run side by side. They may just be waiting
 
 
-def _key_info(path: str) -> str:
-    """Type and fingerprint of a private key, from its .pub if it doesn't say itself. Empty if neither helps."""
-    pub = path + ".pub"
-    own = public_inside(path) or load_public(pub)
-    if own and not own.certificate:  # nearly all of them, and one ssh-keygen each takes seconds with hundreds
-        return f"{own.kind.split()[0]} {own.print}"
-    if not os.path.isfile(pub):
-        return ""
-    try:
-        out = subprocess.run(["ssh-keygen", "-lf", pub], stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True, errors="replace", timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        return ""
-    # bits, fingerprint, comment, (TYPE)
-    words = out.stdout.split()
-    return f"{words[-1].strip('()')} {words[1]}" if out.returncode == 0 and len(words) > 2 else ""
+class Problem(NamedTuple):
+    """Something ssh rejects about the config."""
+    line: int | None  # None when it's not in the file we checked
+    text: str
+    alias: str | None = None  # the host it showed up for, None if any will do
 
 
-def find_keys(ssh_dir: str) -> list[Key]:
-    """The private keys in a folder, sorted by name. Goes by what's in the file, any name will do."""
-    keys = []
-    with suppress(OSError):  # not there, or not ours to look at
-        keys = [(path, name) for name in sorted(os.listdir(ssh_dir)) for path in [os.path.join(ssh_dir, name)]
-                if KEY_HEADER.match(key_head(path))]
-    if not keys:
-        return []
-    # here because it's slow to import. One ssh-keygen per key adds up, so run several at once
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(AT_ONCE) as pool:
-        infos = pool.map(lambda k: _key_info(k[0]), keys)
-        return [Key(path, name, info) for (path, name), info in zip(keys, infos)]
+class NoSsh(NotChecked):
+    """The same, because ssh didn't run or crashed. It may well work the next time."""
 
 
-def tilde(path: str) -> str:
-    """Shorten a path in the home folder to ~/..., for showing it."""
-    home = os.path.expanduser("~").rstrip("/")
-    return "~" + path[len(home):] if path.startswith(home + "/") else path
+def ssh_command(alias: str, config: str | None) -> list[str]:
+    """What to run to connect. config is the -F they started us with, if any."""
+    return ["ssh"] + (["-F", config] if config else []) + ["--", alias]
 
 
-def key_missing(value: str) -> bool:
-    """True if a key's path leads nowhere. False also when we can't tell."""
-    # can't tell without ssh filling these in
-    if value.lower() == "none" or "%" in value or "${" in value:
-        return False
-    return not os.path.exists(os.path.expanduser(value))
+def _wanted_commands(err: str) -> bool:
+    """Whether ssh -G stopped at a Match exec it couldn't run without a shell. Before 8.0 or so it said that differently."""
+    return f'Shell "{NO_SHELL}"' in err or bool(re.search("^Unable to execute '.*': Permission denied", err, re.M))
 
 
-_NOT_KEYS = {"config", "known_hosts", "known_hosts2", "authorized_keys", "authorized_keys2", "environment", "rc"}
-_STANDARD_KEYS = ["id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"]  # ssh tries these on its own
+def command_lines(docs: Iterable[Document]) -> frozenset[str]:
+    """The lines that can make ssh run a command just from reading them, or read another file that does."""
+    return frozenset(ln.raw.strip() for d in docs for ln in d.lines if ln.key in ("include", "match")
+                     or "match" in re.sub(r"[\"'\\]", "", ln.raw).lower() and ln.kind != "comment")
 
 
-def key_types() -> list[KeyType]:
-    """The ones the ssh-keygen here can make, best first. Asking makes no key and touches no hardware."""
-    def known(kind: KeyType) -> bool:
-        """Whether ssh-keygen knows it. No if it won't say."""
-        try:
-            out = subprocess.run(["ssh-keygen", "-q", *kind.args[:2], *kind.probe, "-N", "", "-f", "/dev/null/x"],
-                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=5)
-        except (OSError, subprocess.TimeoutExpired):
-            return False
-        return kind.sign in out.stderr
-    found = [k for k in KEY_TYPES if not k.sign or known(k)]
-    if any(k.sign == "FIDO" for k in found) and not os.environ.get("SSH_SK_PROVIDER"):
-        # Apple's knows the types but can't talk to the hardware without an extra library
-        try:
-            if "$SSH_SK_PROVIDER" in _ssh_g(["-F", "/dev/null", "--", "sshcfg-check"]).stdout:
-                found = [k for k in found if k.sign != "FIDO"]
-        except (OSError, NotChecked):
-            pass
-    return found
+def options_in(docs: Iterable[Document]) -> set[str]:
+    """Every option in there, and "canonical" if there's a Match for that. Those only count once ssh asked DNS."""
+    lines = [ln for d in docs for ln in d.lines]
+    return {ln.key for ln in lines} | {"canonical" for ln in lines if ln.key == "match" and "canonical" in ln.value.lower()}
 
 
-def key_taken(path: str) -> str:
-    """The file that's in the way of a new key, empty if none is. ssh-keygen overwrites a .pub without asking."""
-    return next((p for p in (path, path + ".pub") if os.path.lexists(p)), "")
+def scan_config(path: str, keys: set[str] | None = None) -> tuple[list[Unread], bool, frozenset[str]]:
+    """Include errors, whether ssh might run commands just reading this, and the command_lines() that's about.
 
-
-def suggest_key_name(name: str) -> str:
-    """A file name in ~/.ssh nobody uses yet, from an alias or whatever the key is for."""
-    name = re.sub(r"[^A-Za-z0-9_-]+", "-", name)[:40].strip("-") or "key"
-    name = name if name.startswith("id_") else "id_" + name
-    folder = os.path.expanduser("~/.ssh")
-    return next(n for n in chain([name], (f"{name}_{i}" for i in count(2))) if not key_taken(os.path.join(folder, n)))
-
-
-def new_key_path(text: str) -> str:
-    """The full path for the file name they gave, in ~/.ssh unless it has a folder. ValueError if it's no good."""
-    path = os.path.join(os.path.expanduser("~/.ssh"), os.path.expanduser(text) if "/" in text else text)
-    if not text or os.path.basename(text) in ("", ".", "..") or os.path.isdir(path):
-        raise ValueError(THATS_FOLDER_ADD_FILE_NAME if text else KEY_NEEDS_FILE_NAME)
-    path = os.path.normpath(path)
-    name = os.path.basename(path)
-    if name.endswith(".pub"):
-        raise ValueError(LEAVE_OFF_PUB_SSH_KEYGEN)
-    odd = re.search(r"[%$\"'\\]", tilde(path))
-    if odd:
-        raise ValueError(NAME_CANT_CONTAIN_THAT_MEANS.format(odd=odd[0]))
-    if name.lower() in _NOT_KEYS:
-        raise ValueError(SSH_USES_NAME_FOR_SOMETHING.format(name=name))
-    if len(os.fsencode(name)) > 200:
-        raise ValueError(THAT_NAME_IS_TOO_LONG)
-    return path
-
-
-def known_users(doc: Document, sources: list[Source]) -> list[str]:
-    """Every User in the config, then their own name here. To pick from."""
-    users = [v for d in [doc] + [s.doc for s in sources]
-             for b in d.blocks() for v in get_values(b, "user")]
-    try:
-        users.append(getpass.getuser())
-    except (KeyError, OSError):
-        pass
-    return list(dict.fromkeys(users))
-
-
-# --- key files ---
-#
-# What the keys screen knows. A key in ssh's own format has its public half in the clear, so the fingerprint comes
-# from the key itself, and from the .pub for the old formats. Whether there's a passphrase is in the first 100 bytes,
-# or the 100 where the key starts if there's something on top of it: those say what cipher it's locked with.
-
-KEY_NAMES = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA", "sk-ssh-ed25519@openssh.com": "ED25519-SK",
-             "sk-ecdsa-sha2-nistp256@openssh.com": "ECDSA-SK"}
-KEY_HEADER = re.compile(rb"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY-----\s*")
-# openssl puts curve parameters or a description on top. ssh skips that, but not in its own format
-_LATE_HEADER = re.compile(rb"^-----BEGIN (?!OPENSSH )(?:[A-Z0-9]+ )*PRIVATE KEY-----\s*(?:Proc-Type:|[\w+/=]{40,}\s*$)",
-                          re.M | re.A)  # notes about keys can have the header too
-
-
-class PublicKey(NamedTuple):
-    """The public half of a key, from the key itself, a .pub file or the agent."""
-    kind: str  # ED25519 256, or ED25519-CERT 256
-    print: str  # SHA256:... like ssh-keygen shows it. A certificate has the one of its key
-    comment: str
-    text: str  # type and base64, what two copies of a key have in common
-
-    @property
-    def certificate(self) -> bool:
-        """Whether it's one signed by a CA. The agent lists those next to their key."""
-        return "-cert-v0" in self.text.partition(" ")[0]
-
-
-# how many parts a public key is made of, its type included
-_KEY_PARTS = {"ssh-ed25519": 2, "ssh-rsa": 3, "ssh-dss": 5, "sk-ssh-ed25519@openssh.com": 3, "sk-ecdsa-sha2-nistp256@openssh.com": 4,
-              **{f"ecdsa-sha2-nistp{n}": 3 for n in (256, 384, 521)}}
-
-
-def key_parts(blob: bytes) -> list[bytes]:
-    """What a public key consists of, the type first. Empty if it got cut off or there's more behind it.
-
-    A certificate has plain numbers in between, so there it's only good for the parts up to the key.
+    keys gets the options_in() it, if you want them.
     """
-    parts, at = [], 0  # each has its length in front
-    while at + 4 <= len(blob):
-        size = int.from_bytes(blob[at:at + 4], "big")
-        parts.append(blob[at + 4:at + 4 + size])
-        at += 4 + size
-    if parts and b"-cert-v0" in parts[0]:
-        return parts
-    whole = at == len(blob) and parts and _KEY_PARTS.get(parts[0].decode("ascii", "replace"), len(parts)) == len(parts)
-    return parts if whole else []
-
-
-def read_public(line: str) -> PublicKey | None:
-    """A line like the one in a .pub file. None if it isn't one."""
-    name, data, comment = (line.split(None, 2) + ["", "", ""])[:3]  # ssh is fine with tabs too
-    try:
-        blob = base64.b64decode(data, validate=True)
-    except (binascii.Error, ValueError):
-        return None
-    parts = key_parts(blob)
-    if len(parts) < 2 or parts[0] != name.encode("utf-8", "replace"):
-        return None
-    plain, signed = name, ""
-    if b"-cert-v0" in parts[0]:
-        # ssh-keygen shows the size and fingerprint of the key it's for. That one's parts come behind something random
-        own = re.sub(r"-cert-v\d+@openssh\.com$", "@openssh.com" if name.startswith("sk-") else "", name)
-        count = _KEY_PARTS.get(own, len(parts))
-        if count < len(parts):
-            plain, signed, parts = own, "-CERT", [own.encode()] + parts[2:count + 1]
-            blob = b"".join(len(p).to_bytes(4, "big") + p for p in parts)
-    # the number that makes an RSA key is the third part, DSA has it second
-    number = parts[2] if plain == "ssh-rsa" and len(parts) > 2 else parts[1] if plain == "ssh-dss" else b""
-    curve = re.search(r"nistp(\d+)", plain)
-    bits = int.from_bytes(number, "big").bit_length() or int(curve[1] if curve else 256)
-    kind = KEY_NAMES.get(plain) or ("ECDSA" if curve else plain)
-    digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
-    return PublicKey(f"{kind}{signed} {bits}", f"SHA256:{digest}", comment.strip(), f"{name} {data}")
-
-
-def signed_for(cert: PublicKey | None, key: PublicKey | None) -> bool:
-    """Whether a certificate is for this key."""
-    if not cert or not key or not cert.certificate:
-        return False
-    whole, plain = (base64.b64decode(k.text.partition(" ")[2]) for k in (cert, key))
-
-    def skip(blob: bytes, n: int) -> bytes:
-        """The rest without the first n parts, each has its length in front."""
-        for _ in range(n):
-            blob = blob[4 + int.from_bytes(blob[:4], "big"):]
-        return blob
-    # it has the key's own numbers in it, behind its type and something random
-    return cert.text.partition("-cert-v0")[0] == key.text.partition(" ")[0].partition("@")[0] and \
-        skip(whole, 2).startswith(skip(plain, 1))
-
-
-def load_public(path: str) -> PublicKey | None:
-    """What's in a .pub file. None if it's missing, unreadable or something else."""
-    if not os.path.isfile(path):  # opening a fifo would hang
-        return None
     try:
         with open(path, "rb") as f:
-            lines = f.read(1 << 16).decode("utf-8", "replace").split("\n")
-        return read_public(next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), ""))
-    except OSError:
-        return None
+            doc = Document.from_bytes(f.read())
+    except FileNotFoundError:
+        doc = Document([])
+    sources, errors, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"))
+    if keys is not None:
+        keys.update(options_in([doc] + [s.doc for s in sources]))
+    return errors, has_match_exec(doc, sources) or bool(notes), command_lines([doc] + [s.doc for s in sources])
 
 
-def key_head(path: str) -> bytes:
-    """The first bytes of a private key, from where it starts. Of any other file just the first ones.
+def validate(path: str, alias: str | None, agreed: bool | None = None, out: list[str] | None = None,
+             more: tuple[str, ...] = ()) -> list[Problem]:
+    """ssh -G on a real config, after a new scan. agreed is the user's answer about Match exec, None if never asked.
 
-    Empty if there's no reading it.
+    No problems means ssh takes it, for alias at least. NotChecked if it never got to look.
+    out gets what ssh printed, if you want it. more is extra arguments.
     """
-    if not os.path.isfile(path):  # opening a fifo would hang
-        return b""
+    if agreed is False:
+        raise NotChecked(CHECKING_IS_OFF)
     try:
-        with open(path, "rb", buffering=0) as f:
-            head = f.read(100)
-            if KEY_HEADER.match(head):
-                return head
-            more = head + f.read(1 << 13)
-    except OSError:
-        return b""
-    late = _LATE_HEADER.search(more)
-    return more[late.start():][:100] if late else head
+        # includes can change any time, so never trust an older scan
+        written: set[str] = set()
+        errors, risky, _ = scan_config(path, written)
+    except OSError as e:
+        raise NotChecked(CANT_READ_CONFIG.format(strerror=e.strerror)) from None
+    if errors:
+        raise NotChecked(CANT_FOLLOW_INCLUDE.format(errors=errors[0]))
+    if risky and not agreed:
+        raise NotChecked(NEEDS_CONSENT)
+    if not more and written & set(CANONICAL) and "canonical" not in written:
+        more = no_dns(written)  # or a name nobody can look up right now makes it a bad config
+    return _judge(path, alias, agreed, out, more)
 
 
-def public_inside(path: str) -> PublicKey | None:
-    """The public half of a private key, from the key itself. Works for locked ones too.
+def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | None = None,
+           more: tuple[str, ...] = ()) -> list[Problem]:
+    """validate() without the scan, for more hosts right after one. The arguments are the same.
 
-    A .pub can be a copy of the wrong one, this can't. None if it's in one of the old formats, those don't have it.
+    Unless they agreed ssh gets no shell anyway.
     """
-    if not os.path.isfile(path):  # opening a fifo would hang
-        return None
     try:
-        with open(path, "rb", buffering=0) as f:
-            text = f.read(1 << 14)
-    except OSError:
-        return None
-    found = re.search(rb"^-----BEGIN OPENSSH PRIVATE KEY-----\s+([\w+/=\s]+)", text, re.M | re.A)
-    body = re.sub(rb"\s", b"", found[1]) if found else b""
-    try:
-        data = base64.b64decode(body[:len(body) // 4 * 4])
-    except (binascii.Error, ValueError):
-        return None
-    if not data.startswith(b"openssh-key-v1\0"):
-        return None
-    at, parts = 15, []
-    for n in range(4):  # cipher, kdf, its options, then how many keys there are and the first one
-        at += 4 * (n == 3)
-        size = int.from_bytes(data[at:at + 4], "big")
-        parts.append(data[at + 4:at + 4 + size])
-        at += 4 + size
-    if at > len(data):
-        return None
-    name = (key_parts(parts[3]) or [b""])[0].decode("ascii", "replace")
-    return read_public(f"{name} {base64.b64encode(parts[3]).decode()}")
+        run = _ssh_g(["-F", path, *more, "--", alias or "sshcfg-check"], commands=bool(agreed), tty=out is not None)
+    except OSError as e:
+        raise NoSsh(SSH_NOT_FOUND if isinstance(e, FileNotFoundError) else CANT_RUN_SSH.format(strerror=e.strerror)) from None
+    if run.returncode < 0:
+        raise NoSsh(SSH_CRASHED_WITH_SIGNAL.format(it=-run.returncode))
+    if run.returncode == 0:
+        if out is not None:
+            out.append(run.stdout)
+        return []
+    if not agreed and _wanted_commands(run.stderr):
+        raise NotChecked(NEEDS_CONSENT)
+    if alias and INVALID_NAME in run.stderr:  # it didn't even look at the config
+        if out is None:
+            return _judge(path, None, agreed, None, more)
+        return [Problem(None, name_refused(alias))]
+    problems, refuses = [], False
+    for text in run.stderr.splitlines():
+        match = re.match(re.escape(path) + r":? line (\d+): (.*)", text)
+        if match and match[2].startswith("RefuseConnection: ") and out is None:
+            refuses = True  # ssh fails on purpose here, that's what the option is for. But it prints no settings
+        elif match:
+            problems.append(Problem(int(match[1]), match[2]))
+        elif re.search(r"expand:? failed$|^invalid environment variable expansion$|^Pseudo-terminal will not be allocated", text):
+            continue  # same error again, less detail, or no error at all
+        elif out is None and text.startswith("jumphost loop via "):
+            refuses = True  # only that one host is out of reach. p has it, and the rest of the config is fine
+        elif out is None and text.lower().startswith("could not resolve hostname"):
+            refuses = True  # that's DNS, not the config
+        elif text.strip() and ": terminating, " not in text:
+            problems.append(Problem(None, text.strip()))
+    return problems or ([] if refuses else [Problem(None, SSH_EXITED_WITH_STATUS.format(returncode=run.returncode))])
 
 
-def public_of(path: str) -> PublicKey | None:
-    """public_inside(), and for the old formats what ssh-keygen works out. None if one of those is locked."""
-    own = public_inside(path)
-    if own or not KEY_HEADER.match(key_head(path)):
-        return own
-    try:
-        out = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             errors="replace", timeout=5)
-    except (OSError, ValueError, subprocess.TimeoutExpired):
-        return None
-    return read_public(out.stdout.strip()) if out.returncode == 0 else None
+# ssh -G takes any % in these
+UNEXPANDED = {"identityfile", "certificatefile", "proxycommand", "localcommand", "knownhostscommand", "hostkeyalias"}
 
 
-def strangers(pub: PublicKey | None, own: PublicKey | None) -> bool:
-    """Whether a .pub is from another key than its own. A certificate for it is fine there too."""
-    return bool(pub and own and pub.text != own.text and not signed_for(pub, own))
+def find_token(doc: Document, problem: Problem) -> Problem:
+    """ssh gives no line for a bad % or ${}, so look for the one it meant."""
+    token = re.search(r"unknown key (%.)|env var (\$\{.*?\})", problem.text)
+    if problem.line or not token:
+        return problem
+    seen, found = set(), []
+    for block in doc.blocks():
+        for line in block.options if applies(block, problem.alias or "sshcfg-check") else []:
+            if line.key in UNEXPANDED or (line.key in seen and not adds_up(line.key)):
+                continue
+            seen.add(line.key)
+            if (token[1] or token[2]) in line.value.replace("%%", ""):
+                found.append(line)
+    # ssh expands HostName first, and it takes fewer tokens
+    found.sort(key=lambda ln: ln.key != "hostname")
+    return problem._replace(line=doc.lineno(found[0])) if found else problem
 
 
-def key_damage(path: str, head: bytes) -> str:
-    """What copying did to a private key that keeps ssh from reading it. Empty if we see nothing. head is key_head()'s.
+def token_hosts(docs: Iterable[Document], most: int = sys.maxsize) -> list[str]:
+    """Hosts to ask ssh about for bad % tokens and ${}, those only show up for a host that uses them.
 
-    Only looks at the end, and never keeps anything of it.
+    For a wildcard that's a few it covers, the ones that get to its lines if there are any. Host * needs none, ssh gets
+    to that one for any name. most is how many to take of hosts that are alike: ssh reads the same options with the same
+    tokens for them, in the same order. A thousand times HostName %h.example.com takes it a while.
     """
-    if not KEY_HEADER.match(head):
-        return ""
-    if re.match(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*[\w+/]", head):
-        return ITS_ALL_ON_ONE_LINE
-    with suppress(OSError), open(path, "rb", buffering=0) as f:
-        size = os.fstat(f.fileno()).st_size
-        f.seek(-min(1 << 16, size), os.SEEK_END)
-        if size < 1 << 16 and not re.search(rb"-----END [A-Z0-9 ]*-----", f.read(1 << 16)):  # a certificate or anything else behind it is fine
-            return IT_GOT_CUT_OFF_LINE
-    if not head.startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"):
-        return ""  # others put up with the rest
-    if b"\r" in head:
-        return IT_HAS_WINDOWS_LINE_ENDS.format(path=_shell(tilde(path)))
-    with suppress(OSError), open(path, "rb", buffering=0) as f:
-        end = b"-----END OPENSSH PRIVATE KEY-----"
-        f.seek(-min(200, os.fstat(f.fileno()).st_size), os.SEEK_END)
-        after = f.read(200).partition(end)
-        if after[1] and re.match(rb"[ \t]", after[2]):
-            return THERES_SPACE_BEHIND_ITS_LAST
-        if after[1] and not after[2]:  # anything behind it is fine with ssh
-            return LINE_BREAK_AT_END.format(path=_shell(tilde(path)))
-    return ""
+    docs = list(docs)
+    blocks = [b for d in {id(d): d for d in docs}.values() for b in d.blocks() if b.kind == "host"]
+    known = list(dict.fromkeys(p for b in blocks for p in b.patterns if is_concrete(p)))
+    own: dict[str, set[str]] = {n: set() for n in known}  # what each sets under its own name
+    for b in blocks:
+        for p in b.patterns:
+            if p in own:
+                own[p].update(ln.key for ln in b.options)
+    out: dict[str, None] = {}
+    for b in blocks:
+        if b.patterns == ["*"] or not any("%" in ln.value or "${" in ln.value for ln in b.options):
+            continue
+        out.update((p, None) for p in b.patterns if is_concrete(p))
+        if not all(map(is_concrete, b.patterns)):
+            some = [re.sub(r"[*?]", "x", p) for p in b.patterns if not p.startswith("!")]
+            keys = {ln.key for ln in b.options if "%" in ln.value or "${" in ln.value}
+            # a host with its own HostName never gets to the one here, so first those that leave the most to this block
+            covered: list[str] = []
+            free = 0
+            for n in known:
+                if host_matches(b.patterns, n):
+                    covered.append(n)
+                    free += not keys & own[n]
+                    if free == 3:
+                        break  # no need to look at thousands more
+            picked = sorted(covered, key=lambda n: len(keys & own[n]))[:3]
+            for key in keys:
+                if all(key in own[n] for n in picked):
+                    # nobody we took reads that line. A made-up name does, if no host of theirs
+                    picked += [n for n in covered if key not in own[n]][:1] or [n for n in some if host_matches(b.patterns, n)][:1]
+            out.update((n, None) for n in picked)
+    names = [n for n in out if not alias_error(n)]  # or ssh rejects the name, and not the config
+    every = [b for d in {id(d): d for d in docs}.values() for b in d.blocks()]
+    if len(names) <= most or any(b.kind == "match" for b in every):  # one of those can go by anything
+        return names
+    reach, says = Reach(every), {id(b): tuple((ln.key, *([ln.value] if ln.key in ("include", "forkafterauthentication", "sessiontype", "remotecommand") else re.findall(
+        r"%.?|\$\{[^}]*\}?", ln.value))) for ln in b.options) for b in every}
+    alike: Counter[Hashable] = Counter()
+    few = []
+    for name in names:
+        kind = tuple(says[id(b)] for b in reach.blocks(name))
+        alike[kind] += 1
+        few += [name] * (alike[kind] <= most)
+    return few
 
 
-def has_passphrase(head: bytes) -> bool | None:
-    """Whether a private key is locked, going by key_head(). None if that doesn't say."""
-    found = KEY_HEADER.match(head)
-    if not found:
-        return None
-    kind, rest = found[1].strip(), head[found.end():]
-    if kind == b"ENCRYPTED":
-        return True
-    if not kind:
-        return False  # the locked kind has another header
-    if kind != b"OPENSSH":
-        return rest.startswith(b"Proc-Type: 4,ENCRYPTED") if len(rest) >= 22 else None
-    text = re.sub(rb"\s", b"", rest)
-    try:
-        data = base64.b64decode(text[:len(text) // 4 * 4])
-    except (binascii.Error, ValueError):
-        return None
-    # a magic word, then the cipher with its length in front
-    size = int.from_bytes(data[15:19], "big")
-    if not data.startswith(b"openssh-key-v1\0") or len(data) < 19 + size:
-        return None
-    return data[19:19 + size] != b"none"
+def check_config(path: str, doc: Document, agreed: bool | None = None, also: tuple[str | None, ...] = (),
+                 docs: Iterable[Document] | None = None) -> list[Problem]:
+    """validate() for all hosts that could have trouble of their own. doc is what's in path.
 
-
-def agent_keys(socket: str) -> tuple[list[PublicKey], str]:
-    """The public keys an ssh-agent holds, and in words why there are none to show. socket is its SSH_AUTH_SOCK.
-
-    Asks nothing else of it.
+    agreed is as for validate(), also names more to try. docs are all the files ssh gets to read, None to look.
+    NotChecked if ssh can't judge, unless there's already something wrong.
     """
-    if not socket:
-        return [], NO_SSH_AGENT_IS_RUNNING
-    try:
-        out = subprocess.run(["ssh-add", "-L"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                             errors="replace", timeout=5, env={**os.environ, "SSH_AUTH_SOCK": socket})
-    except subprocess.TimeoutExpired:
-        return [], YOUR_SSH_AGENT_DOESNT_ANSWER
-    except (OSError, ValueError):
-        return [], CANT_RUN_SSH_ADD
-    if out.returncode == 1 and "no identities" in (out.stdout + out.stderr).lower():
-        return [], ""
-    if out.returncode:
-        return [], CANT_REACH_YOUR_SSH_AGENT
-    return [k for k in map(read_public, out.stdout.splitlines()) if k], ""
+    problems = validate(path, None, agreed)
+    if any(p.line for p in problems):
+        return problems  # every host gets the same ones
+    if docs is None:
+        docs = [doc] + [s.doc for s in load_includes(doc, os.path.join(ssh_home(), ".ssh"))[0]]
+    docs = list(docs)
+    names = list(dict.fromkeys(token_hosts(docs, ALIKE) + [a for a in also if a]))
+    written = options_in([doc, *docs])
+    more = no_dns(written) if written & set(CANONICAL) and "canonical" not in written else ()
+    # several at once, unless that would run their Match exec commands on top of each other
+    size, done = 1 if agreed else AT_ONCE, set[str]()
+    hangs = False
+    while names:
+        # here because it's slow to import and most configs don't need it
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(size) as pool:
+            # a batch at a time, so a hung ssh still costs one timeout. map keeps the order
+            for i in range(0, len(names), size):
+                batch = names[i:i + size]
+                try:
+                    for alias, found in zip(batch, pool.map(lambda a: _judge(path, a, agreed, None, more), batch)):
+                        problems += [p._replace(alias=alias) for p in found]
+                except NotChecked:
+                    if not problems:
+                        raise
+                    hangs = True
+                    break  # what we have is enough to refuse it
+        done = {*names, *done}
+        # something's wrong, so now every host that has it
+        names = [n for n in token_hosts(docs) if n not in done] if problems and not hangs else []
+    # hosts can share a bad line, it's still one error
+    unique: dict[tuple[int | None, str], Problem] = {}
+    for p in problems:
+        p = find_token(doc, p)
+        unique.setdefault((p.line, p.text), p)
+    return list(unique.values())
 
 
-class KeyUse(NamedTuple):
-    """Somebody who uses a key."""
-    name: str  # the alias, or Defaults, a wildcard, a Match, a file
-    row: Row | None  # where it is in the host list, None if it isn't there
-    via: str  # where it gets the key if it doesn't set it itself
+def _sample(f: Field) -> str:
+    """A value to try an option with, when all we want to know is whether ssh has it."""
+    # these reject a bare 1, which would hide the options after them
+    odd = {"localforward": "1024 a:1", "setenv": "A=1", "hostkeyalgorithms": "ssh-ed25519",
+           "pubkeyacceptedalgorithms": "ssh-ed25519"}
+    return odd.get(f.key) or (f.choices[0] if f.choices else "yes" if f.type == "bool" else "1")
 
 
-@dataclass(eq=False)
-class KeyFile:
-    """One row of the keys screen."""
-    value: str  # how the config spells it, or would
-    path: str | None  # the real one. None if it isn't a whole path or only ssh knows
-    uses: dict[tuple[bool, str], KeyUse]  # by whether it's a single host, and name
-    head: bytes = b""  # see key_head()
-    public: PublicKey | None = None  # from the key itself if it says, or else its .pub
-    sure: bool = False  # it's from the key itself
-    swapped: bool = False  # and its .pub belongs to another key
-    standard: bool = False  # ssh tries it for hosts without a key
-    maybe: bool = False  # something only ssh can follow may give those hosts one after all
-    half: bool = False  # the config names its .pub
-    state: str = ""  # what's wrong, empty if nothing is
-    why: str = ""  # and what that means
-    fixable: bool = False  # chmod is all it takes
-
-    @property
-    def name(self) -> str:
-        """The file name."""
-        return os.path.basename(self.path or self.value) or self.value
-
-    @property
-    def usable(self) -> bool:
-        """Whether there's any point in giving it to a host."""
-        return self.path is not None and self.state not in (NOT_FOUND, FOLDER, NOT_KEY, DAMAGED)
-
-    @property
-    def serious(self) -> bool:
-        """Whether its state means ssh can't use it, and not only that it's odd."""
-        return self.state not in ("", CANT_TELL, ONLY_PUB)
-
-    def look(self) -> None:
-        """Fill in public, sure and swapped."""
-        path = self.path or ""
-        self.public = load_public(path if path.endswith(".pub") else path + ".pub")
-        own = public_inside(path)
-        if own:
-            self.know(own)
-
-    def know(self, own: PublicKey) -> None:
-        """Take in what its public half really is. From the key itself, or the agent just got it."""
-        self.sure, self.swapped = True, self.swapped or strangers(self.public, own)
-        if not self.public or self.public.text != own.text:
-            self.public = own  # the .pub's is better if they agree, it has the comment
-
-    def judge(self) -> None:
-        """Fill in state, why and fixable from what the file is like. Only reads its end, to see if it got cut off."""
-        self.state, self.why, self.fixable = "", "", False
-        if self.path is None:
-            user = self.value[1:].partition("/")[0]
-            if _bad_env(self.value):
-                self.state, self.why = CANT_WORK, _bad_env(self.value)
-            elif self.value.startswith("~") and os.path.expanduser(self.value) == self.value:
-                self.state, self.why = CANT_WORK, STANDS_FOR_HOME_FOLDER.format(user=user, user2=user)
-            elif "%" in self.value or "${" in self.value:
-                self.state, self.why = CANT_TELL, ONLY_SSH_KNOWS_WHICH_FILE
-            else:
-                self.state, self.why = NO_FOLDER, \
-                    SSH_LOOKS
-            return
+def unsupported(fields: list[Field]) -> set[str]:
+    """Keys of the options this ssh doesn't have. If it can't be asked they pass as supported."""
+    out: set[str] = set()
+    left = list(fields)
+    while left:
+        args = [a for f in left for a in ("-o", f"{f.name}={_sample(f)}")]
         try:
-            st = os.stat(self.path)
-        except (OSError, ValueError) as e:
-            if isinstance(e, PermissionError):
-                self.state, self.why = CANT_BE_READ, YOU_HAVE_NO_ACCESS
-            elif self.public:
-                self.state = ONLY_PUB
-                self.why = PRIVATE_HALF_ISNT_HERE
+            run = _ssh_g(["-F", "/dev/null"] + args + ["--", "sshcfg-check"])
+        except (OSError, NotChecked):
+            break
+        if run.returncode == 0:
+            break
+        # ssh stops at the first one it doesn't know, so drop that and ask again
+        names = {n.lower() for n in re.findall(r"Bad configuration option: (\S+)", run.stderr)}
+        bad = {f.key for f in left} & names
+        if not bad:
+            # some other complaint, split up so it can't hide a bad option
+            half = len(left) // 2
+            return out | unsupported(left[:half]) | unsupported(left[half:]) if half else out
+        out |= bad
+        left = [f for f in left if f.key not in bad]
+    return out
+
+
+def accepted_choices(field: Field) -> list[str]:
+    """Without the ones this ssh is too old for. Slow-ish, so only ask when the menu opens."""
+    out = []
+    for choice in field.choices:
+        try:
+            run = _ssh_g(["-F", "/dev/null", "-o", f"{field.name}={choice}", "--", "sshcfg-check"])
+        except (OSError, NotChecked):
+            return list(field.choices)
+        if "unsupported option" not in run.stderr:
+            out.append(choice)
+    return out
+
+
+@lru_cache(maxsize=None)
+def puts_first() -> bool:
+    """Whether this ssh takes a ^ in front of an algorithm list. 8.0 and older don't."""
+    try:
+        return _ssh_g(["-F", "/dev/null", "-o", "Ciphers=^aes256-ctr", "--", "sshcfg-check"]).returncode == 0
+    except (OSError, NotChecked):
+        return True
+
+
+def fills_setenv() -> bool:
+    """Whether this ssh fills in a % in SetEnv. Older ones pass it on as it is."""
+    try:
+        return "setenv A=%" in _ssh_g(["-F", "/dev/null", "-o", "SetEnv=A=%%", "--", "sshcfg-check"]).stdout.splitlines()
+    except (OSError, NotChecked):
+        return False
+
+
+def ssh_complaints(lines: list[str], temp: Callable[[bytes, str | None], str]) -> list[str]:
+    """What this ssh has against each of these config lines, "" for nothing and UNKNOWN if it can't tell.
+
+    Each line is judged for itself, so they can all set the same option. What ssh gives no line number for, like a bad
+    % token, only shows when there's a single line. temp is Store._temp.
+    Raises NotChecked or OSError like _ssh_g().
+    """
+    out, start = [""] * len(lines), 0
+    while start < len(lines):
+        path = temp("".join(ln + "\n" for ln in lines[start:]).encode("utf-8", "surrogateescape"), None)
+        try:
+            # an address, or CanonicalizeHostname would go and ask DNS
+            run = _ssh_g(["-F", path, "--", "127.0.0.1"])
+        finally:
+            os.unlink(path)
+        said = {int(n): text for n, text in re.findall(re.escape(path) + r":? line (\d+): (.*)", run.stderr)}
+        for n, text in said.items():
+            if not text.startswith("RefuseConnection: "):  # that's just the option at work
+                out[start + n - 1] = UNKNOWN if re.match("Bad configuration option|Unsupported option", text) else text
+        if run.returncode and not said and len(lines) == 1:
+            out[0] = (run.stderr.strip().splitlines() or [SSH_GIVES_NO_REASON])[-1]
+        if not run.returncode or not said or ": terminating, " in run.stderr:
+            break
+        start += max(said)  # some mistakes end it right there, so go on behind that one
+    return out
+
+
+def ssh_algorithms(key: str) -> tuple[list[str], list[str]]:
+    """The algorithms this ssh knows for an option in ALGORITHMS, and its built-in list. Empty if it won't say."""
+    try:
+        run = _ssh_g(["-F", "/dev/null", "--", "127.0.0.1"])
+        own = next((ln.split()[1].split(",") for ln in run.stdout.splitlines() if len(ln.split()) == 2
+                    and RENAMED.get(ln.split()[0].lower(), ln.split()[0].lower()) == key), [])
+        for query in ALGORITHMS[key].queries:
+            asked = subprocess.run(["ssh", "-Q", query], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                                   errors="replace", timeout=SSH_TIMEOUT)
+            known = asked.stdout.split()
+            if asked.returncode == 0 and known:
+                return list(dict.fromkeys(known + own)), own  # old ones leave some out
+    except (OSError, NotChecked, subprocess.TimeoutExpired):
+        pass
+    return [], []
+
+
+def option_hint(name: str) -> str | None:
+    """A message if ssh doesn't know this option. None if it does, or we couldn't ask."""
+    try:
+        run = _ssh_g(["-F", "/dev/null", "-o", f"{name}=1", "--", "sshcfg-check"])
+    except (OSError, NotChecked):
+        return None
+    if "Bad configuration option" not in run.stderr:
+        return None
+    want = name.lower()
+    ours = FIELD.get(want) or MORE.get(want)
+    if ours:
+        if want.startswith("gssapi"):
+            return YOUR_SSH_DOESNT_HAVE_ONES.format(name=ours.name)
+        if want in ("applemultipath", "usekeychain"):
+            return YOUR_SSH_DOESNT_HAVE.format(name=ours.name)
+        old = next((k for k, new in RENAMED.items() if new == want), "")
+        return YOUR_SSH_IS_TOO_OLD.format(name=ours.name) + (IT_MAY_KNOW.format(old=old) if old else "")
+    near = [f.name for f in FIELDS if want in f.key or want in f.label.lower()]
+    near = near or [(FIELD.get(k) or MORE[k]).name for k in difflib.get_close_matches(want, [*FIELD, *MORE], 1)]
+    return SSH_HAS_NO_OPTION_CALLED.format(name=name) + (DID_YOU_MEAN.format(near=near[0]) if near else "")
+
+
+def add_values(key: str, own: list[str], more: list[str]) -> list[str]:
+    """own with more behind it. A variable takes the place of the one with its name, ssh only sends the first."""
+    if key.lower() == "setenv":
+        names = {v.partition("=")[0] for v in more}
+        own = [v for v in own if v.partition("=")[0] not in names]
+    return own + list(dict.fromkeys(v for v in more if v not in own))
+
+
+# case matters. The last two only do something with Kerberos, and in some ssh
+METHODS = ("publickey", "keyboard-interactive", "password", "hostbased", "none", "gssapi-with-mic", "gssapi-keyex")
+
+
+def check_value(key: str, value: str) -> str | None:
+    """What's wrong with a value that ssh -G lets through but can't work. None if it's fine."""
+    if "\n" in value or "\r" in value:
+        return CANT_CONTAIN_LINE_BREAK
+    if option_key(key) in EQUALS_KEYS and value.startswith("="):
+        return CANT_START_WITH_SSH_WOULD
+    if key.lower() in ("hostname", "user") and value:
+        if value.startswith("-"):
+            return CANT_START
+        if key.lower() == "hostname" and re.search(r"\s", value):
+            return CANT_CONTAIN_SPACES
+        if re.search(r"[^\S ]|\s-", value):  # some systems have users with a space
+            return CANT_CONTAIN_THAT_KIND
+        if key.lower() == "hostname" and _BRACKETS.fullmatch(value):
+            return GOES_WITHOUT_BRACKETS_HERE
+        if key.lower() == "hostname" and "://" in value:
+            return IS_JUST_SERVERS_NAME
+        if key.lower() == "hostname" and "@" in value:
+            return IS_JUST_ADDRESS_PART_BEFORE
+        # ssh refuses these on its command line, but takes them from the config and may hand them to a shell
+        odd = re.search(r"['`\";&<>|(){}]|\\$", re.sub(r"\$\{\w+\}", "", value)) if key.lower() == "user" else None
+        if odd:
+            return CANT_CONTAIN.format(odd=odd[0])
+    if key.lower() == "preferredauthentications" and re.search(r"\s", value):
+        return CANT_CONTAIN_SPACES_SSH_WOULD
+    if key.lower() == "preferredauthentications":
+        methods = [m for m in value.split(",") if m]
+        if methods and not set(methods) & set(METHODS):  # it skips the ones it doesn't know, so one good one is enough
+            odd_one = methods[0]
+            near = [m for m in METHODS if m.startswith(odd_one.lower())] or \
+                difflib.get_close_matches(odd_one.lower(), METHODS, 1, .5)
+            return CANT_HAVE_SSH.format(odd_one=odd_one) + (CALLS_IT.format(near=near[0]) if near else KNOWS_NO_SUCH_METHOD)
+    if key.lower() in ("controlpath", "userknownhostsfile"):
+        bare = re.match(r"\$(\w+)", value)  # further in it's odd, but it works
+        if bare and not os.path.exists(os.path.expanduser(value)):
+            return CANT_HAVE_SSH_ONLY_FILLS.format(bare=bare[1], bare2=bare[1])
+    if key.lower() == "sendenv":
+        if value.lstrip("-").startswith("$"):
+            return TAKES_JUST_NAMES_WITHOUT.format(sub=re.sub('[${}]', '', value))
+        if "," in value:
+            return TAKES_NAMES_WITH_SPACES.format(filter=' '.join(filter(None, value.split(','))))
+    if key.lower() == "setenv":
+        name = value.partition("=")[0]
+        if name.startswith("export "):
+            return GOES_WITHOUT_EXPORT_JUST_NAME
+        if name.startswith("$"):
+            return GOES_WITHOUT_JUST_NAME_VALUE
+    return None
+
+
+def ssh_takes(alias: str) -> bool:
+    """ssh refuses the rest on its command line (or splits them at the @), and in a script they could do worse."""
+    return alias.isprintable() and not alias.startswith("-") and not set(alias) & set(" '`\"$\\;&<>|(){},@")
+
+
+# --- what ssh ends up with ---
+#
+# ssh -G gives the values, but not where they come from. So we walk the files ourselves for that,
+# hand ssh just the lines we think count, and only name one if ssh gets to the same value with it.
+
+class Rejected(Exception):
+    """ssh won't take the config. Carries the Problem."""
+
+
+class Origin(NamedTuple):
+    """Where a setting comes from."""
+    path: str | None  # None for the file we're editing
+    block: Block
+    lineno: int  # in path, from 1
+    line: Line
+
+
+class Hop(NamedTuple):
+    """One stop on the way to a host."""
+    name: str
+    user: str
+    address: str  # empty if we couldn't ask
+    port: str
+    owner: str  # whose settings put it in the chain
+    command: str  # the proxy command it needs itself
+    circle: bool
+
+
+class Setting(NamedTuple):
+    """One value ssh ends up with. An option with several has one of these for each."""
+    key: str
+    value: str
+    origin: Origin | None  # None if no line sets it, or we can't tell which
+    default: list[str] | None  # what ssh does by itself, None if it is just that
+
+
+class Effective(NamedTuple):
+    """All that ssh would do for one name."""
+    name: str  # as asked, can have a user@
+    values: dict[str, list[str]]  # what ssh -G says, by lowercase option
+    settings: list[Setting]  # the same with origins, and what ssh -G keeps quiet about
+    hops: list[Hop]  # nearest first
+    lookup: Origin | None  # the line that makes ssh ask DNS for the name first
+    unread: str  # system-wide config we had to leave out
+    unsure: bool  # there's an Include only ssh can follow
+
+
+def system_config() -> str | None:
+    """The one ssh reads after ~/.ssh/config, and doesn't with -F."""
+    prefix = os.path.dirname(os.path.dirname(shutil.which("ssh") or ""))
+    if prefix not in ("", "/", "/usr") and os.path.isdir(os.path.join(prefix, "etc/ssh")):  # homebrew and such
+        places = [os.path.join(prefix, "etc/ssh/ssh_config")]
+    else:
+        places = ["/etc/ssh/ssh_config", "/usr/etc/ssh/ssh_config"]
+    return next((p for p in places if os.path.isfile(p)), None)
+
+
+def with_system(doc: Document, path: str, ssh_dir: str) -> Document | None:
+    """doc with the system-wide config behind it. None if we can't read that one safely.
+
+    path is the system-wide one. ssh_dir is as for load_includes().
+    """
+    extra = Document.from_bytes(f"Host *\nInclude {quote_arg(path)}\n".encode("utf-8", "surrogateescape"))
+    sources, errors, notes = load_includes(extra, ssh_dir)
+    # nobody was asked about its Match exec. And relative paths mean another folder in there
+    if errors or notes or has_match_exec(extra, sources) or any(
+            not a.startswith("/") for s in sources for ln in s.doc.lines if ln.key == "include"
+            for a in split_args(ln.value)):
+        return None
+    lines = list(doc.lines)
+    if lines and not lines[-1].eol.endswith("\n"):
+        lines[-1] = parse_line(lines[-1].raw.rstrip("\r\n") + "\n")
+    return Document(lines + extra.lines)
+
+
+def reach(doc: Document, sources: list[Source], name: str) -> list[tuple[Origin, bool]]:
+    """Every line that counts for name, in the order ssh reads them. False for the ones a Match decides on."""
+    pulled = pulled_in(sources)
+    out: list[tuple[Origin, bool]] = []
+
+    def walk(current: Document, path: str | None, sure: bool) -> None:
+        """Collect the lines that apply in one file, going into its includes where they stand.
+
+        path is None for the config itself. sure is False below a Match, where only ssh knows if it applies.
+        """
+        linenos = {id(ln): n for n, ln in enumerate(current.lines, 1)}
+        for block in current.blocks():
+            if block.kind == "host" and not host_matches(block.patterns, name):
+                continue
+            certain = sure and block.kind != "match"
+            for line in block.options:
+                if line.key == "include":
+                    for s in pulled.get(id(line), []):
+                        walk(s.doc, s.path, certain)
+                else:
+                    out.append((Origin(path, block, linenos[id(line)], line), certain))
+
+    walk(doc, None, True)
+    return out
+
+
+def _read_g(text: str) -> dict[str, list[str]]:
+    """What ssh -G printed, by lowercase option. Minus host, that's only the name we gave it."""
+    out: dict[str, list[str]] = {}
+    for line in text.split("\n"):
+        key, _, value = line.partition(" ")
+        if key and key != "host":
+            out.setdefault(key.lower(), []).append(value)
+    # it prints a LocalForward to a socket file a second time, as a DynamicForward that isn't there
+    for value in out.get("localforward", []):
+        # anywhere else it leads to is in brackets. And a path can have spaces
+        fake = next((v for v in out.get("dynamicforward", []) if value.startswith(v + " ") and value[len(v) + 1:][:1] != "["), None)
+        if fake is not None:
+            out["dynamicforward"].remove(fake)
+    if out.get("dynamicforward") == []:
+        del out["dynamicforward"]
+    return out
+
+
+def _origins(lines: list[tuple[Origin, bool]], values: dict[str, list[str]], name: str,
+             more: tuple[str, ...]) -> dict[str, list[Origin | None]]:
+    """Which line each value comes from, None where we can't be sure.
+
+    lines are the ones that count for name, in ssh's order, and whether each is certain to. values is what ssh -G says.
+    more is extra arguments for asking it again.
+    """
+    sure: dict[str, list[Origin]] = {}
+    seen: dict[str, Line] = {}
+    for origin, certain in lines:
+        key = RENAMED.get(origin.line.key, origin.line.key)
+        if not beats(origin.line, origin.line):
+            continue
+        group = min(key, RIVAL.get(key, key))
+        if adds_up(key):
+            if certain:
+                sure.setdefault(key, []).append(origin)
+        elif group not in seen:
+            seen[group] = origin.line
+            if certain:
+                sure[key] = [origin]
+        elif not beats(seen[group], origin.line):
+            sure.pop(key, None)  # both have a say
+    args = [a for o, certain in lines if certain and o.line.key != "ignoreunknown"
+            for a in ("-o", f"{o.line.keyword} {o.line.value}")]
+    try:
+        run = _ssh_g(["-F", "/dev/null", *more, "-o", "IgnoreUnknown=*", *args, "--", name], tty=True)
+    except (OSError, ValueError, NotChecked):  # ValueError is a NUL in some value
+        return {}
+    alone = _read_g(run.stdout) if run.returncode == 0 else {}
+    found: dict[str, list[Origin | None]] = {}
+    for key, got in values.items():
+        mine = sure.get(key, [])
+        if len(mine) > len(got):  # ssh drops a line that's there twice
+            once: dict[str, Origin] = {}
+            for o in mine:
+                once.setdefault(" ".join(split_args(o.line.value)), o)
+            mine = list(once.values())
+        if key == "ignoreunknown" and mine and split_args(mine[0].line.value)[:1] == got:
+            found[key] = [mine[0]]  # we had to ask with our own
+            continue
+        here: list[Origin | None] = []
+        for n, value in enumerate(got):
+            if not mine or value not in alone.get(key, []) or (not adds_up(key) and alone[key] != got):
+                here.append(None)
+            elif not adds_up(key):
+                here.append(mine[0])
             else:
-                self.state, self.why = NOT_FOUND, FILE_ISNT_THERE_SO_SSH
-            return
-        mine = st.st_uid == os.getuid()
-        if stat.S_ISDIR(st.st_mode):
-            self.state, self.why = FOLDER, SSH_NEEDS_KEY_FILE_ITSELF
-        elif self.path.endswith(".pub") and self.public:
-            self.state = ONLY_PUB
-            self.why = PRIVATE_HALF_ISNT_HERE
-        elif mine and st.st_mode & 0o077:
-            self.state, self.fixable = OPEN_TO_OTHERS, True
-            self.why = OTHER_USERS_ON_THIS_MACHINE
-        elif not os.access(self.path, os.R_OK):
-            self.state, self.fixable = CANT_BE_READ, mine
-            self.why = YOU_ARENT_ALLOWED_TO_READ if mine else \
-                IT_BELONGS_TO_ANOTHER_USER
-        elif self.head.startswith(b"PuTTY-User-Key-File"):
-            self.state = NOT_KEY
-            self.why = ITS_IN_PUTTYS_OWN_FORMAT
-        else:
-            damage = key_damage(self.path, self.head)
-            if damage:
-                self.state, self.why = DAMAGED, damage
-            elif not KEY_HEADER.match(self.head):
-                self.state, self.why = NOT_KEY, IT_DOESNT_LOOK_LIKE_PRIVATE
-
-
-def _key_file(path: str) -> KeyFile:
-    """The row for a private key, nobody uses it yet."""
-    # % means something to ssh
-    key = KeyFile(tilde(path).replace("%", "%%"), path, {}, key_head(path))
-    key.look()
-    return key
-
-
-def private_files(ssh_dir: str) -> dict[str, KeyFile]:
-    """The private keys in a folder by path, the same ones find_keys() has."""
-    found = {}
-    with suppress(OSError):
-        for name in sorted(os.listdir(ssh_dir)):
-            path = os.path.join(ssh_dir, name)
-            if KEY_HEADER.match(key_head(path)):
-                found[path] = _key_file(path)
+                named = [o for o in mine if value in split_args(o.line.value)]
+                # the second time ssh lists a value it's from the next line that has it
+                named = named[min(got[:n].count(value), len(named) - 1):]
+                # ssh rewrites forwards, so those only go by position
+                here.append(named[0] if named else mine[n] if len(mine) == len(got) and alone[key] == got else None)
+        found[key] = here
     return found
 
 
-def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row],
-              more: Iterable[str] = ()) -> list[KeyFile]:
-    """Every private key in ssh_dir and every other one the config names, with who uses it.
+def goes_around(hop: Hop) -> str:
+    """What to say about the hop that closes a circle."""
+    return IS_REACHED_THROUGH_WHICH.format(owner=hop.owner, name=hop.name)
 
-    rows are host_rows()'s. more are paths to list too, if there's a key.
+
+def _next_stop(got: dict[str, list[str]]) -> tuple[str, bool]:
+    """What ssh goes through next, as in a ProxyJump, and whether that's another ssh started by a ProxyCommand.
+
+    got is what ssh -G says. Empty if it goes directly, or by something we can't follow.
     """
-    keys = private_files(ssh_dir)
-    keys.update((p, _key_file(p)) for p in sorted(more) if p not in keys and KEY_HEADER.match(key_head(p)))
-    same: dict[tuple[int, int], KeyFile] = {}  # links, and other spellings where case doesn't matter
-    for key in keys.values():
-        with suppress(OSError, TypeError):
-            st = os.stat(key.path)  # type: ignore[arg-type]
-            same.setdefault((st.st_dev, st.st_ino), key)
-    known: dict[str, KeyFile] = {}  # by value, the ones that are the same for every host
+    jump, command = (got.get(k, [""])[0] for k in ("proxyjump", "proxycommand"))
+    if jump and jump.lower() != "none":
+        return unquoted(jump), False
+    at = command_hop(command)
+    if not at or "%" in command[at[0]:at[1]] or re.search(r"\s-\w*J|proxy(jump|command)", command, re.IGNORECASE):
+        return "", False  # with its own way there it doesn't go by the config
+    return command[at[0]:at[1]], True
 
-    def entry(value: str, name: str, first: Callable[[str], str]) -> KeyFile:
-        """The key a value stands for when connecting to name. first looks up its other settings."""
-        if value in known:
-            return known[value]
-        path, each = os.path.expanduser(value), re.search("%[^%dui]", value.replace("%%", "")) is not None
-        if "%" in value or "${" in value:
-            host = (first("hostname").replace("%h", name).replace("%%", "%") or name).lower()  # ssh does that too
-            filled = None if each and not name else fill_tokens(
-                value, name, {"hostname": [host], "user": [first("user") or local_user()],
-                              "port": [first("port") or "22"]})
-            path = os.path.expanduser(filled) if filled else ""
-        whole = os.path.normpath(path) if os.path.isabs(path) else None
-        key = keys.get(whole or value)
-        if not key and whole:
-            with suppress(OSError, ValueError):
-                st = os.stat(whole)
-                key = same.get((st.st_dev, st.st_ino))
-            if not key and whole.endswith(".pub") and (whole[:-4] in keys or KEY_HEADER.match(key_head(whole[:-4]))):
-                key = keys[whole[:-4]] = keys.get(whole[:-4]) or _key_file(whole[:-4])
-                key.half = True
-        if not key:
-            spelled = value if not each or not whole else tilde(whole).replace("%", "%%")
-            key = keys[whole or value] = KeyFile(spelled, whole, {})
-            if whole:
-                key.head = key_head(whole)
-                key.look()
-        if not each:
-            known[value] = key
-        return key
 
-    def use(key: KeyFile, use: KeyUse) -> None:
-        """Note who uses it. Setting it themselves goes before getting it from elsewhere."""
-        slot = bool(use.row and use.row.alias), use.name
-        if slot not in key.uses or key.uses[slot].via and not use.via:
-            key.uses[slot] = use
+def jump_chain(values: dict[str, list[str]], name: str,
+               ask: Callable[[str, tuple[str, ...]], dict[str, list[str]]]) -> list[Hop]:
+    """Everything between here and name, nearest first. ask(host, args) gives a hop's own settings.
 
-    def values(block: Block) -> list[str]:
-        return [v for v in get_values(block, "identityfile") if v]
+    values is what ssh -G says about name. An ssh in a ProxyCommand ends the chain, we only go on to see if it closes
+    a circle.
+    """
+    chain: list[Hop] = []
+    owner, followed = name, {name.rpartition("@")[2]}
+    value, hidden = _next_stop(values)
+    while value:
+        new = []
+        for n, part in enumerate(value.split(",")):
+            m = _HOP.fullmatch(part)
+            host = m[3].strip("[]") if m else ""
+            user, port = ((m[2] or "")[:-1], (m[4] or "").strip(":/")) if m else ("", "")
+            more = (("-l", user) if user else ()) + (("-p", port) if port else ())
+            if n:  # ssh only reaches the first one by its own rules, the rest go through the one before
+                more += ("-o", "ProxyCommand=none")  # see way_options()
+            got = ask(host, more) if host else {}
+            user, address, port = (got.get(k, [d])[0] for k, d in (("user", user), ("hostname", ""), ("port", port)))
+            new.append((Hop(host or part, user, address, port, owner, got.get("proxycommand", [""])[0], "loop" in got), got))
+        first, got = new[0]
+        value, command = _next_stop(got)
+        circle = first.name in followed and bool(value)  # else it ends there
+        if not hidden or circle:
+            chain = [first._replace(circle=first.circle or circle), *(hop for hop, _ in new[1:])] + chain
+        if circle:
+            break
+        followed.add(first.name)
+        owner, hidden = first.name, hidden or command
+    return chain
 
-    files = [(None, doc, True)] + [(s.path, s.doc, s.listed) for s in sources]
-    blocks = [(path, b, listed) for path, d, listed in files for b in d.blocks()]
-    sets = {id(b): values(b) for _, b, _ in blocks}
-    # only the ones with a key, or every host goes through the top of every file
-    reach = Reach([b for _, b, listed in blocks if listed and b.kind != "match" and sets[id(b)]])
-    everyone = any(sets[id(b)] for _, b, listed in blocks if listed and applies(b, None))
-    standard = [keys[p] for p in (os.path.join(ssh_dir, n) for n in STANDARD_KEYS) if p in keys]
-    unsure = any(sets[id(b)] for _, b, listed in blocks if not listed or b.kind == "match")
-    for key in standard:
-        key.standard, key.maybe = not everyone, unsure
-    shared = {id(r.block.header): r for r in rows if not r.alias}
-    for path, b, listed in blocks:
-        if path or not any(map(is_concrete, b.patterns)):
-            if sets[id(b)] and not (listed and any(map(is_concrete, b.patterns))):
-                row = shared.get(id(b.header)) if b.header else None
-                spot = _spot(b) if not path else WHERE_IN_FILE.format(where=_spot(b), file=tilde(path))
-                for v in sets[id(b)]:
-                    if v.lower() != "none":
-                        use(entry(v, "", lambda _: ""), KeyUse(spot, row, ""))
-    done, order = set(), Order(doc, "", sources)  # reach has the included files last, whatever the order
-    for row in rows:
-        if not row.alias or row.alias in done:
+
+def effective(path: str, doc: Document, name: str, agreed: bool | None = None, unread: str = "",
+              read: Callable[[str], Document] = read_document) -> Effective:
+    """What ssh would do with name, by its own account. doc is what's in path. Raises Rejected or NotChecked.
+
+    agreed is as for validate(). unread is a system-wide config that path leaves out, to mention it. read is as for
+    load_includes().
+    """
+    sources, _, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"), read)
+    host = name.rpartition("@")[2]
+    lines = reach(doc, sources, host)
+    written = {ln.key for d in [doc] + [s.doc for s in sources] for ln in d.lines}
+    more = no_dns(written) if notes or written & set(CANONICAL) else ()
+    lookup = next((o for o, _ in lines if o.line.key in CANONICAL
+                   and (split_args(o.line.value) or ["no"])[0].lower() not in ("no", "false", "none")), None)
+
+    out: list[str] = []
+    problems = validate(path, name, agreed, out, more)
+    if problems:
+        raise Rejected(problems[0])
+    values = _read_g(out[0])
+    # after a no, ssh -G still shows a later line's path, see beats(). Lines a Match decides on are anybody's guess
+    agent = next((o.line for o, sure in lines if sure and o.line.key == "forwardagent"), None)
+    if agent and [w.lower() for w in split_args(agent.value)] in (["no"], ["false"]) \
+            and values.get("forwardagent") not in (["yes"], ["no"]):
+        values["forwardagent"] = ["no"]
+    try:
+        defaults = _read_g(_ssh_g(["-F", "/dev/null", "--", host], tty=True).stdout)
+    except OSError as e:
+        raise NotChecked(CANT_RUN_SSH.format(strerror=e.strerror)) from None
+    if more:
+        for key in CANONICAL:  # these are our own answers, the config's show up below
+            values.pop(key, None)
+            defaults.pop(key, None)
+    for key in defaults:
+        values.setdefault(key, ["none"])
+    origins = {} if notes else _origins(lines, values, name, more)
+    settings = []
+    for key, got in values.items():
+        usual = defaults.get(key, [])
+        settings += [Setting(key, v, o, None if got == usual else usual)
+                     for v, o in zip(got, origins.get(key) or [None] * len(got))]
+    # ssh -G keeps quiet about a few, like UseKeychain, and about a none
+    settled: set[str] = set()
+    for origin, certain in lines:
+        key = RENAMED.get(origin.line.key, origin.line.key)
+        if key in settled:
             continue
-        done.add(row.alias)
-        near = reach.blocks(row.alias)
+        if certain and origin.line.value.lower() == "none":
+            settled.add(key)
+        if key not in values and not adds_up(key) and key not in RIVAL and certain and not notes \
+                and origin.line.value.lower() != "none" and all(s.key != key for s in settings):
+            settings.append(Setting(key, origin.line.value, origin, []))
 
-        def first(option: str, alias: str = row.alias) -> str:
-            """What the host ends up with for an option, going by the files alone."""
-            return next((v for b in order.all_for(alias) for v in get_values(b, option)), "")
-        own = [(b, v) for b in near for v in sets[id(b)]]
-        for b, v in own:
-            if v.lower() != "none":
-                use(entry(v, row.alias, first), KeyUse(row.alias, row, "" if row.alias in b.patterns else _spot(b)))
-        for key in standard if not own else []:
-            use(key, KeyUse(row.alias, row, NO_KEY_SET))
-    for key in keys.values():
-        key.judge()
-    return sorted(keys.values(), key=lambda k: (
-        k.state == NOT_FOUND, not k.uses and not k.standard, k.state == CANT_TELL, by_name(k.name)))
+    stuck = False
+
+    def ask(hop: str, args: tuple[str, ...]) -> dict[str, list[str]]:
+        """A hop's settings. Empty if ssh won't say, just a loop key if it jumps through itself."""
+        nonlocal stuck
+        out: list[str] = []
+        try:
+            problems = [] if stuck else _judge(path, hop, agreed, out, more + args)
+            if out:
+                return _read_g(out[0])
+            if any("jumphost loop" in p.text for p in problems):
+                return {"loop": []}
+        except NotChecked:
+            stuck = True  # one timeout is enough
+        return {}
+    hops = jump_chain(values, name, ask)
+    return Effective(name, values, settings, hops, lookup, unread, bool(notes))
+
+
+def fill_tokens(path: str, name: str, values: dict[str, list[str]]) -> str | None:
+    """A key's path as ssh will open it. None if it has a token we don't know.
+
+    values is what ssh -G says for name, or the same from the files alone. Tokens like %h come from there.
+    """
+    known = {"%": "%", "d": "~", "n": name.rpartition("@")[2], "i": str(os.getuid()),
+             **{t: values.get(k, [""])[0] for t, k in (("h", "hostname"), ("p", "port"), ("r", "user"))}}
+    with suppress(KeyError, OSError):
+        known["u"] = getpass.getuser()
+    if "\ufffd" in path or any(t not in known for t in re.findall("%(.?)", path.replace("%%", ""))):
+        return None
+    try:
+        return _expand_env(re.sub("%(.)", lambda m: known[m[1]], path))
+    except (_BadInclude, _NotSet):
+        return None
+
+
+# --- groups and moving ---
+#
+# A group is a heading comment and the hosts below it, up to the next heading. Like notes that's only a way of
+# reading the file, nothing marks them. Moving works on the file cut into parts: every line is in exactly one,
+# so a move can only shuffle them. What's in between and belongs to nobody stays where it is.
+
+def group_titles(doc: Document) -> list[str]:
+    """The title of every group in the file, in order. Part.group is an index in here."""
+    return [p.title for p in split_parts(doc) if p.kind == "heading"]
+
+
+def _check_title(doc: Document, title: str, but: int = -1) -> str:
+    """The title, tidied. ValueError if it's no good or another group has it. but is the one being renamed."""
+    title = " ".join(_words(title))
+    if not title or not all(c.isprintable() for c in title):
+        raise ValueError(GROUP_NEEDS_NAME_LIKE_WORK)
+    if len(title) > 40 or len(title.split()) > 6:
+        raise ValueError(THATS_TOO_LONG_FOR_NAME)
+    if any(fold(t) == fold(title) for n, t in enumerate(group_titles(doc)) if n != but):
+        raise ValueError(THERES_ALREADY_GROUP.format(title=title))
+    return title
+
+
+def rename_group(doc: Document, n: int, title: str) -> None:
+    """Give the nth group another title, counting from 0. The look of the heading stays.
+
+    ValueError if that title won't do.
+    """
+    title = _check_title(doc, title, n)
+    before, parts, old = list(doc.lines), split_parts(doc), group_titles(doc)
+    for part in parts:
+        if part.group != n or not part.named:
+            continue
+        end_of = _END_OF.fullmatch(part.title)
+        if part.kind == "heading":
+            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, title)
+        elif end_of and end_of[1]:  # "end of work". A bare "end" has no name to change
+            doc.lines[doc.lineno(part.named) - 1] = _retitle(part.named, part.title[:end_of.start(1)] + title)
+    if [(p.kind, p.group) for p in split_parts(doc)] != [(p.kind, p.group) for p in parts] \
+            or group_titles(doc) != old[:n] + [title] + old[n + 1:]:
+        doc.lines[:] = before
+        raise ValueError(BAD_TITLE)
+
+
+class MovePlan:
+    """Some blocks of a file taken out, and every place they could go. Nothing changes until take() is applied.
+
+    A place is a number: how many of the anchors, the headings and other blocks, are above it.
+    Only good until the next edit.
+    """
+
+    def __init__(self, doc: Document, moving: set[int], guests: Sequence[Part] = (), more: Iterable[str] = ()) -> None:
+        """moving has the indexes of the blocks to move. They stay in file order, and end up next to each other.
+
+        guests come from another file instead, that plan's moving. Then start is only where to begin looking.
+        more is as for name_lists().
+        """
+        self.shared = {b.index for b in name_lists(doc.blocks(), more)}
+        self._ends: dict[int, int] | None = None  # end_of()'s
+        self.doc, self.parts, self.guests = doc, split_parts(doc), bool(guests)
+        if guests:
+            self.moving = [replace(p, lines=[self._ours(ln) for ln in p.lines], after=[], group=-1) for p in guests]
+            self.anchors = [p for p in self.parts if p.kind not in ("top", "loose")]
+            self.titles = [p.title for p in self.anchors if p.kind == "heading"]
+            self.start, self.together = 0, False
+            return
+        self.moving = [p for p in self.parts if p.kind == "block" and p.block and p.block.index in moving]
+        kept = [p for p in self.parts if p.kind not in ("top", "loose")]
+        self.anchors = [p for p in kept if not p.block or p.block.index not in moving]
+        self.titles = [p.title for p in kept if p.kind == "heading"]
+        first = kept.index(self.moving[0])
+        self.start = first  # where they are now, or the first of them
+        self.together = kept[first:first + len(self.moving)] == self.moving
+
+    def _ours(self, line: Line) -> Line:
+        """A line with the line ending this file uses."""
+        return line if line.eol == self.doc.eol else parse_line(line.raw.rstrip("\r\n") + self.doc.eol)
+
+    def _is_host(self, part: Part) -> bool:
+        """Whether it's somebody's own block. What several share by name has to stay below those, like a wildcard."""
+        return bool(part.hosts) and not (part.block and part.block.index in self.shared)
+
+    def group_at(self, at: int) -> int:
+        """Which group a place is in, -1 for none. at is one of places()."""
+        above = self.anchors[at - 1] if at else None
+        return above.group if above and above.kind != "close" else -1
+
+    def end_of(self, group: int) -> int:
+        """The place below the last host of a group, -1 for no group. Wildcards there stay below it, or they'd win."""
+        if self._ends is None:  # all of them in one go, the place picker asks for every group
+            self._ends, headed = {}, False
+            for i, p in enumerate(self.anchors):
+                headed = headed or p.kind == "heading"
+                # an empty group ends below its heading. No group is only what's above the first heading
+                if p.kind == "heading" or self._is_host(p) and (p.group >= 0 or not headed):
+                    self._ends[p.group] = i + 1
+        return self._ends.get(group, 0)
+
+    def places(self, new: bool = False) -> list[int]:
+        """Where they can go. new is for a group of their own, which mustn't swallow the hosts below it."""
+        every = list(range(len(self.anchors) + 1))
+        if not new:
+            return every
+        out, free = [], True
+        for at in reversed(every):
+            below = self.anchors[at] if at < len(self.anchors) else None
+            free = not below or below.kind == "heading" or (free and below.kind == "block" and not self._is_host(below))
+            out += [at] * free
+        return out[::-1]
+
+    def new_place(self) -> int:
+        """Where a new group goes to start with: below all hosts, but above shared settings and defaults."""
+        last = max((i + 1 for i, p in enumerate(self.anchors) if self._is_host(p) or p.kind != "block"), default=0)
+        return next(at for at in self.places(True) if at >= last)
+
+    def order(self, at: int) -> list[Block]:
+        """All blocks as they'd be in the file with the moving ones at that place, see places()."""
+        parts = self.anchors[:at] + self.moving + self.anchors[at:]
+        return [p.block for p in [self.parts[0], *parts] if p.block]
+
+    def _heading(self, title: str) -> tuple[Part, int]:
+        """A new heading in the style of the last one here, and how many blank lines go above it."""
+        n = next((n for n in reversed(range(len(self.parts))) if self.parts[n].kind == "heading"), None)
+        if n is None:
+            line = parse_line(HEADING.format(title) + self.doc.eol)
+            return Part("heading", [line], [], title, line), 1
+        style = self.parts[n]
+        assert style.named
+        named = _retitle(style.named, title)
+        # new ones, a line can only be in the file once
+        lines = [named if ln is style.named else parse_line(ln.raw) for ln in style.lines]
+        above = self.parts[n - 1]
+        return Part("heading", lines, self._blank(len(style.after) if n + 1 < len(self.parts) else 0), title, named), \
+            max(1, len(above.after))
+
+    def _blank(self, n: int) -> list[Line]:
+        """n new empty lines."""
+        return [parse_line(self.doc.eol) for _ in range(n)]
+
+    def take(self, at: int, title: str = "") -> list[Line]:
+        """The lines of the file with the blocks moved there, below a new heading if there's a title.
+
+        ValueError if that would leave a comment with the wrong host, or the title won't do.
+        """
+        if title:
+            title = _check_title(self.doc, title)
+        elif at == self.start and self.together:
+            return list(self.doc.lines)
+
+        lines = self._checked(self.anchors[:at] + self.moving + self.anchors[at:],
+                              lambda careful: self._arrange(at, title, careful), at)
+        if lines is None:
+            raise ValueError(BAD_TITLE if title else IT_CANT_GO_THERE_WITHOUT)
+        return lines
+
+    def leave(self) -> list[Line]:
+        """The lines of the file without the moving blocks. ValueError if a comment would end up with the wrong host."""
+        def without(careful: bool) -> tuple[list[Part], None]:
+            """What _arrange() does, with nothing to put back in."""
+            parts, _, met, _ = self._pull()
+            self._space(parts, met, careful)
+            return parts, None
+        lines = self._checked(self.anchors, without)
+        if lines is None:
+            raise ValueError(IT_CANT_LEAVE_WITHOUT_MIXING)
+        return lines
+
+    def _checked(self, order: list[Part], arrange: Callable[[bool], tuple[list[Part], Part | None]],
+                 at: int = 0) -> list[Line] | None:
+        """The lines arrange() comes up with, once reading them gives these parts again. None if they never do.
+
+        It gets False first, then True to be more careful. The heading it can add goes to place at.
+        """
+        def shape(parts: list[Part]) -> list[tuple[str, str, list[str]]]:
+            """What has to be the same afterwards."""
+            return [(p.kind, p.title, [ln.raw.rstrip("\r\n") for ln in p.lines]) for p in parts]
+        want = shape(order)
+        # a stray comment right below a host can become its own once something else no longer follows. That's fine
+        stray = {id(a): shape([b])[0][2] for a, b in zip(self.parts, self.parts[1:])
+                 if b.kind == "loose" and not a.after}
+        follow = [stray.get(id(p), []) for p in order]
+        for careful in (False, True):
+            parts, new = arrange(careful)
+            lines = [ln for p in parts for ln in p.lines + p.after]
+            for i, line in enumerate(lines[:-1]):
+                if not line.eol.endswith("\n"):  # was the last one
+                    lines[i] = parse_line(line.raw.rstrip("\r\n") + self.doc.eol)
+            got = shape([p for p in split_parts(Document(lines)) if p.kind not in ("top", "loose")])
+            if new:
+                if got[at:at + 1] != shape([new]):
+                    continue
+                del got[at]
+            if len(got) == len(want) and all(g == w or g[:2] == w[:2] and g[2] == w[2] + more[:len(g[2]) - len(w[2])]
+                                             for g, w, more in zip(got, want, follow)):
+                return lines
+        return None
+
+    def _pull(self) -> tuple[list[Part], list[Part], set[tuple[int, int]], int]:
+        """Copies of the parts without the moving ones, copies of those, and the spacing: who was next to whom, by
+        id(), and how many blank lines usually go below a host."""
+        copy = {id(p): replace(p, after=list(p.after)) for p in self.parts}
+        parts = [copy[id(p)] for p in self.parts]
+        met = {(id(a), id(b)) for a, b in zip(parts, parts[1:])}
+        gaps = [bool(a.after) for a, b in zip(parts[1:], parts[2:]) if b.kind == "block"]
+        if self.guests:
+            return parts, [replace(p) for p in self.moving], met, int(any(gaps) or not gaps)
+        moving, usual = [copy[id(p)] for p in self.moving], 0
+        for part in moving:
+            i = parts.index(part)
+            above, below = parts[i - 1], parts[i + 1] if i + 1 < len(parts) else None
+            if below and below.kind == "block":
+                usual = usual or len(part.after)
+                if part.after and not above.after and above.lines and above.kind != "heading":
+                    above.after = part.after
+            else:  # what sets a group apart stays, not what was between two hosts
+                usual = usual or (len(above.after) if above.kind == "block" else 0)
+                if above.lines:  # or the file starts with it
+                    above.after = part.after
+            del parts[i]
+        return parts, moving, met, usual or int(any(gaps))
+
+    def _space(self, parts: list[Part], met: set[tuple[int, int]], careful: bool) -> None:
+        """Put a blank line between new neighbors where they'd run into each other. careful means between all."""
+        for a, b in zip(parts, parts[1:]):
+            if a.lines and b.lines and not a.after and (id(a), id(b)) not in met and (
+                    careful or (a.lines[-1].kind == "comment" and a.kind != "heading")
+                    or _comment_kind(b.lines[0]) == "option" and b.lines[0].kind == "comment"):
+                a.after = self._blank(1)
+
+    def _arrange(self, at: int, title: str, careful: bool) -> tuple[list[Part], Part | None]:
+        """Put the parts in their new order and sort out the blank lines between them, plus the new heading if any.
+
+        careful puts one in wherever two parts are next to each other that weren't.
+        """
+        parts, moving, met, usual = self._pull()
+        for part in moving:
+            part.after = self._blank(usual)
+        new, space = self._heading(title) if title else (None, usual)
+        group = ([new] if new else []) + moving
+        # copies, so go by the lines they share
+        anchor = self.anchors[at - 1] if at else self.anchors[0] if self.anchors else None
+        i = next((n for n, p in enumerate(parts) if anchor and p.lines is anchor.lines), len(parts)) + (at > 0)
+        above, below = parts[i - 1], parts[i] if i < len(parts) else None
+        if not at:
+            above.after = above.after or self._blank(space if above.lines else 0)
+        elif above.kind != "heading" or new:
+            moving[-1].after = above.after or (self._blank(usual) if below else [])
+            above.after = self._blank(space)
+        elif not below or below.kind != "block":  # the group is empty
+            style = next((len(a.after) for a, b in zip(parts, parts[1:])
+                          if a.kind == "heading" and b.kind == "block"), 0)
+            moving[-1].after, above.after = above.after or (self._blank(usual) if below else []), self._blank(style)
+        if not below:
+            moving[-1].after = moving[-1].after if at and above.kind != "top" else []
+        if new and below and not moving[-1].after:
+            moving[-1].after = self._blank(1)
+        parts[i:i] = group
+        self._space(parts, met, careful)
+        return parts, new
+
+
+def join_group(doc: Document, aliases: Sequence[str], group: int, closed: bool = False,
+               more: Iterable[str] = ()) -> list[str]:
+    """Move hosts that were just added to the end of a group, -1 for above all groups. Moved ones go in aliases' order.
+
+    closed is for the hosts in no group below that group's "end of" heading instead. more is as for name_lists().
+    Returns the ones that had to stay outside, because something above that group would beat them.
+    """
+    def end(plan: MovePlan) -> tuple[int, Callable[[int], bool]]:
+        """The place below its last host, and whether a place is in there at all."""
+        if not closed:
+            return plan.end_of(group), lambda n: plan.group_at(n) == group
+        low = next(i + 1 for i, p in enumerate(plan.anchors) if p.kind == "close" and p.group == group)
+        high = next((i for i in range(low, len(plan.anchors)) if plan.anchors[i].kind == "heading"), len(plan.anchors))
+        return max((i + 1 for i in range(low, high) if plan._is_host(plan.anchors[i])), default=low), \
+            lambda n: low <= n <= high
+
+    found: dict[str, int] = {}
+    for block in doc.blocks():
+        for p in block.patterns:
+            found.setdefault(p, block.index)
+    new = {found[a]: a for a in aliases}
+    if not new:
+        return []
+    # one plan for all of them, each takes a pass over the file
+    plan = MovePlan(doc, set(new), (), more)
+    at, inside = end(plan)
+    out, go, above = [], set(), 0
+    for part in plan.parts:
+        if part.kind in ("top", "loose"):
+            continue
+        if not part.block or part.block.index not in new:
+            above += 1
+        elif above >= at:
+            go.add(part.block.index)
+        elif not inside(above):  # or it's as far down as it can be
+            out.append(new[part.block.index])
+    if go and len(go) < len(new):
+        plan = MovePlan(doc, go, (), more)
+        at = end(plan)[0]
+    if go:
+        order = {a: n for n, a in enumerate(aliases)}
+        plan.moving.sort(key=lambda p: order[new[p.block.index]] if p.block else 0)  # as they were asked for
+        doc.lines[:] = plan.take(at)
+    return out
+
+
+Said = Tuple[str, Tuple[str, ...]]  # an option's name for the user, and its values
+
+
+# what the words on a Match line look at. exec gets most of it through %
+_ASKS = {"user": ("user",), "host": ("hostname",), "tagged": ("tag",),
+         "exec": ("hostname", "user", "port", "proxyjump", "hostkeyalias")}
+
+
+def match_words(header: Line) -> set[str]:
+    """What a Match line asks, without the answers it wants."""
+    words, args = set(), split_args(header.value)
+    while args:
+        word, given, _ = args.pop(0).lower().lstrip("!").partition("=")
+        words.add(word)
+        if not given and word not in ("all", "canonical", "final"):
+            del args[:1]
+    return words
+
+
+def match_names(header: Line, words: Container[str]) -> list[list[str]]:
+    """The patterns behind these words of a Match line, which are host or originalhost."""
+    out, args = [], split_args(header.value)
+    while args:
+        word, given, value = args.pop(0).partition("=")
+        word = word.lower().lstrip("!")  # not the names, host_matches() minds their case
+        if not given and word not in ("all", "canonical", "final"):
+            value = args.pop(0) if args else ""
+        if word in words:
+            out.append(value.split(","))
+    return out
+
+
+def match_asks(header: Line) -> list[str]:
+    """The options that decide whether a Match applies, as in share_key()."""
+    words = match_words(header)
+    return list(dict.fromkeys(key for word, keys in _ASKS.items() if word in words for key in keys))
+
+
+def share_value(line: Line) -> str | tuple[str, ...]:
+    """A line's value without the spelling, to tell whether two say the same."""
+    syntax, repeat = _rules(line.key)
+    if repeat == "one_line":
+        return tuple(split_args(line.value))
+    value = _decode(line, syntax)
+    seconds = read_time(value) if line.key in ("connecttimeout", "serveraliveinterval") else None
+    return value if seconds is None else str(seconds)
+
+
+class OrderCheck:
+    """Tells what another order of the blocks means to ssh, which takes the first value it finds.
+
+    Follows included files. Only ssh knows when a Match applies, so those come out as a maybe.
+    """
+
+    def __init__(self, doc: Document, sources: list[Source]) -> None:
+        """Look everything up once, the screen asks again for every key."""
+        self.doc, self.blocks = doc, doc.blocks()
+        self.reach = Reach([b for b in self.blocks if b.kind != "match"])
+        self.pulled = pulled_in(sources)
+        self.inside: dict[int, list[Block]] = {}  # an included document's blocks, by id()
+        self.behinds: dict[int, Reach] = {}  # what's behind an Include line, by id()
+        every = self.blocks + [b for s in sources for b in self.within(s.doc)]
+        self.names = list(dict.fromkeys(p for b in every for p in b.patterns if is_concrete(p)))
+        self.near: dict[str, list[Block]] = {}  # name to the blocks that apply to it
+        self.all_said: dict[int, tuple[dict[str, set[Said]], dict[str, set[Said]]]] = {}  # says() by index
+
+    def within(self, doc: Document) -> list[Block]:
+        """The blocks of an included file, cut up only once."""
+        if id(doc) not in self.inside:
+            self.inside[id(doc)] = doc.blocks()
+        return self.inside[id(doc)]
+
+    def behind(self, line: Line, name: str) -> list[Block]:
+        """The blocks an Include reads that apply to name, in order. Trying them all for every name takes forever with
+        a file per host."""
+        if id(line) not in self.behinds:
+            self.behinds[id(line)] = Reach([b for s in self.pulled.get(id(line), []) for b in self.within(s.doc)
+                                            if b.kind != "match" and b.options])
+        return self.behinds[id(line)].blocks(name)
+
+    @staticmethod
+    def slot(line: Line) -> str:
+        """The name for what a line competes for."""
+        key = RENAMED.get(line.key, line.key)
+        return min(key, RIVAL.get(key, key))
+
+    @staticmethod
+    def value(lines: list[Line]) -> Said:
+        """What lines of the same option come down to, to compare and to show."""
+        key = lines[0].key
+        values = [_whole(ln) for ln in lines]
+        if adds_up(key) and key not in ("identityfile", "certificatefile") and not (
+                key == "sendenv" and re.search(r"(?:^|\s)-", " ".join(values))):  # -NAME only takes out what's before it
+            values.sort()  # ssh uses all of them at once, unlike keys
+        return _label(lines[0]), tuple(values)
+
+    def wins(self, blocks: Iterable[Block], name: str) -> dict[str, list[Line]]:
+        """The lines that count for name if the blocks come in this order."""
+        out: dict[str, list[Line]] = {}
+
+        def walk(block: Block) -> None:
+            """Add one block's lines, going into its includes where they stand."""
+            for line in block.options:
+                if line.key == "include":
+                    for b in self.behind(line, name):
+                        walk(b)
+                elif beats(line, line) and (adds_up(line.key) or self.slot(line) not in out or
+                                            not beats(out[self.slot(line)][0], line)):
+                    lines = out.setdefault(self.slot(line), [])
+                    if line.key not in ("identityfile", "certificatefile") or not any(
+                            share_value(ln) == share_value(line) for ln in lines):  # ssh skips a key it already has
+                        lines.append(line)
+        for block in blocks:
+            walk(block)
+        return out
+
+    def says(self, block: Block) -> tuple[dict[str, set[Said]], dict[str, set[Said]]]:
+        """What a block may set: everything, and only what a Match decides on. "include" is one we can't follow."""
+        if block.index in self.all_said:
+            return self.all_said[block.index]
+        every: dict[str, set[Said]] = {}
+        maybe: dict[str, set[Said]] = {}
+
+        def walk(b: Block, sure: bool) -> None:
+            """Collect one block, and the files it includes."""
+            sure = sure and b.kind != "match"
+            for line in b.options:
+                if line.key == "include":
+                    for s in self.pulled.get(id(line), []):
+                        for inner in self.within(s.doc):
+                            walk(inner, sure)
+                    if not set(line.value) & set("%[\\"):
+                        continue
+                for out in [every] if sure and line.key != "include" else [every, maybe]:
+                    out.setdefault(self.slot(line), set()).add(self.value([line]))
+        walk(block, True)
+        self.all_said[block.index] = every, maybe
+        return every, maybe
+
+    def changes(self, order: list[Block], moving: set[int]) -> tuple[dict[str, list[str]], list[str]]:
+        """What the order changes, with the names it's for, and what it may change, in whole sentences.
+
+        moving are the indexes of the blocks that moved, all the others have to be in the order they were.
+        """
+        place = {b.index: n for n, b in enumerate(order)}
+        out: dict[str, list[str]] = {}
+
+        def compare(name: str, called: str) -> None:
+            """See what name gets before and after. called is for the user."""
+            if name not in self.near:
+                self.near[name] = self.reach.blocks(name)
+            before = self.near[name]
+            after = sorted(before, key=lambda b: place[b.index])
+            if after == before:
+                return
+            was, now = self.wins(before, name), self.wins(after, name)
+            for key in was:
+                if [id(ln) for ln in was[key]] == [id(ln) for ln in now[key]]:
+                    continue
+                (old, had), (new, has) = self.value(was[key]), self.value(now[key])
+                if (was[key][0].key, had) != (now[key][0].key, has) and \
+                        list(map(share_value, was[key])) != list(map(share_value, now[key])):
+                    text = NEW_HAS_WAS_OLD_HAD.format(new=new, has=', '.join(has), old=(old + ' ') * (old != new), had=', '.join(had))
+                    names = out.setdefault(text, [])
+                    names += [called] * (called not in names)
+
+        moved = [b for b in self.blocks if b.index in moving]
+        plain = all(is_concrete(p) for b in moved for p in b.patterns)
+        for name in dict.fromkeys(p for b in moved for p in b.patterns) if plain else self.names:
+            compare(name, name)
+        def meet(p: str, q: str) -> bool:
+            """Whether some name matches both."""
+            if is_concrete(q):
+                return host_matches([p], q)
+            return host_matches([q], p) if is_concrete(p) else "!" not in (p[0], q[0]) and _common_name(p, q) is not None
+        unsure = any(self.says(m)[1] for m in moved)  # then it can clash with whoever it shares a name with
+        others = [b for b in self.blocks[1:] if b.index not in moving and (
+            unsure and any(meet(p, q) for m in moved for p in m.patterns for q in b.patterns) or b.kind == "match" or self.says(b)[1] or not all(map(is_concrete, b.patterns)))]
+        maybe: dict[str, None] = {}
+        behind: dict[str, list[str]] = {}  # the same for many hosts, by how it starts
+        for m in moved:
+            for c in [c for c in others if (c.index < m.index) != (place[c.index] < place[m.index])]:
+                for p in m.patterns:
+                    for q in c.patterns:
+                        if is_concrete(p) or is_concrete(q) or "!" in (p[0:1], q[0:1]):
+                            continue  # those are names we know
+                        shared = _common_name(p, q)
+                        if shared is not None:
+                            both = p if q in ("*", p) else q if p == "*" else BOTH_AND.format(p=p, q=q)
+                            # a third wildcard can have that one name. So also with nothing and with a lot for anything
+                            for name in dict.fromkeys([shared, shared.replace("\ue000", ""), shared.replace("\ue000", "\ue000" * 8)]):
+                                if name == shared or host_matches([p], name) and host_matches([q], name):
+                                    compare(name, OTHER_NAMES_THAT_MATCH.format(both=both))
+                (all_m, maybe_m), (all_c, maybe_c) = self.says(m), self.says(c)
+                clash = [k for k in all_m if k in maybe_c or k in maybe_m if k in all_c and all_m[k] != all_c[k]]
+                labels = [sorted(all_m[k])[0][0] for k in clash if k != "include"]
+                where = ON_LINE.format(block_label=block_label(c), lineno=self.doc.lineno(c.header)) if c.header else ""
+                if "include" in all_m or "include" in all_c:
+                    maybe[OR_HAS_INCLUDE.format(block_label=block_label(m), where=where)] = None
+                elif labels and not set(clash) & set(maybe_c):
+                    behind.setdefault(INCLUDES_MATCH_THAT_SETS.format(block_label=block_label(m), labels=', '.join(labels)), []).append(where)
+                elif labels:
+                    maybe[ALSO_SETS_ONLY_SSH_KNOWS.format(where=where, labels=', '.join(labels), block_label=block_label(m))] = None
+                asks = {min(k, RIVAL.get(k, k)) for k in match_asks(c.header)} if c.kind == "match" and c.header and c.options else set()
+                looks = [sorted(all_m[k])[0][0] for k in all_m if k in asks]
+                if looks:
+                    maybe[LOOKS_AT_SSH_ONLY_GOES.format(where=where, looks=', '.join(looks), block_label=block_label(m))] = None
+        return out, list(maybe) + [f"{text} {few(who)} {GET if who[1:] else GETS_WORD}." for text, who in behind.items()]
 
 
 # --- ssh commands ---
@@ -6694,8 +7111,6 @@ def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row
 # Turns ssh commands into settings, pasted ones and those in shell history. Never runs or expands anything:
 # what only a shell could fill in gets refused.
 
-PROGRAMS = {  # and their flags that take a value
-    "ssh": "BbcDEeFIiJLlmOoPpQRSWw", "scp": "cDFiJloPSX", "sftp": "BbcDFiJloPRSsX", "ssh-copy-id": "iopFt"}
 _PROGRAM = r"(?:[A-Za-z_]\w*=\S*\s+)*(?:\S*/)?(ssh|scp|sftp|ssh-copy-id|sshpass)\s+"
 # a prompt may come first. Not if it starts with the command already, or a # comment behind it passes for a prompt
 _COMMAND = re.compile(r"\s*(?:(?!" + _PROGRAM + r")(?:(?:[^|;&'\"]{0,80}?[@~:][^|;&'\"]{0,80}?)?[$%>#❯]\s+|➜\s+\S+\s+))?" + _PROGRAM + r"(\S.*)",
@@ -6713,8 +7128,7 @@ _NO_LOGIN = "OQGV"
 _FORWARD_HOST = r"(?:\[[^\]\s]+\]|[^:\s\[\]/]*)"
 _FORWARD = re.compile(rf"((?:{_FORWARD_HOST}:)?[\w-]+|/[^:]+):({_FORWARD_HOST}:[\w-]+|/.+)")
 _LISTEN = re.compile(rf"(?:{_FORWARD_HOST}:)?[\w-]+")
-_IPV6 = r"[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?"
-_BRACKETS = re.compile(rf"\[({_IPV6})\]")
+
 _DEST = re.compile(rf"(?:(?:ssh|sftp|scp)://)?(?:(.+)@)?(?:\[({_IPV6})\]|([\w.%-]+)|({_IPV6}))(?::(\d+))?/?")
 _REMOTE = re.compile(r"(?:sftp|scp)://[^/]+|(?:[^/:]+@)?(?:\[[^\]]+\]|[^/:\[\]@]+)(?=(:|$))")
 # what a shell would replace. A * before a port only looks like a glob, and an IPv6 address like a [set]
@@ -7329,812 +7743,684 @@ def days_ago(when: int) -> str:
     return S_AGO.format(n=n, unit=unit)
 
 
-# --- talking to ssh ---
-
-SSH_TIMEOUT = 5  # CanonicalizeHostname can sit in DNS
-ALIKE = 8  # hosts of the same kind to ask ssh about, see token_hosts()
-AT_ONCE = min(8, max(4, os.cpu_count() or 1))  # ssh and ssh-keygen we run side by side. They may just be waiting
-
-
-class Problem(NamedTuple):
-    """Something ssh rejects about the config."""
-    line: int | None  # None when it's not in the file we checked
-    text: str
-    alias: str | None = None  # the host it showed up for, None if any will do
-
-
-class NotChecked(Exception):
-    """ssh didn't get to judge the config, so it may be fine or not. The message says why."""
-
-
-class NoSsh(NotChecked):
-    """The same, because ssh didn't run or crashed. It may well work the next time."""
-
-
-def ssh_command(alias: str, config: str | None) -> list[str]:
-    """What to run to connect. config is the -F they started us with, if any."""
-    return ["ssh"] + (["-F", config] if config else []) + ["--", alias]
-
-
-NO_SHELL = "/dev/null"
-
-
-def _wanted_commands(err: str) -> bool:
-    """Whether ssh -G stopped at a Match exec it couldn't run without a shell. Before 8.0 or so it said that differently."""
-    return f'Shell "{NO_SHELL}"' in err or bool(re.search("^Unable to execute '.*': Permission denied", err, re.M))
-
-
-def _ssh_g(args: list[str], commands: bool = False, tty: bool = False, more: Mapping[str, str] = {}) -> subprocess.CompletedProcess[str]:
-    """Run ssh -G, which prints settings and never connects. args go after -G.
-
-    commands lets it run Match exec. tty leaves out our -T, which would hide what RequestTTY says.
-    more is for its environment. Raises NotChecked if it takes too long, OSError if it won't start.
-    """
-    # ssh hands Match exec to $SHELL and dies if it can't, so nothing runs even if a file changed after the scan
-    env = {**os.environ, **more, **({} if commands else {"SHELL": NO_SHELL})}
-    # -T or it moans about stdin not being a terminal. It also overrides RequestTTY, tty is for when that matters
-    ssh = subprocess.Popen(["ssh"] + ([] if tty else ["-T"]) + ["-G"] + args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                           stderr=subprocess.PIPE, text=True, errors="replace", env=env)
-    try:
-        out, err = ssh.communicate(timeout=SSH_TIMEOUT)
-    except BaseException as e:
-        ssh.kill()
-        # run() would wait forever here, but stuck in the kernel (dead network drive) even kill -9 has to wait
-        with suppress(subprocess.TimeoutExpired):
-            ssh.wait(1)
-        assert ssh.stdout and ssh.stderr  # we asked for pipes
-        ssh.stdout.close()
-        ssh.stderr.close()
-        if isinstance(e, subprocess.TimeoutExpired):
-            raise NotChecked(SSH_TOOK_TOO_LONG) from None
-        raise
-    # the 9.9 in macOS 15 has no name for yes there. It does for no, so that's what it means
-    out = re.sub("^compression UNKNOWN$", "compression yes", out, flags=re.M)
-    return subprocess.CompletedProcess(ssh.args, ssh.returncode, out, err)
-
-
-def command_lines(docs: Iterable[Document]) -> frozenset[str]:
-    """The lines that can make ssh run a command just from reading them, or read another file that does."""
-    return frozenset(ln.raw.strip() for d in docs for ln in d.lines if ln.key in ("include", "match")
-                     or "match" in re.sub(r"[\"'\\]", "", ln.raw).lower() and ln.kind != "comment")
-
-
-def options_in(docs: Iterable[Document]) -> set[str]:
-    """Every option in there, and "canonical" if there's a Match for that. Those only count once ssh asked DNS."""
-    lines = [ln for d in docs for ln in d.lines]
-    return {ln.key for ln in lines} | {"canonical" for ln in lines if ln.key == "match" and "canonical" in ln.value.lower()}
-
-
-def scan_config(path: str, keys: set[str] | None = None) -> tuple[list[Unread], bool, frozenset[str]]:
-    """Include errors, whether ssh might run commands just reading this, and the command_lines() that's about.
-
-    keys gets the options_in() it, if you want them.
-    """
-    try:
-        with open(path, "rb") as f:
-            doc = Document.from_bytes(f.read())
-    except FileNotFoundError:
-        doc = Document([])
-    sources, errors, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"))
-    if keys is not None:
-        keys.update(options_in([doc] + [s.doc for s in sources]))
-    return errors, has_match_exec(doc, sources) or bool(notes), command_lines([doc] + [s.doc for s in sources])
-
-
-def validate(path: str, alias: str | None, agreed: bool | None = None, out: list[str] | None = None,
-             more: tuple[str, ...] = ()) -> list[Problem]:
-    """ssh -G on a real config, after a new scan. agreed is the user's answer about Match exec, None if never asked.
-
-    No problems means ssh takes it, for alias at least. NotChecked if it never got to look.
-    out gets what ssh printed, if you want it. more is extra arguments.
-    """
-    if agreed is False:
-        raise NotChecked(CHECKING_IS_OFF)
-    try:
-        # includes can change any time, so never trust an older scan
-        written: set[str] = set()
-        errors, risky, _ = scan_config(path, written)
-    except OSError as e:
-        raise NotChecked(CANT_READ_CONFIG.format(strerror=e.strerror)) from None
-    if errors:
-        raise NotChecked(CANT_FOLLOW_INCLUDE.format(errors=errors[0]))
-    if risky and not agreed:
-        raise NotChecked(NEEDS_CONSENT)
-    if not more and written & set(CANONICAL) and "canonical" not in written:
-        more = no_dns(written)  # or a name nobody can look up right now makes it a bad config
-    return _judge(path, alias, agreed, out, more)
-
-
-def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | None = None,
-           more: tuple[str, ...] = ()) -> list[Problem]:
-    """validate() without the scan, for more hosts right after one. The arguments are the same.
-
-    Unless they agreed ssh gets no shell anyway.
-    """
-    try:
-        run = _ssh_g(["-F", path, *more, "--", alias or "sshcfg-check"], commands=bool(agreed), tty=out is not None)
-    except OSError as e:
-        raise NoSsh(SSH_NOT_FOUND if isinstance(e, FileNotFoundError) else CANT_RUN_SSH.format(strerror=e.strerror)) from None
-    if run.returncode < 0:
-        raise NoSsh(SSH_CRASHED_WITH_SIGNAL.format(it=-run.returncode))
-    if run.returncode == 0:
-        if out is not None:
-            out.append(run.stdout)
-        return []
-    if not agreed and _wanted_commands(run.stderr):
-        raise NotChecked(NEEDS_CONSENT)
-    if alias and INVALID_NAME in run.stderr:  # it didn't even look at the config
-        if out is None:
-            return _judge(path, None, agreed, None, more)
-        return [Problem(None, name_refused(alias))]
-    problems, refuses = [], False
-    for text in run.stderr.splitlines():
-        match = re.match(re.escape(path) + r":? line (\d+): (.*)", text)
-        if match and match[2].startswith("RefuseConnection: ") and out is None:
-            refuses = True  # ssh fails on purpose here, that's what the option is for. But it prints no settings
-        elif match:
-            problems.append(Problem(int(match[1]), match[2]))
-        elif re.search(r"expand:? failed$|^invalid environment variable expansion$|^Pseudo-terminal will not be allocated", text):
-            continue  # same error again, less detail, or no error at all
-        elif out is None and text.startswith("jumphost loop via "):
-            refuses = True  # only that one host is out of reach. p has it, and the rest of the config is fine
-        elif out is None and text.lower().startswith("could not resolve hostname"):
-            refuses = True  # that's DNS, not the config
-        elif text.strip() and ": terminating, " not in text:
-            problems.append(Problem(None, text.strip()))
-    return problems or ([] if refuses else [Problem(None, SSH_EXITED_WITH_STATUS.format(returncode=run.returncode))])
-
-
-# ssh -G takes any % in these
-UNEXPANDED = {"identityfile", "certificatefile", "proxycommand", "localcommand", "knownhostscommand", "hostkeyalias"}
-
-
-def find_token(doc: Document, problem: Problem) -> Problem:
-    """ssh gives no line for a bad % or ${}, so look for the one it meant."""
-    token = re.search(r"unknown key (%.)|env var (\$\{.*?\})", problem.text)
-    if problem.line or not token:
-        return problem
-    seen, found = set(), []
-    for block in doc.blocks():
-        for line in block.options if applies(block, problem.alias or "sshcfg-check") else []:
-            if line.key in UNEXPANDED or (line.key in seen and not adds_up(line.key)):
-                continue
-            seen.add(line.key)
-            if (token[1] or token[2]) in line.value.replace("%%", ""):
-                found.append(line)
-    # ssh expands HostName first, and it takes fewer tokens
-    found.sort(key=lambda ln: ln.key != "hostname")
-    return problem._replace(line=doc.lineno(found[0])) if found else problem
-
-
-def token_hosts(docs: Iterable[Document], most: int = sys.maxsize) -> list[str]:
-    """Hosts to ask ssh about for bad % tokens and ${}, those only show up for a host that uses them.
-
-    For a wildcard that's a few it covers, the ones that get to its lines if there are any. Host * needs none, ssh gets
-    to that one for any name. most is how many to take of hosts that are alike: ssh reads the same options with the same
-    tokens for them, in the same order. A thousand times HostName %h.example.com takes it a while.
-    """
-    docs = list(docs)
-    blocks = [b for d in {id(d): d for d in docs}.values() for b in d.blocks() if b.kind == "host"]
-    known = list(dict.fromkeys(p for b in blocks for p in b.patterns if is_concrete(p)))
-    own: dict[str, set[str]] = {n: set() for n in known}  # what each sets under its own name
-    for b in blocks:
-        for p in b.patterns:
-            if p in own:
-                own[p].update(ln.key for ln in b.options)
-    out: dict[str, None] = {}
-    for b in blocks:
-        if b.patterns == ["*"] or not any("%" in ln.value or "${" in ln.value for ln in b.options):
-            continue
-        out.update((p, None) for p in b.patterns if is_concrete(p))
-        if not all(map(is_concrete, b.patterns)):
-            some = [re.sub(r"[*?]", "x", p) for p in b.patterns if not p.startswith("!")]
-            keys = {ln.key for ln in b.options if "%" in ln.value or "${" in ln.value}
-            # a host with its own HostName never gets to the one here, so first those that leave the most to this block
-            covered: list[str] = []
-            free = 0
-            for n in known:
-                if host_matches(b.patterns, n):
-                    covered.append(n)
-                    free += not keys & own[n]
-                    if free == 3:
-                        break  # no need to look at thousands more
-            picked = sorted(covered, key=lambda n: len(keys & own[n]))[:3]
-            for key in keys:
-                if all(key in own[n] for n in picked):
-                    # nobody we took reads that line. A made-up name does, if no host of theirs
-                    picked += [n for n in covered if key not in own[n]][:1] or [n for n in some if host_matches(b.patterns, n)][:1]
-            out.update((n, None) for n in picked)
-    names = [n for n in out if not alias_error(n)]  # or ssh rejects the name, and not the config
-    every = [b for d in {id(d): d for d in docs}.values() for b in d.blocks()]
-    if len(names) <= most or any(b.kind == "match" for b in every):  # one of those can go by anything
-        return names
-    reach, says = Reach(every), {id(b): tuple((ln.key, *([ln.value] if ln.key in ("include", "forkafterauthentication", "sessiontype", "remotecommand") else re.findall(
-        r"%.?|\$\{[^}]*\}?", ln.value))) for ln in b.options) for b in every}
-    alike: Counter[Hashable] = Counter()
-    few = []
-    for name in names:
-        kind = tuple(says[id(b)] for b in reach.blocks(name))
-        alike[kind] += 1
-        few += [name] * (alike[kind] <= most)
-    return few
-
-
-def check_config(path: str, doc: Document, agreed: bool | None = None, also: tuple[str | None, ...] = (),
-                 docs: Iterable[Document] | None = None) -> list[Problem]:
-    """validate() for all hosts that could have trouble of their own. doc is what's in path.
-
-    agreed is as for validate(), also names more to try. docs are all the files ssh gets to read, None to look.
-    NotChecked if ssh can't judge, unless there's already something wrong.
-    """
-    problems = validate(path, None, agreed)
-    if any(p.line for p in problems):
-        return problems  # every host gets the same ones
-    if docs is None:
-        docs = [doc] + [s.doc for s in load_includes(doc, os.path.join(ssh_home(), ".ssh"))[0]]
-    docs = list(docs)
-    names = list(dict.fromkeys(token_hosts(docs, ALIKE) + [a for a in also if a]))
-    written = options_in([doc, *docs])
-    more = no_dns(written) if written & set(CANONICAL) and "canonical" not in written else ()
-    # several at once, unless that would run their Match exec commands on top of each other
-    size, done = 1 if agreed else AT_ONCE, set[str]()
-    hangs = False
-    while names:
-        # here because it's slow to import and most configs don't need it
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(size) as pool:
-            # a batch at a time, so a hung ssh still costs one timeout. map keeps the order
-            for i in range(0, len(names), size):
-                batch = names[i:i + size]
-                try:
-                    for alias, found in zip(batch, pool.map(lambda a: _judge(path, a, agreed, None, more), batch)):
-                        problems += [p._replace(alias=alias) for p in found]
-                except NotChecked:
-                    if not problems:
-                        raise
-                    hangs = True
-                    break  # what we have is enough to refuse it
-        done = {*names, *done}
-        # something's wrong, so now every host that has it
-        names = [n for n in token_hosts(docs) if n not in done] if problems and not hangs else []
-    # hosts can share a bad line, it's still one error
-    unique: dict[tuple[int | None, str], Problem] = {}
-    for p in problems:
-        p = find_token(doc, p)
-        unique.setdefault((p.line, p.text), p)
-    return list(unique.values())
-
-
-def _sample(f: Field) -> str:
-    """A value to try an option with, when all we want to know is whether ssh has it."""
-    # these reject a bare 1, which would hide the options after them
-    odd = {"localforward": "1024 a:1", "setenv": "A=1", "hostkeyalgorithms": "ssh-ed25519",
-           "pubkeyacceptedalgorithms": "ssh-ed25519"}
-    return odd.get(f.key) or (f.choices[0] if f.choices else "yes" if f.type == "bool" else "1")
-
-
-def unsupported(fields: list[Field]) -> set[str]:
-    """Keys of the options this ssh doesn't have. If it can't be asked they pass as supported."""
-    out: set[str] = set()
-    left = list(fields)
-    while left:
-        args = [a for f in left for a in ("-o", f"{f.name}={_sample(f)}")]
-        try:
-            run = _ssh_g(["-F", "/dev/null"] + args + ["--", "sshcfg-check"])
-        except (OSError, NotChecked):
-            break
-        if run.returncode == 0:
-            break
-        # ssh stops at the first one it doesn't know, so drop that and ask again
-        names = {n.lower() for n in re.findall(r"Bad configuration option: (\S+)", run.stderr)}
-        bad = {f.key for f in left} & names
-        if not bad:
-            # some other complaint, split up so it can't hide a bad option
-            half = len(left) // 2
-            return out | unsupported(left[:half]) | unsupported(left[half:]) if half else out
-        out |= bad
-        left = [f for f in left if f.key not in bad]
-    return out
-
-
-def accepted_choices(field: Field) -> list[str]:
-    """Without the ones this ssh is too old for. Slow-ish, so only ask when the menu opens."""
-    out = []
-    for choice in field.choices:
-        try:
-            run = _ssh_g(["-F", "/dev/null", "-o", f"{field.name}={choice}", "--", "sshcfg-check"])
-        except (OSError, NotChecked):
-            return list(field.choices)
-        if "unsupported option" not in run.stderr:
-            out.append(choice)
-    return out
-
-
-@lru_cache(maxsize=None)
-def puts_first() -> bool:
-    """Whether this ssh takes a ^ in front of an algorithm list. 8.0 and older don't."""
-    try:
-        return _ssh_g(["-F", "/dev/null", "-o", "Ciphers=^aes256-ctr", "--", "sshcfg-check"]).returncode == 0
-    except (OSError, NotChecked):
-        return True
-
-
-def fills_setenv() -> bool:
-    """Whether this ssh fills in a % in SetEnv. Older ones pass it on as it is."""
-    try:
-        return "setenv A=%" in _ssh_g(["-F", "/dev/null", "-o", "SetEnv=A=%%", "--", "sshcfg-check"]).stdout.splitlines()
-    except (OSError, NotChecked):
-        return False
-
-
-def ssh_complaints(lines: list[str], temp: Callable[[bytes, str | None], str]) -> list[str]:
-    """What this ssh has against each of these config lines, "" for nothing and UNKNOWN if it can't tell.
-
-    Each line is judged for itself, so they can all set the same option. What ssh gives no line number for, like a bad
-    % token, only shows when there's a single line. temp is Store._temp.
-    Raises NotChecked or OSError like _ssh_g().
-    """
-    out, start = [""] * len(lines), 0
-    while start < len(lines):
-        path = temp("".join(ln + "\n" for ln in lines[start:]).encode("utf-8", "surrogateescape"), None)
-        try:
-            # an address, or CanonicalizeHostname would go and ask DNS
-            run = _ssh_g(["-F", path, "--", "127.0.0.1"])
-        finally:
-            os.unlink(path)
-        said = {int(n): text for n, text in re.findall(re.escape(path) + r":? line (\d+): (.*)", run.stderr)}
-        for n, text in said.items():
-            if not text.startswith("RefuseConnection: "):  # that's just the option at work
-                out[start + n - 1] = UNKNOWN if re.match("Bad configuration option|Unsupported option", text) else text
-        if run.returncode and not said and len(lines) == 1:
-            out[0] = (run.stderr.strip().splitlines() or [SSH_GIVES_NO_REASON])[-1]
-        if not run.returncode or not said or ": terminating, " in run.stderr:
-            break
-        start += max(said)  # some mistakes end it right there, so go on behind that one
-    return out
-
-
-def ssh_algorithms(key: str) -> tuple[list[str], list[str]]:
-    """The algorithms this ssh knows for an option in ALGORITHMS, and its built-in list. Empty if it won't say."""
-    try:
-        run = _ssh_g(["-F", "/dev/null", "--", "127.0.0.1"])
-        own = next((ln.split()[1].split(",") for ln in run.stdout.splitlines() if len(ln.split()) == 2
-                    and RENAMED.get(ln.split()[0].lower(), ln.split()[0].lower()) == key), [])
-        for query in ALGORITHMS[key].queries:
-            asked = subprocess.run(["ssh", "-Q", query], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                   errors="replace", timeout=SSH_TIMEOUT)
-            known = asked.stdout.split()
-            if asked.returncode == 0 and known:
-                return list(dict.fromkeys(known + own)), own  # old ones leave some out
-    except (OSError, NotChecked, subprocess.TimeoutExpired):
-        pass
-    return [], []
-
-
-def option_hint(name: str) -> str | None:
-    """A message if ssh doesn't know this option. None if it does, or we couldn't ask."""
-    try:
-        run = _ssh_g(["-F", "/dev/null", "-o", f"{name}=1", "--", "sshcfg-check"])
-    except (OSError, NotChecked):
-        return None
-    if "Bad configuration option" not in run.stderr:
-        return None
-    want = name.lower()
-    ours = FIELD.get(want) or MORE.get(want)
-    if ours:
-        if want.startswith("gssapi"):
-            return YOUR_SSH_DOESNT_HAVE_ONES.format(name=ours.name)
-        if want in ("applemultipath", "usekeychain"):
-            return YOUR_SSH_DOESNT_HAVE.format(name=ours.name)
-        old = next((k for k, new in RENAMED.items() if new == want), "")
-        return YOUR_SSH_IS_TOO_OLD.format(name=ours.name) + (IT_MAY_KNOW.format(old=old) if old else "")
-    near = [f.name for f in FIELDS if want in f.key or want in f.label.lower()]
-    near = near or [(FIELD.get(k) or MORE[k]).name for k in difflib.get_close_matches(want, [*FIELD, *MORE], 1)]
-    return SSH_HAS_NO_OPTION_CALLED.format(name=name) + (DID_YOU_MEAN.format(near=near[0]) if near else "")
-
-
-def add_values(key: str, own: list[str], more: list[str]) -> list[str]:
-    """own with more behind it. A variable takes the place of the one with its name, ssh only sends the first."""
-    if key.lower() == "setenv":
-        names = {v.partition("=")[0] for v in more}
-        own = [v for v in own if v.partition("=")[0] not in names]
-    return own + list(dict.fromkeys(v for v in more if v not in own))
-
-
-# case matters. The last two only do something with Kerberos, and in some ssh
-METHODS = ("publickey", "keyboard-interactive", "password", "hostbased", "none", "gssapi-with-mic", "gssapi-keyex")
-
-
-def check_value(key: str, value: str) -> str | None:
-    """What's wrong with a value that ssh -G lets through but can't work. None if it's fine."""
-    if "\n" in value or "\r" in value:
-        return CANT_CONTAIN_LINE_BREAK
-    if option_key(key) in EQUALS_KEYS and value.startswith("="):
-        return CANT_START_WITH_SSH_WOULD
-    if key.lower() in ("hostname", "user") and value:
-        if value.startswith("-"):
-            return CANT_START
-        if key.lower() == "hostname" and re.search(r"\s", value):
-            return CANT_CONTAIN_SPACES
-        if re.search(r"[^\S ]|\s-", value):  # some systems have users with a space
-            return CANT_CONTAIN_THAT_KIND
-        if key.lower() == "hostname" and _BRACKETS.fullmatch(value):
-            return GOES_WITHOUT_BRACKETS_HERE
-        if key.lower() == "hostname" and "://" in value:
-            return IS_JUST_SERVERS_NAME
-        if key.lower() == "hostname" and "@" in value:
-            return IS_JUST_ADDRESS_PART_BEFORE
-        # ssh refuses these on its command line, but takes them from the config and may hand them to a shell
-        odd = re.search(r"['`\";&<>|(){}]|\\$", re.sub(r"\$\{\w+\}", "", value)) if key.lower() == "user" else None
-        if odd:
-            return CANT_CONTAIN.format(odd=odd[0])
-    if key.lower() == "preferredauthentications" and re.search(r"\s", value):
-        return CANT_CONTAIN_SPACES_SSH_WOULD
-    if key.lower() == "preferredauthentications":
-        methods = [m for m in value.split(",") if m]
-        if methods and not set(methods) & set(METHODS):  # it skips the ones it doesn't know, so one good one is enough
-            odd_one = methods[0]
-            near = [m for m in METHODS if m.startswith(odd_one.lower())] or \
-                difflib.get_close_matches(odd_one.lower(), METHODS, 1, .5)
-            return CANT_HAVE_SSH.format(odd_one=odd_one) + (CALLS_IT.format(near=near[0]) if near else KNOWS_NO_SUCH_METHOD)
-    if key.lower() in ("controlpath", "userknownhostsfile"):
-        bare = re.match(r"\$(\w+)", value)  # further in it's odd, but it works
-        if bare and not os.path.exists(os.path.expanduser(value)):
-            return CANT_HAVE_SSH_ONLY_FILLS.format(bare=bare[1], bare2=bare[1])
-    if key.lower() == "sendenv":
-        if value.lstrip("-").startswith("$"):
-            return TAKES_JUST_NAMES_WITHOUT.format(sub=re.sub('[${}]', '', value))
-        if "," in value:
-            return TAKES_NAMES_WITH_SPACES.format(filter=' '.join(filter(None, value.split(','))))
-    if key.lower() == "setenv":
-        name = value.partition("=")[0]
-        if name.startswith("export "):
-            return GOES_WITHOUT_EXPORT_JUST_NAME
-        if name.startswith("$"):
-            return GOES_WITHOUT_JUST_NAME_VALUE
-    return None
-
-
-# --- what ssh ends up with ---
-#
-# ssh -G gives the values, but not where they come from. So we walk the files ourselves for that,
-# hand ssh just the lines we think count, and only name one if ssh gets to the same value with it.
-
-class Rejected(Exception):
-    """ssh won't take the config. Carries the Problem."""
-
-
-class Origin(NamedTuple):
-    """Where a setting comes from."""
-    path: str | None  # None for the file we're editing
-    block: Block
-    lineno: int  # in path, from 1
-    line: Line
-
-
-class Hop(NamedTuple):
-    """One stop on the way to a host."""
+# --- keys and users ---
+
+class Key(NamedTuple):
+    """A private key somebody can pick."""
+    path: str
     name: str
-    user: str
-    address: str  # empty if we couldn't ask
-    port: str
-    owner: str  # whose settings put it in the chain
-    command: str  # the proxy command it needs itself
-    circle: bool
+    info: str  # type and fingerprint, empty if it's an old format without a .pub
 
 
-class Setting(NamedTuple):
-    """One value ssh ends up with. An option with several has one of these for each."""
-    key: str
-    value: str
-    origin: Origin | None  # None if no line sets it, or we can't tell which
-    default: list[str] | None  # what ssh does by itself, None if it is just that
-
-
-class Effective(NamedTuple):
-    """All that ssh would do for one name."""
-    name: str  # as asked, can have a user@
-    values: dict[str, list[str]]  # what ssh -G says, by lowercase option
-    settings: list[Setting]  # the same with origins, and what ssh -G keeps quiet about
-    hops: list[Hop]  # nearest first
-    lookup: Origin | None  # the line that makes ssh ask DNS for the name first
-    unread: str  # system-wide config we had to leave out
-    unsure: bool  # there's an Include only ssh can follow
-
-
-CANONICAL = {"canonicalizehostname": "CanonicalizeHostname=no",
-             "canonicalizepermittedcnames": "CanonicalizePermittedCNAMEs=none"}
-
-
-@lru_cache(maxsize=None)
-def _takes_no_cnames() -> bool:
-    """Whether CanonicalizePermittedCNAMEs can be none. Not before OpenSSH 8.8 or so."""
+def _key_info(path: str) -> str:
+    """Type and fingerprint of a private key, from its .pub if it doesn't say itself. Empty if neither helps."""
+    pub = path + ".pub"
+    own = public_inside(path) or load_public(pub)
+    if own and not own.certificate:  # nearly all of them, and one ssh-keygen each takes seconds with hundreds
+        return f"{own.kind.split()[0]} {own.print}"
+    if not os.path.isfile(pub):
+        return ""
     try:
-        return _ssh_g(["-F", "/dev/null", "-o", CANONICAL["canonicalizepermittedcnames"], "--", "sshcfg-check"]).returncode == 0
-    except (OSError, NotChecked):
+        out = subprocess.run(["ssh-keygen", "-lf", pub], stdin=subprocess.DEVNULL, capture_output=True,
+                             text=True, errors="replace", timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    # bits, fingerprint, comment, (TYPE)
+    words = out.stdout.split()
+    return f"{words[-1].strip('()')} {words[1]}" if out.returncode == 0 and len(words) > 2 else ""
+
+
+def find_keys(ssh_dir: str) -> list[Key]:
+    """The private keys in a folder, sorted by name. Goes by what's in the file, any name will do."""
+    keys = []
+    with suppress(OSError):  # not there, or not ours to look at
+        keys = [(path, name) for name in sorted(os.listdir(ssh_dir)) for path in [os.path.join(ssh_dir, name)]
+                if KEY_HEADER.match(key_head(path))]
+    if not keys:
+        return []
+    # here because it's slow to import. One ssh-keygen per key adds up, so run several at once
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(AT_ONCE) as pool:
+        infos = pool.map(lambda k: _key_info(k[0]), keys)
+        return [Key(path, name, info) for (path, name), info in zip(keys, infos)]
+
+
+def key_missing(value: str) -> bool:
+    """True if a key's path leads nowhere. False also when we can't tell."""
+    # can't tell without ssh filling these in
+    if value.lower() == "none" or "%" in value or "${" in value:
         return False
+    return not os.path.exists(os.path.expanduser(value))
 
 
-def no_dns(written: Container[str]) -> tuple[str, ...]:
-    """Arguments that keep ssh -G from asking DNS, nobody expects that from just looking.
-
-    written are the options in the config. An old ssh may still ask if CanonicalizePermittedCNAMEs is one.
-    """
-    keys = ["canonicalizehostname"]
-    if "canonicalizepermittedcnames" in written and _takes_no_cnames():
-        keys.append("canonicalizepermittedcnames")
-    return tuple(a for k in keys for a in ("-o", CANONICAL[k]))
+_NOT_KEYS = {"config", "known_hosts", "known_hosts2", "authorized_keys", "authorized_keys2", "environment", "rc"}
+_STANDARD_KEYS = ["id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"]  # ssh tries these on its own
 
 
-def system_config() -> str | None:
-    """The one ssh reads after ~/.ssh/config, and doesn't with -F."""
-    prefix = os.path.dirname(os.path.dirname(shutil.which("ssh") or ""))
-    if prefix not in ("", "/", "/usr") and os.path.isdir(os.path.join(prefix, "etc/ssh")):  # homebrew and such
-        places = [os.path.join(prefix, "etc/ssh/ssh_config")]
-    else:
-        places = ["/etc/ssh/ssh_config", "/usr/etc/ssh/ssh_config"]
-    return next((p for p in places if os.path.isfile(p)), None)
-
-
-def with_system(doc: Document, path: str, ssh_dir: str) -> Document | None:
-    """doc with the system-wide config behind it. None if we can't read that one safely.
-
-    path is the system-wide one. ssh_dir is as for load_includes().
-    """
-    extra = Document.from_bytes(f"Host *\nInclude {quote_arg(path)}\n".encode("utf-8", "surrogateescape"))
-    sources, errors, notes = load_includes(extra, ssh_dir)
-    # nobody was asked about its Match exec. And relative paths mean another folder in there
-    if errors or notes or has_match_exec(extra, sources) or any(
-            not a.startswith("/") for s in sources for ln in s.doc.lines if ln.key == "include"
-            for a in split_args(ln.value)):
-        return None
-    lines = list(doc.lines)
-    if lines and not lines[-1].eol.endswith("\n"):
-        lines[-1] = parse_line(lines[-1].raw.rstrip("\r\n") + "\n")
-    return Document(lines + extra.lines)
-
-
-def reach(doc: Document, sources: list[Source], name: str) -> list[tuple[Origin, bool]]:
-    """Every line that counts for name, in the order ssh reads them. False for the ones a Match decides on."""
-    pulled = pulled_in(sources)
-    out: list[tuple[Origin, bool]] = []
-
-    def walk(current: Document, path: str | None, sure: bool) -> None:
-        """Collect the lines that apply in one file, going into its includes where they stand.
-
-        path is None for the config itself. sure is False below a Match, where only ssh knows if it applies.
-        """
-        linenos = {id(ln): n for n, ln in enumerate(current.lines, 1)}
-        for block in current.blocks():
-            if block.kind == "host" and not host_matches(block.patterns, name):
-                continue
-            certain = sure and block.kind != "match"
-            for line in block.options:
-                if line.key == "include":
-                    for s in pulled.get(id(line), []):
-                        walk(s.doc, s.path, certain)
-                else:
-                    out.append((Origin(path, block, linenos[id(line)], line), certain))
-
-    walk(doc, None, True)
-    return out
-
-
-def _read_g(text: str) -> dict[str, list[str]]:
-    """What ssh -G printed, by lowercase option. Minus host, that's only the name we gave it."""
-    out: dict[str, list[str]] = {}
-    for line in text.split("\n"):
-        key, _, value = line.partition(" ")
-        if key and key != "host":
-            out.setdefault(key.lower(), []).append(value)
-    # it prints a LocalForward to a socket file a second time, as a DynamicForward that isn't there
-    for value in out.get("localforward", []):
-        # anywhere else it leads to is in brackets. And a path can have spaces
-        fake = next((v for v in out.get("dynamicforward", []) if value.startswith(v + " ") and value[len(v) + 1:][:1] != "["), None)
-        if fake is not None:
-            out["dynamicforward"].remove(fake)
-    if out.get("dynamicforward") == []:
-        del out["dynamicforward"]
-    return out
-
-
-def _origins(lines: list[tuple[Origin, bool]], values: dict[str, list[str]], name: str,
-             more: tuple[str, ...]) -> dict[str, list[Origin | None]]:
-    """Which line each value comes from, None where we can't be sure.
-
-    lines are the ones that count for name, in ssh's order, and whether each is certain to. values is what ssh -G says.
-    more is extra arguments for asking it again.
-    """
-    sure: dict[str, list[Origin]] = {}
-    seen: dict[str, Line] = {}
-    for origin, certain in lines:
-        key = RENAMED.get(origin.line.key, origin.line.key)
-        if not beats(origin.line, origin.line):
-            continue
-        group = min(key, RIVAL.get(key, key))
-        if adds_up(key):
-            if certain:
-                sure.setdefault(key, []).append(origin)
-        elif group not in seen:
-            seen[group] = origin.line
-            if certain:
-                sure[key] = [origin]
-        elif not beats(seen[group], origin.line):
-            sure.pop(key, None)  # both have a say
-    args = [a for o, certain in lines if certain and o.line.key != "ignoreunknown"
-            for a in ("-o", f"{o.line.keyword} {o.line.value}")]
-    try:
-        run = _ssh_g(["-F", "/dev/null", *more, "-o", "IgnoreUnknown=*", *args, "--", name], tty=True)
-    except (OSError, ValueError, NotChecked):  # ValueError is a NUL in some value
-        return {}
-    alone = _read_g(run.stdout) if run.returncode == 0 else {}
-    found: dict[str, list[Origin | None]] = {}
-    for key, got in values.items():
-        mine = sure.get(key, [])
-        if len(mine) > len(got):  # ssh drops a line that's there twice
-            once: dict[str, Origin] = {}
-            for o in mine:
-                once.setdefault(" ".join(split_args(o.line.value)), o)
-            mine = list(once.values())
-        if key == "ignoreunknown" and mine and split_args(mine[0].line.value)[:1] == got:
-            found[key] = [mine[0]]  # we had to ask with our own
-            continue
-        here: list[Origin | None] = []
-        for n, value in enumerate(got):
-            if not mine or value not in alone.get(key, []) or (not adds_up(key) and alone[key] != got):
-                here.append(None)
-            elif not adds_up(key):
-                here.append(mine[0])
-            else:
-                named = [o for o in mine if value in split_args(o.line.value)]
-                # the second time ssh lists a value it's from the next line that has it
-                named = named[min(got[:n].count(value), len(named) - 1):]
-                # ssh rewrites forwards, so those only go by position
-                here.append(named[0] if named else mine[n] if len(mine) == len(got) and alone[key] == got else None)
-        found[key] = here
+def key_types() -> list[KeyType]:
+    """The ones the ssh-keygen here can make, best first. Asking makes no key and touches no hardware."""
+    def known(kind: KeyType) -> bool:
+        """Whether ssh-keygen knows it. No if it won't say."""
+        try:
+            out = subprocess.run(["ssh-keygen", "-q", *kind.args[:2], *kind.probe, "-N", "", "-f", "/dev/null/x"],
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+        return kind.sign in out.stderr
+    found = [k for k in KEY_TYPES if not k.sign or known(k)]
+    if any(k.sign == "FIDO" for k in found) and not os.environ.get("SSH_SK_PROVIDER"):
+        # Apple's knows the types but can't talk to the hardware without an extra library
+        try:
+            if "$SSH_SK_PROVIDER" in _ssh_g(["-F", "/dev/null", "--", "sshcfg-check"]).stdout:
+                found = [k for k in found if k.sign != "FIDO"]
+        except (OSError, NotChecked):
+            pass
     return found
 
 
-def goes_around(hop: Hop) -> str:
-    """What to say about the hop that closes a circle."""
-    return IS_REACHED_THROUGH_WHICH.format(owner=hop.owner, name=hop.name)
+def key_taken(path: str) -> str:
+    """The file that's in the way of a new key, empty if none is. ssh-keygen overwrites a .pub without asking."""
+    return next((p for p in (path, path + ".pub") if os.path.lexists(p)), "")
 
 
-def _next_stop(got: dict[str, list[str]]) -> tuple[str, bool]:
-    """What ssh goes through next, as in a ProxyJump, and whether that's another ssh started by a ProxyCommand.
-
-    got is what ssh -G says. Empty if it goes directly, or by something we can't follow.
-    """
-    jump, command = (got.get(k, [""])[0] for k in ("proxyjump", "proxycommand"))
-    if jump and jump.lower() != "none":
-        return unquoted(jump), False
-    at = command_hop(command)
-    if not at or "%" in command[at[0]:at[1]] or re.search(r"\s-\w*J|proxy(jump|command)", command, re.IGNORECASE):
-        return "", False  # with its own way there it doesn't go by the config
-    return command[at[0]:at[1]], True
+def suggest_key_name(name: str) -> str:
+    """A file name in ~/.ssh nobody uses yet, from an alias or whatever the key is for."""
+    name = re.sub(r"[^A-Za-z0-9_-]+", "-", name)[:40].strip("-") or "key"
+    name = name if name.startswith("id_") else "id_" + name
+    folder = os.path.expanduser("~/.ssh")
+    return next(n for n in chain([name], (f"{name}_{i}" for i in count(2))) if not key_taken(os.path.join(folder, n)))
 
 
-def jump_chain(values: dict[str, list[str]], name: str,
-               ask: Callable[[str, tuple[str, ...]], dict[str, list[str]]]) -> list[Hop]:
-    """Everything between here and name, nearest first. ask(host, args) gives a hop's own settings.
-
-    values is what ssh -G says about name. An ssh in a ProxyCommand ends the chain, we only go on to see if it closes
-    a circle.
-    """
-    chain: list[Hop] = []
-    owner, followed = name, {name.rpartition("@")[2]}
-    value, hidden = _next_stop(values)
-    while value:
-        new = []
-        for n, part in enumerate(value.split(",")):
-            m = _HOP.fullmatch(part)
-            host = m[3].strip("[]") if m else ""
-            user, port = ((m[2] or "")[:-1], (m[4] or "").strip(":/")) if m else ("", "")
-            more = (("-l", user) if user else ()) + (("-p", port) if port else ())
-            if n:  # ssh only reaches the first one by its own rules, the rest go through the one before
-                more += ("-o", "ProxyCommand=none")  # see way_options()
-            got = ask(host, more) if host else {}
-            user, address, port = (got.get(k, [d])[0] for k, d in (("user", user), ("hostname", ""), ("port", port)))
-            new.append((Hop(host or part, user, address, port, owner, got.get("proxycommand", [""])[0], "loop" in got), got))
-        first, got = new[0]
-        value, command = _next_stop(got)
-        circle = first.name in followed and bool(value)  # else it ends there
-        if not hidden or circle:
-            chain = [first._replace(circle=first.circle or circle), *(hop for hop, _ in new[1:])] + chain
-        if circle:
-            break
-        followed.add(first.name)
-        owner, hidden = first.name, hidden or command
-    return chain
+def new_key_path(text: str) -> str:
+    """The full path for the file name they gave, in ~/.ssh unless it has a folder. ValueError if it's no good."""
+    path = os.path.join(os.path.expanduser("~/.ssh"), os.path.expanduser(text) if "/" in text else text)
+    if not text or os.path.basename(text) in ("", ".", "..") or os.path.isdir(path):
+        raise ValueError(THATS_FOLDER_ADD_FILE_NAME if text else KEY_NEEDS_FILE_NAME)
+    path = os.path.normpath(path)
+    name = os.path.basename(path)
+    if name.endswith(".pub"):
+        raise ValueError(LEAVE_OFF_PUB_SSH_KEYGEN)
+    odd = re.search(r"[%$\"'\\]", tilde(path))
+    if odd:
+        raise ValueError(NAME_CANT_CONTAIN_THAT_MEANS.format(odd=odd[0]))
+    if name.lower() in _NOT_KEYS:
+        raise ValueError(SSH_USES_NAME_FOR_SOMETHING.format(name=name))
+    if len(os.fsencode(name)) > 200:
+        raise ValueError(THAT_NAME_IS_TOO_LONG)
+    return path
 
 
-def effective(path: str, doc: Document, name: str, agreed: bool | None = None, unread: str = "",
-              read: Callable[[str], Document] = read_document) -> Effective:
-    """What ssh would do with name, by its own account. doc is what's in path. Raises Rejected or NotChecked.
-
-    agreed is as for validate(). unread is a system-wide config that path leaves out, to mention it. read is as for
-    load_includes().
-    """
-    sources, _, notes = load_includes(doc, os.path.join(ssh_home(), ".ssh"), read)
-    host = name.rpartition("@")[2]
-    lines = reach(doc, sources, host)
-    written = {ln.key for d in [doc] + [s.doc for s in sources] for ln in d.lines}
-    more = no_dns(written) if notes or written & set(CANONICAL) else ()
-    lookup = next((o for o, _ in lines if o.line.key in CANONICAL
-                   and (split_args(o.line.value) or ["no"])[0].lower() not in ("no", "false", "none")), None)
-
-    out: list[str] = []
-    problems = validate(path, name, agreed, out, more)
-    if problems:
-        raise Rejected(problems[0])
-    values = _read_g(out[0])
-    # after a no, ssh -G still shows a later line's path, see beats(). Lines a Match decides on are anybody's guess
-    agent = next((o.line for o, sure in lines if sure and o.line.key == "forwardagent"), None)
-    if agent and [w.lower() for w in split_args(agent.value)] in (["no"], ["false"]) \
-            and values.get("forwardagent") not in (["yes"], ["no"]):
-        values["forwardagent"] = ["no"]
+def known_users(doc: Document, sources: list[Source]) -> list[str]:
+    """Every User in the config, then their own name here. To pick from."""
+    users = [v for d in [doc] + [s.doc for s in sources]
+             for b in d.blocks() for v in get_values(b, "user")]
     try:
-        defaults = _read_g(_ssh_g(["-F", "/dev/null", "--", host], tty=True).stdout)
-    except OSError as e:
-        raise NotChecked(CANT_RUN_SSH.format(strerror=e.strerror)) from None
-    if more:
-        for key in CANONICAL:  # these are our own answers, the config's show up below
-            values.pop(key, None)
-            defaults.pop(key, None)
-    for key in defaults:
-        values.setdefault(key, ["none"])
-    origins = {} if notes else _origins(lines, values, name, more)
-    settings = []
-    for key, got in values.items():
-        usual = defaults.get(key, [])
-        settings += [Setting(key, v, o, None if got == usual else usual)
-                     for v, o in zip(got, origins.get(key) or [None] * len(got))]
-    # ssh -G keeps quiet about a few, like UseKeychain, and about a none
-    settled: set[str] = set()
-    for origin, certain in lines:
-        key = RENAMED.get(origin.line.key, origin.line.key)
-        if key in settled:
-            continue
-        if certain and origin.line.value.lower() == "none":
-            settled.add(key)
-        if key not in values and not adds_up(key) and key not in RIVAL and certain and not notes \
-                and origin.line.value.lower() != "none" and all(s.key != key for s in settings):
-            settings.append(Setting(key, origin.line.value, origin, []))
+        users.append(getpass.getuser())
+    except (KeyError, OSError):
+        pass
+    return list(dict.fromkeys(users))
 
-    stuck = False
 
-    def ask(hop: str, args: tuple[str, ...]) -> dict[str, list[str]]:
-        """A hop's settings. Empty if ssh won't say, just a loop key if it jumps through itself."""
-        nonlocal stuck
-        out: list[str] = []
+# --- key files ---
+#
+# What the keys screen knows. A key in ssh's own format has its public half in the clear, so the fingerprint comes
+# from the key itself, and from the .pub for the old formats. Whether there's a passphrase is in the first 100 bytes,
+# or the 100 where the key starts if there's something on top of it: those say what cipher it's locked with.
+
+KEY_NAMES = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA", "sk-ssh-ed25519@openssh.com": "ED25519-SK",
+             "sk-ecdsa-sha2-nistp256@openssh.com": "ECDSA-SK"}
+KEY_HEADER = re.compile(rb"-----BEGIN ((?:[A-Z0-9]+ )*)PRIVATE KEY-----\s*")
+# openssl puts curve parameters or a description on top. ssh skips that, but not in its own format
+_LATE_HEADER = re.compile(rb"^-----BEGIN (?!OPENSSH )(?:[A-Z0-9]+ )*PRIVATE KEY-----\s*(?:Proc-Type:|[\w+/=]{40,}\s*$)",
+                          re.M | re.A)  # notes about keys can have the header too
+
+
+class PublicKey(NamedTuple):
+    """The public half of a key, from the key itself, a .pub file or the agent."""
+    kind: str  # ED25519 256, or ED25519-CERT 256
+    print: str  # SHA256:... like ssh-keygen shows it. A certificate has the one of its key
+    comment: str
+    text: str  # type and base64, what two copies of a key have in common
+
+    @property
+    def certificate(self) -> bool:
+        """Whether it's one signed by a CA. The agent lists those next to their key."""
+        return "-cert-v0" in self.text.partition(" ")[0]
+
+
+# how many parts a public key is made of, its type included
+_KEY_PARTS = {"ssh-ed25519": 2, "ssh-rsa": 3, "ssh-dss": 5, "sk-ssh-ed25519@openssh.com": 3, "sk-ecdsa-sha2-nistp256@openssh.com": 4,
+              **{f"ecdsa-sha2-nistp{n}": 3 for n in (256, 384, 521)}}
+
+
+def key_parts(blob: bytes) -> list[bytes]:
+    """What a public key consists of, the type first. Empty if it got cut off or there's more behind it.
+
+    A certificate has plain numbers in between, so there it's only good for the parts up to the key.
+    """
+    parts, at = [], 0  # each has its length in front
+    while at + 4 <= len(blob):
+        size = int.from_bytes(blob[at:at + 4], "big")
+        parts.append(blob[at + 4:at + 4 + size])
+        at += 4 + size
+    if parts and b"-cert-v0" in parts[0]:
+        return parts
+    whole = at == len(blob) and parts and _KEY_PARTS.get(parts[0].decode("ascii", "replace"), len(parts)) == len(parts)
+    return parts if whole else []
+
+
+def read_public(line: str) -> PublicKey | None:
+    """A line like the one in a .pub file. None if it isn't one."""
+    name, data, comment = (line.split(None, 2) + ["", "", ""])[:3]  # ssh is fine with tabs too
+    try:
+        blob = base64.b64decode(data, validate=True)
+    except (binascii.Error, ValueError):
+        return None
+    parts = key_parts(blob)
+    if len(parts) < 2 or parts[0] != name.encode("utf-8", "replace"):
+        return None
+    plain, signed = name, ""
+    if b"-cert-v0" in parts[0]:
+        # ssh-keygen shows the size and fingerprint of the key it's for. That one's parts come behind something random
+        own = re.sub(r"-cert-v\d+@openssh\.com$", "@openssh.com" if name.startswith("sk-") else "", name)
+        count = _KEY_PARTS.get(own, len(parts))
+        if count < len(parts):
+            plain, signed, parts = own, "-CERT", [own.encode()] + parts[2:count + 1]
+            blob = b"".join(len(p).to_bytes(4, "big") + p for p in parts)
+    # the number that makes an RSA key is the third part, DSA has it second
+    number = parts[2] if plain == "ssh-rsa" and len(parts) > 2 else parts[1] if plain == "ssh-dss" else b""
+    curve = re.search(r"nistp(\d+)", plain)
+    bits = int.from_bytes(number, "big").bit_length() or int(curve[1] if curve else 256)
+    kind = KEY_NAMES.get(plain) or ("ECDSA" if curve else plain)
+    digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
+    return PublicKey(f"{kind}{signed} {bits}", f"SHA256:{digest}", comment.strip(), f"{name} {data}")
+
+
+def signed_for(cert: PublicKey | None, key: PublicKey | None) -> bool:
+    """Whether a certificate is for this key."""
+    if not cert or not key or not cert.certificate:
+        return False
+    whole, plain = (base64.b64decode(k.text.partition(" ")[2]) for k in (cert, key))
+
+    def skip(blob: bytes, n: int) -> bytes:
+        """The rest without the first n parts, each has its length in front."""
+        for _ in range(n):
+            blob = blob[4 + int.from_bytes(blob[:4], "big"):]
+        return blob
+    # it has the key's own numbers in it, behind its type and something random
+    return cert.text.partition("-cert-v0")[0] == key.text.partition(" ")[0].partition("@")[0] and \
+        skip(whole, 2).startswith(skip(plain, 1))
+
+
+def load_public(path: str) -> PublicKey | None:
+    """What's in a .pub file. None if it's missing, unreadable or something else."""
+    if not os.path.isfile(path):  # opening a fifo would hang
+        return None
+    try:
+        with open(path, "rb") as f:
+            lines = f.read(1 << 16).decode("utf-8", "replace").split("\n")
+        return read_public(next((ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#")), ""))
+    except OSError:
+        return None
+
+
+def key_head(path: str) -> bytes:
+    """The first bytes of a private key, from where it starts. Of any other file just the first ones.
+
+    Empty if there's no reading it.
+    """
+    if not os.path.isfile(path):  # opening a fifo would hang
+        return b""
+    try:
+        with open(path, "rb", buffering=0) as f:
+            head = f.read(100)
+            if KEY_HEADER.match(head):
+                return head
+            more = head + f.read(1 << 13)
+    except OSError:
+        return b""
+    late = _LATE_HEADER.search(more)
+    return more[late.start():][:100] if late else head
+
+
+def public_inside(path: str) -> PublicKey | None:
+    """The public half of a private key, from the key itself. Works for locked ones too.
+
+    A .pub can be a copy of the wrong one, this can't. None if it's in one of the old formats, those don't have it.
+    """
+    if not os.path.isfile(path):  # opening a fifo would hang
+        return None
+    try:
+        with open(path, "rb", buffering=0) as f:
+            text = f.read(1 << 14)
+    except OSError:
+        return None
+    found = re.search(rb"^-----BEGIN OPENSSH PRIVATE KEY-----\s+([\w+/=\s]+)", text, re.M | re.A)
+    body = re.sub(rb"\s", b"", found[1]) if found else b""
+    try:
+        data = base64.b64decode(body[:len(body) // 4 * 4])
+    except (binascii.Error, ValueError):
+        return None
+    if not data.startswith(b"openssh-key-v1\0"):
+        return None
+    at, parts = 15, []
+    for n in range(4):  # cipher, kdf, its options, then how many keys there are and the first one
+        at += 4 * (n == 3)
+        size = int.from_bytes(data[at:at + 4], "big")
+        parts.append(data[at + 4:at + 4 + size])
+        at += 4 + size
+    if at > len(data):
+        return None
+    name = (key_parts(parts[3]) or [b""])[0].decode("ascii", "replace")
+    return read_public(f"{name} {base64.b64encode(parts[3]).decode()}")
+
+
+def public_of(path: str) -> PublicKey | None:
+    """public_inside(), and for the old formats what ssh-keygen works out. None if one of those is locked."""
+    own = public_inside(path)
+    if own or not KEY_HEADER.match(key_head(path)):
+        return own
+    try:
+        out = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", path], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             errors="replace", timeout=5)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+    return read_public(out.stdout.strip()) if out.returncode == 0 else None
+
+
+def strangers(pub: PublicKey | None, own: PublicKey | None) -> bool:
+    """Whether a .pub is from another key than its own. A certificate for it is fine there too."""
+    return bool(pub and own and pub.text != own.text and not signed_for(pub, own))
+
+
+def key_damage(path: str, head: bytes) -> str:
+    """What copying did to a private key that keeps ssh from reading it. Empty if we see nothing. head is key_head()'s.
+
+    Only looks at the end, and never keeps anything of it.
+    """
+    if not KEY_HEADER.match(head):
+        return ""
+    if re.match(rb"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[ \t]*[\w+/]", head):
+        return ITS_ALL_ON_ONE_LINE
+    with suppress(OSError), open(path, "rb", buffering=0) as f:
+        size = os.fstat(f.fileno()).st_size
+        f.seek(-min(1 << 16, size), os.SEEK_END)
+        if size < 1 << 16 and not re.search(rb"-----END [A-Z0-9 ]*-----", f.read(1 << 16)):  # a certificate or anything else behind it is fine
+            return IT_GOT_CUT_OFF_LINE
+    if not head.startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"):
+        return ""  # others put up with the rest
+    if b"\r" in head:
+        return IT_HAS_WINDOWS_LINE_ENDS.format(path=_shell(tilde(path)))
+    with suppress(OSError), open(path, "rb", buffering=0) as f:
+        end = b"-----END OPENSSH PRIVATE KEY-----"
+        f.seek(-min(200, os.fstat(f.fileno()).st_size), os.SEEK_END)
+        after = f.read(200).partition(end)
+        if after[1] and re.match(rb"[ \t]", after[2]):
+            return THERES_SPACE_BEHIND_ITS_LAST
+        if after[1] and not after[2]:  # anything behind it is fine with ssh
+            return LINE_BREAK_AT_END.format(path=_shell(tilde(path)))
+    return ""
+
+
+def has_passphrase(head: bytes) -> bool | None:
+    """Whether a private key is locked, going by key_head(). None if that doesn't say."""
+    found = KEY_HEADER.match(head)
+    if not found:
+        return None
+    kind, rest = found[1].strip(), head[found.end():]
+    if kind == b"ENCRYPTED":
+        return True
+    if not kind:
+        return False  # the locked kind has another header
+    if kind != b"OPENSSH":
+        return rest.startswith(b"Proc-Type: 4,ENCRYPTED") if len(rest) >= 22 else None
+    text = re.sub(rb"\s", b"", rest)
+    try:
+        data = base64.b64decode(text[:len(text) // 4 * 4])
+    except (binascii.Error, ValueError):
+        return None
+    # a magic word, then the cipher with its length in front
+    size = int.from_bytes(data[15:19], "big")
+    if not data.startswith(b"openssh-key-v1\0") or len(data) < 19 + size:
+        return None
+    return data[19:19 + size] != b"none"
+
+
+def agent_keys(socket: str) -> tuple[list[PublicKey], str]:
+    """The public keys an ssh-agent holds, and in words why there are none to show. socket is its SSH_AUTH_SOCK.
+
+    Asks nothing else of it.
+    """
+    if not socket:
+        return [], NO_SSH_AGENT_IS_RUNNING
+    try:
+        out = subprocess.run(["ssh-add", "-L"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                             errors="replace", timeout=5, env={**os.environ, "SSH_AUTH_SOCK": socket})
+    except subprocess.TimeoutExpired:
+        return [], YOUR_SSH_AGENT_DOESNT_ANSWER
+    except (OSError, ValueError):
+        return [], CANT_RUN_SSH_ADD
+    if out.returncode == 1 and "no identities" in (out.stdout + out.stderr).lower():
+        return [], ""
+    if out.returncode:
+        return [], CANT_REACH_YOUR_SSH_AGENT
+    return [k for k in map(read_public, out.stdout.splitlines()) if k], ""
+
+
+class KeyUse(NamedTuple):
+    """Somebody who uses a key."""
+    name: str  # the alias, or Defaults, a wildcard, a Match, a file
+    row: Row | None  # where it is in the host list, None if it isn't there
+    via: str  # where it gets the key if it doesn't set it itself
+
+
+def _bad_env(value: str) -> str:
+    """What's wrong with a ${NAME} in a path, "" if nothing is. ssh -G takes these, and then every connection dies of it."""
+    if not re.search(r"\$\{", value):
+        return ""
+    if re.search(r"\$\{\}|\$\{[^}]*$", value):
+        return SSH_FILLS_IN_NAME + \
+            (THERES_NO_NAME if "${}" in value else IS_MISSING)
+    unset = next((n for n in re.findall(r"\$\{([^}]*)\}", value) if n not in os.environ), "")
+    return VARIABLE_ISNT_SET.format(unset=unset) if unset else ""
+
+
+@dataclass(eq=False)
+class KeyFile:
+    """One row of the keys screen."""
+    value: str  # how the config spells it, or would
+    path: str | None  # the real one. None if it isn't a whole path or only ssh knows
+    uses: dict[tuple[bool, str], KeyUse]  # by whether it's a single host, and name
+    head: bytes = b""  # see key_head()
+    public: PublicKey | None = None  # from the key itself if it says, or else its .pub
+    sure: bool = False  # it's from the key itself
+    swapped: bool = False  # and its .pub belongs to another key
+    standard: bool = False  # ssh tries it for hosts without a key
+    maybe: bool = False  # something only ssh can follow may give those hosts one after all
+    half: bool = False  # the config names its .pub
+    state: str = ""  # what's wrong, empty if nothing is
+    why: str = ""  # and what that means
+    fixable: bool = False  # chmod is all it takes
+
+    @property
+    def name(self) -> str:
+        """The file name."""
+        return os.path.basename(self.path or self.value) or self.value
+
+    @property
+    def usable(self) -> bool:
+        """Whether there's any point in giving it to a host."""
+        return self.path is not None and self.state not in (NOT_FOUND, FOLDER, NOT_KEY, DAMAGED)
+
+    @property
+    def serious(self) -> bool:
+        """Whether its state means ssh can't use it, and not only that it's odd."""
+        return self.state not in ("", CANT_TELL, ONLY_PUB)
+
+    def look(self) -> None:
+        """Fill in public, sure and swapped."""
+        path = self.path or ""
+        self.public = load_public(path if path.endswith(".pub") else path + ".pub")
+        own = public_inside(path)
+        if own:
+            self.know(own)
+
+    def know(self, own: PublicKey) -> None:
+        """Take in what its public half really is. From the key itself, or the agent just got it."""
+        self.sure, self.swapped = True, self.swapped or strangers(self.public, own)
+        if not self.public or self.public.text != own.text:
+            self.public = own  # the .pub's is better if they agree, it has the comment
+
+    def judge(self) -> None:
+        """Fill in state, why and fixable from what the file is like. Only reads its end, to see if it got cut off."""
+        self.state, self.why, self.fixable = "", "", False
+        if self.path is None:
+            user = self.value[1:].partition("/")[0]
+            if _bad_env(self.value):
+                self.state, self.why = CANT_WORK, _bad_env(self.value)
+            elif self.value.startswith("~") and os.path.expanduser(self.value) == self.value:
+                self.state, self.why = CANT_WORK, STANDS_FOR_HOME_FOLDER.format(user=user, user2=user)
+            elif "%" in self.value or "${" in self.value:
+                self.state, self.why = CANT_TELL, ONLY_SSH_KNOWS_WHICH_FILE
+            else:
+                self.state, self.why = NO_FOLDER, \
+                    SSH_LOOKS
+            return
         try:
-            problems = [] if stuck else _judge(path, hop, agreed, out, more + args)
-            if out:
-                return _read_g(out[0])
-            if any("jumphost loop" in p.text for p in problems):
-                return {"loop": []}
-        except NotChecked:
-            stuck = True  # one timeout is enough
-        return {}
-    hops = jump_chain(values, name, ask)
-    return Effective(name, values, settings, hops, lookup, unread, bool(notes))
+            st = os.stat(self.path)
+        except (OSError, ValueError) as e:
+            if isinstance(e, PermissionError):
+                self.state, self.why = CANT_BE_READ, YOU_HAVE_NO_ACCESS
+            elif self.public:
+                self.state = ONLY_PUB
+                self.why = PRIVATE_HALF_ISNT_HERE
+            else:
+                self.state, self.why = NOT_FOUND, FILE_ISNT_THERE_SO_SSH
+            return
+        mine = st.st_uid == os.getuid()
+        if stat.S_ISDIR(st.st_mode):
+            self.state, self.why = FOLDER, SSH_NEEDS_KEY_FILE_ITSELF
+        elif self.path.endswith(".pub") and self.public:
+            self.state = ONLY_PUB
+            self.why = PRIVATE_HALF_ISNT_HERE
+        elif mine and st.st_mode & 0o077:
+            self.state, self.fixable = OPEN_TO_OTHERS, True
+            self.why = OTHER_USERS_ON_THIS_MACHINE
+        elif not os.access(self.path, os.R_OK):
+            self.state, self.fixable = CANT_BE_READ, mine
+            self.why = YOU_ARENT_ALLOWED_TO_READ if mine else \
+                IT_BELONGS_TO_ANOTHER_USER
+        elif self.head.startswith(b"PuTTY-User-Key-File"):
+            self.state = NOT_KEY
+            self.why = ITS_IN_PUTTYS_OWN_FORMAT
+        else:
+            damage = key_damage(self.path, self.head)
+            if damage:
+                self.state, self.why = DAMAGED, damage
+            elif not KEY_HEADER.match(self.head):
+                self.state, self.why = NOT_KEY, IT_DOESNT_LOOK_LIKE_PRIVATE
 
 
-def fill_tokens(path: str, name: str, values: dict[str, list[str]]) -> str | None:
-    """A key's path as ssh will open it. None if it has a token we don't know.
+def _key_file(path: str) -> KeyFile:
+    """The row for a private key, nobody uses it yet."""
+    # % means something to ssh
+    key = KeyFile(tilde(path).replace("%", "%%"), path, {}, key_head(path))
+    key.look()
+    return key
 
-    values is what ssh -G says for name, or the same from the files alone. Tokens like %h come from there.
+
+def private_files(ssh_dir: str) -> dict[str, KeyFile]:
+    """The private keys in a folder by path, the same ones find_keys() has."""
+    found = {}
+    with suppress(OSError):
+        for name in sorted(os.listdir(ssh_dir)):
+            path = os.path.join(ssh_dir, name)
+            if KEY_HEADER.match(key_head(path)):
+                found[path] = _key_file(path)
+    return found
+
+
+STANDARD_KEYS = ("id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk")
+
+
+def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row],
+              more: Iterable[str] = ()) -> list[KeyFile]:
+    """Every private key in ssh_dir and every other one the config names, with who uses it.
+
+    rows are host_rows()'s. more are paths to list too, if there's a key.
     """
-    known = {"%": "%", "d": "~", "n": name.rpartition("@")[2], "i": str(os.getuid()),
-             **{t: values.get(k, [""])[0] for t, k in (("h", "hostname"), ("p", "port"), ("r", "user"))}}
-    with suppress(KeyError, OSError):
-        known["u"] = getpass.getuser()
-    if "\ufffd" in path or any(t not in known for t in re.findall("%(.?)", path.replace("%%", ""))):
-        return None
+    keys = private_files(ssh_dir)
+    keys.update((p, _key_file(p)) for p in sorted(more) if p not in keys and KEY_HEADER.match(key_head(p)))
+    same: dict[tuple[int, int], KeyFile] = {}  # links, and other spellings where case doesn't matter
+    for key in keys.values():
+        with suppress(OSError, TypeError):
+            st = os.stat(key.path)  # type: ignore[arg-type]
+            same.setdefault((st.st_dev, st.st_ino), key)
+    known: dict[str, KeyFile] = {}  # by value, the ones that are the same for every host
+
+    def entry(value: str, name: str, first: Callable[[str], str]) -> KeyFile:
+        """The key a value stands for when connecting to name. first looks up its other settings."""
+        if value in known:
+            return known[value]
+        path, each = os.path.expanduser(value), re.search("%[^%dui]", value.replace("%%", "")) is not None
+        if "%" in value or "${" in value:
+            host = (first("hostname").replace("%h", name).replace("%%", "%") or name).lower()  # ssh does that too
+            filled = None if each and not name else fill_tokens(
+                value, name, {"hostname": [host], "user": [first("user") or local_user()],
+                              "port": [first("port") or "22"]})
+            path = os.path.expanduser(filled) if filled else ""
+        whole = os.path.normpath(path) if os.path.isabs(path) else None
+        key = keys.get(whole or value)
+        if not key and whole:
+            with suppress(OSError, ValueError):
+                st = os.stat(whole)
+                key = same.get((st.st_dev, st.st_ino))
+            if not key and whole.endswith(".pub") and (whole[:-4] in keys or KEY_HEADER.match(key_head(whole[:-4]))):
+                key = keys[whole[:-4]] = keys.get(whole[:-4]) or _key_file(whole[:-4])
+                key.half = True
+        if not key:
+            spelled = value if not each or not whole else tilde(whole).replace("%", "%%")
+            key = keys[whole or value] = KeyFile(spelled, whole, {})
+            if whole:
+                key.head = key_head(whole)
+                key.look()
+        if not each:
+            known[value] = key
+        return key
+
+    def use(key: KeyFile, use: KeyUse) -> None:
+        """Note who uses it. Setting it themselves goes before getting it from elsewhere."""
+        slot = bool(use.row and use.row.alias), use.name
+        if slot not in key.uses or key.uses[slot].via and not use.via:
+            key.uses[slot] = use
+
+    def values(block: Block) -> list[str]:
+        return [v for v in get_values(block, "identityfile") if v]
+
+    files = [(None, doc, True)] + [(s.path, s.doc, s.listed) for s in sources]
+    blocks = [(path, b, listed) for path, d, listed in files for b in d.blocks()]
+    sets = {id(b): values(b) for _, b, _ in blocks}
+    # only the ones with a key, or every host goes through the top of every file
+    reach = Reach([b for _, b, listed in blocks if listed and b.kind != "match" and sets[id(b)]])
+    everyone = any(sets[id(b)] for _, b, listed in blocks if listed and applies(b, None))
+    standard = [keys[p] for p in (os.path.join(ssh_dir, n) for n in STANDARD_KEYS) if p in keys]
+    unsure = any(sets[id(b)] for _, b, listed in blocks if not listed or b.kind == "match")
+    for key in standard:
+        key.standard, key.maybe = not everyone, unsure
+    shared = {id(r.block.header): r for r in rows if not r.alias}
+    for path, b, listed in blocks:
+        if path or not any(map(is_concrete, b.patterns)):
+            if sets[id(b)] and not (listed and any(map(is_concrete, b.patterns))):
+                row = shared.get(id(b.header)) if b.header else None
+                spot = _spot(b) if not path else WHERE_IN_FILE.format(where=_spot(b), file=tilde(path))
+                for v in sets[id(b)]:
+                    if v.lower() != "none":
+                        use(entry(v, "", lambda _: ""), KeyUse(spot, row, ""))
+    done, order = set(), Order(doc, "", sources)  # reach has the included files last, whatever the order
+    for row in rows:
+        if not row.alias or row.alias in done:
+            continue
+        done.add(row.alias)
+        near = reach.blocks(row.alias)
+
+        def first(option: str, alias: str = row.alias) -> str:
+            """What the host ends up with for an option, going by the files alone."""
+            return next((v for b in order.all_for(alias) for v in get_values(b, option)), "")
+        own = [(b, v) for b in near for v in sets[id(b)]]
+        for b, v in own:
+            if v.lower() != "none":
+                use(entry(v, row.alias, first), KeyUse(row.alias, row, "" if row.alias in b.patterns else _spot(b)))
+        for key in standard if not own else []:
+            use(key, KeyUse(row.alias, row, NO_KEY_SET))
+    for key in keys.values():
+        key.judge()
+    return sorted(keys.values(), key=lambda k: (
+        k.state == NOT_FOUND, not k.uses and not k.standard, k.state == CANT_TELL, by_name(k.name)))
+
+
+# --- saving ---
+
+def raw_lines(data: bytes) -> list[str]:
+    """The lines as ssh sees them, without their endings. str.splitlines() also splits at a form feed and others."""
+    lines = data.decode("utf-8", "surrogateescape").split("\n")
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in (lines if lines[-1] else lines[:-1])]
+
+
+def make_dirs(path: str) -> None:
+    """os.makedirs() that lets nobody else in, also on the way there and whatever the umask."""
+    old = os.umask(0o077)
     try:
-        return _expand_env(re.sub("%(.)", lambda m: known[m[1]], path))
-    except (_BadInclude, _NotSet):
-        return None
+        os.makedirs(path, exist_ok=True)
+    finally:
+        os.umask(old)
+
+
+def true_path(path: str) -> str:
+    """abspath() that goes where the kernel and ssh go: a .. behind a symlink is up from what the link points to."""
+    at = "/"
+    for part in os.path.join(os.getcwd(), path).split("/"):
+        if part == "..":
+            at = os.path.dirname(os.path.realpath(at) if os.path.islink(at) else at)
+        elif part not in ("", "."):
+            at = os.path.join(at, part)
+    return at
+
+
+def root_check(path: str) -> None:
+    """OSError if we're root and there's a symlink on the way to path, or at the end, or if another user can change a
+    folder on the way.
+
+    Root can write wherever a link leads, and whoever can change the folder can put one there after we looked. So there's
+    no judging which ones are fine. Only links right in / are, that's how the system itself is laid out, like /var on
+    macOS. What doesn't exist yet is fine too.
+    """
+    if os.geteuid() != 0:
+        return
+    at, theirs = "/", ""
+    parts = [p for p in os.path.join(os.getcwd(), path).split("/") if p not in ("", ".")]
+    for n, part in enumerate(parts, 1):  # abspath() would drop a link in front of a ..
+        top = at == "/"
+        at = os.path.dirname(at) if part == ".." else os.path.join(at, part)
+        try:
+            if os.path.islink(at):
+                if not top:
+                    raise OSError(errno.ELOOP, IS_SYMLINK_AND_SSHCFG_DOESNT.format(at=tilde(at)))
+                at = os.path.realpath(at)
+            st = os.lstat(at)
+        except FileNotFoundError:
+            break
+        if n < len(parts) and (st.st_uid != 0 or st.st_mode & 0o022):
+            theirs = theirs or at
+    if theirs:
+        raise OSError(errno.EPERM, ANOTHER_USER_CAN_CHANGE.format(theirs=tilde(theirs)))
+
+
+class ChangedOnDisk(Exception):
+    """The live file isn't what the user agreed to replace. Nothing was saved."""
+
+
+SCRATCH = ".made-by-sshcfg"  # in every folder scratch_dir() makes, the name alone could be somebody else's
+
+
+def scratch_dir(prefix: str = "sshcfg-", where: str | None = None) -> str:
+    """A private folder for copies ssh gets to read, None for the system's temp folder. The caller removes it."""
+    folder = tempfile.mkdtemp(prefix=prefix, dir=where)
+    try:
+        with open(os.path.join(folder, SCRATCH), "wb"):
+            pass
+    except OSError:
+        shutil.rmtree(folder, ignore_errors=True)  # without the marker nobody would sweep it up
+        raise
+    return folder
+
+
+def bad_permissions(path: str) -> bool:
+    """ssh's own rule for the default config, it doesn't look at -F ones. Saving would quietly get around it."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    return st.st_uid not in (0, os.getuid()) or bool(st.st_mode & 0o022)
 
 
 # --- another way to connect ---
@@ -8544,13 +8830,572 @@ def osc52(text: str) -> bytes:
     return b"\x1b]52;c;" + base64.b64encode(text.encode("utf-8", "surrogateescape")) + b"\x07"
 
 
+# --- sharing settings between hosts ---
+#
+# ssh takes the first value it finds, so moving a line can change a host nobody was thinking of. That's why nothing
+# here argues about whether a move is safe. We make the new config and compare what every host gets before and after.
+
+SHARE_ASK = 64  # hosts ssh gets asked about before a move, twice each. Our own comparison covers all of them
+Got = Tuple[Tuple[str, ...], str, Union[str, Tuple[str, ...]]]  # the Match lines it depends on, option and value
+GETS = Dict[str, Tuple[Got, ...]]  # what counts for a name, by option, in the order ssh comes across it
+
+
+def share_key(line: Line) -> str:
+    """What a line is about: the option under its current name, and one for the two that rule each other out."""
+    key = RENAMED.get(line.key, line.key)
+    return "proxyjump" if key in RIVAL else key
+
+
+def full_names(doc: Document, sources: list[Source]) -> bool:
+    """Whether ssh may look up the full name of a host, and then go by that. No telling what it'll be."""
+    return any(ln.key == "canonicalizehostname" and ln.value.strip('"').lower() not in ("no", "false")
+               for d in [doc] + [s.doc for s in sources] for ln in d.lines)
+
+
+class Ledger:
+    """What every name gets from a config, to compare it with another version of that config.
+
+    Nobody knows how a Match or an unreadable Include turns out. So those go in as they are, with the settings they
+    could look at or decide on: moving one of these past them counts as a change, whatever ssh would make of it.
+    """
+
+    def __init__(self, doc: Document, sources: list[Source]) -> None:
+        """sources are the included files. They still fit after an edit, as long as no Include line changed."""
+        self.doc, self.pulled = doc, pulled_in(sources)
+        self.known: dict[int, tuple[Reach, list[Block]]] = {}  # by document: how to find blocks, and the Match ones
+        # by the id() of an Include line, see behind(): its files, the ones to always look in, and where the blocks are
+        self.behinds: dict[int, tuple[list[Source], set[int], Reach, dict[int, int]]] = {}
+        self.canonical = full_names(doc, sources)
+        self.twice = self.canonical or any(ln.key == "match" and "final" in ln.value.lower()
+                                           for d in [doc] + [s.doc for s in sources] for ln in d.lines)
+
+    def lines(self, name: str) -> Iterator[tuple[Block, Line, tuple[str, ...]]]:
+        """Every line that could count for name, in ssh's order. With the Match lines it depends on, if any.
+
+        A Match also shows up itself, and so does an Include that only ssh can follow.
+        """
+        yield from self.one_pass(name)
+        if self.twice:  # ssh starts over then, and Host lines go by the address
+            address = next((_decode(ln, "single") for _, ln, _ in self.one_pass(name) if ln.key == "hostname"), name)
+            yield from self.one_pass(address.replace("%h", name).lower())
+
+    def one_pass(self, name: str, doc: Document | None = None,
+                 when: tuple[str, ...] = ()) -> Iterator[tuple[Block, Line, tuple[str, ...]]]:
+        """lines() for ssh going over the config once.
+
+        doc is the included file we're in, if any. when are the Match lines that got us there.
+        """
+        doc = doc or self.doc
+        if id(doc) not in self.known:
+            blocks = doc.blocks()
+            self.known[id(doc)] = Reach(blocks), [b for b in blocks if b.kind == "match" and b.options]
+        reach, matches = self.known[id(doc)]
+        found = reach.blocks(name)
+        for b in sorted(found + matches, key=lambda b: b.index) if matches else found:
+            inner = when
+            if b.kind == "match":
+                assert b.header
+                yield b, b.header, when
+                inner += b.header.value,
+            for line in b.options:
+                if line.key != "include":
+                    yield b, line, inner
+                    continue
+                for s in self.behind(line, name):
+                    yield from self.one_pass(name, s.doc, inner)
+                if set(line.value) & set("%[\\"):
+                    yield b, line, inner
+
+    def behind(self, line: Line, name: str) -> list[Source]:
+        """The files an Include reads that can have something for name, in order. Trying them all takes forever with
+        a file per host."""
+        if id(line) not in self.behinds:
+            files = self.pulled.get(id(line), [])
+            always, blocks, home = set(), [], {}
+            for n, s in enumerate(files):
+                for b in (b for b in s.doc.blocks() if b.options):
+                    if b.kind == "match" or any(ln.key == "include" for ln in b.options):
+                        always.add(n)
+                    home[id(b)] = n
+                    blocks.append(b)
+            self.behinds[id(line)] = files, always, Reach(blocks), home
+        files, always, reach, home = self.behinds[id(line)]
+        return [files[n] for n in sorted(always | {home[id(b)] for b in reach.blocks(name)})]
+
+    def gets(self, name: str) -> GETS:
+        """What counts for name. Two configs where this is the same do the same for it."""
+        out: dict[str, list[Got]] = {}
+        done: dict[str, Line] = {}
+        for _, line, when in self.lines(name):
+            if line.kind == "header":  # what it asks about has to be the same at this point
+                for key in match_asks(line):
+                    out.setdefault(key, []).append((when, "match", line.value))
+                continue
+            if line.key == "include":
+                for seen in out.values():
+                    seen.append((when, "include", line.value))
+                continue
+            key = share_key(line)
+            entry = when, line.key, share_value(line)
+            if not beats(line, line) or key in done and beats(done[key], line) or (key in ("identityfile", "certificatefile") and entry in out.get(key, [])):
+                continue  # ssh skips a key it already has
+            out.setdefault(key, []).append(entry)
+            if not when and not adds_up(line.key):
+                done.setdefault(key, line)
+        return {k: tuple(v) for k, v in out.items()}
+
+    def winner(self, name: str, key: str) -> tuple[Block, Line] | None:
+        """The line that settles an option for name, not counting Match. key is share_key()'s."""
+        return next(((b, ln) for b, ln, when in self.lines(name)
+                     if not when and ln.kind == "option" and share_key(ln) == key and beats(ln, ln)), None)
+
+
+Changed = Dict[str, List[str]]  # names to the options that wouldn't be the same
+
+
+def compare_gets(before: Ledger, after: Ledger, names: Iterable[str]) -> Changed:
+    """Who would get something else, and which options. Empty is the proof that a move is safe."""
+    out: Changed = {}
+    for name in names:
+        a, b = before.gets(name), after.gets(name)
+        if a != b:
+            out[name] = [k for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k)]
+    return out
+
+
+def every_name(doc: Document, sources: list[Source]) -> list[str]:
+    """All the names this config is used for: aliases here and in included files, and hosts something jumps through."""
+    names: dict[str, None] = {}
+    for d in [doc] + [s.doc for s in sources]:
+        for ln in d.lines:
+            if ln.key == "host":
+                names.update((p, None) for p in split_args(ln.value) if is_concrete(p))
+            elif ln.key == "proxyjump":
+                names.update((h, None) for h in hops(ln.value) if is_concrete(h))
+    return list(names)
+
+
+def why_changed(before: Ledger, after: Ledger, name: str, key: str) -> str:
+    """In a sentence, what a move would do to one option of one host."""
+    old, new = before.winner(name, key), after.winner(name, key)
+    if not old or not new:
+        block, line = old or new or (None, None)
+        if not block or not line:
+            return MATCH_BLOCK_COULD_DECIDE.format(name=name)
+        return f"{name} {WOULD_LOSE if old else WOULD_GET} {_setting(line)}."
+    if adds_up(key):
+        a, b = ({e for e in ln.gets(name).get(key, ()) if e[1] == key} for ln in (before, after))
+        how = OTHER_VALUES if a != b else SAME_ONES_IN_ANOTHER_ORDER
+        return WOULD_GET_FOR.format(name=name, how=how, label=_label(new[1]))
+    if old[1].key == new[1].key and share_value(old[1]) == share_value(new[1]):
+        return MATCH_BLOCK_OR_INCLUDE.format(name=name)
+    return WOULD_GET_FROM.format(name=name, new=_setting(new[1]), new2=_spot(new[0]))
+
+
+def said_change(was: Said | None, now: Said | None) -> str:
+    """Two versions of an option next to each other. None is for unset."""
+    old, had = was or ("", (UNSET,))
+    label, has = now or (old, (UNSET,))
+    return NEW_HAS_WAS_OLD_HAD.format(new=label, has=', '.join(has), old=(old + ' ') * bool(old and old != label), had=', '.join(had))
+
+
+def differences(before: Ledger, old: str, after: Ledger, new: str) -> dict[str, str]:
+    """What new gets that old didn't, by option, for a host that got another name or a copy. In words."""
+    a, b = before.gets(old), after.gets(new)
+    said = {k: (FarCheck.said(before, old, k), FarCheck.said(after, new, k))
+            for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k)}
+    return {k: said_change(was, now) for k, (was, now) in said.items() if was != now
+            and not (k == "proxyjump" and all(v is None or v[1] == ("none",) for v in (was, now)))}
+
+
+class FarCheck:
+    """OrderCheck for blocks that go to another file. Looks at what everybody gets before and after."""
+
+    def __init__(self, root: Document, ssh_dir: str, files: Callable[[str], Document], moved: list[Block]) -> None:
+        """root is the config, files gives the included ones by real path, always the same one. moved are the blocks."""
+        self.root, self.ssh_dir, self.files, self.moved = root, ssh_dir, files, moved
+        self.sources = load_includes(root, ssh_dir, files)[0]
+        self.before = Ledger(root, self.sources)
+        known = every_name(root, self.sources)
+        self.names = {n: n for n in known if self.before.twice or any(applies(b, n) for b in moved)}
+        docs = {id(d): d for d in [root] + [s.doc for s in self.sources]}
+        others = {p for d in docs.values() for b in d.blocks() if b.kind == "host" for p in b.patterns}
+        for p in dict.fromkeys(p for b in moved for p in b.patterns):
+            for q in others:  # names nobody wrote down
+                if is_concrete(p) or is_concrete(q) or "!" in (p[0], q[0]):
+                    continue
+                shared = _common_name(p, q)
+                if shared is not None:
+                    self.names.setdefault(shared, OTHER_NAMES_THAT_MATCH_PART + (
+                        p if q in ("*", p) else q if p == "*" else BOTH_AND.format(p=p, q=q)))
+
+    def changes(self, new: Mapping[int, Document]) -> tuple[dict[str, list[str]], list[str]]:
+        """Like OrderCheck.changes(). new has the documents to use in place of others, by id()."""
+        root = new.get(id(self.root), self.root)
+
+        def read(path: str) -> Document:
+            """The new version, if there is one."""
+            doc = self.files(path)
+            return new.get(id(doc), doc)
+        after = Ledger(root, load_includes(root, self.ssh_dir, read)[0])
+        out: dict[str, list[str]] = {}
+        maybe: dict[str, None] = {}
+        for name, keys in compare_gets(self.before, after, self.names).items():
+            for key in keys:
+                was, now = (self.said(ledger, name, key) for ledger in (self.before, after))
+                if key == "proxyjump" and all(said is None or said[1] == ("none",) for said in (was, now)):
+                    continue  # no proxy either way
+                if was == now:
+                    maybe[MATCH_BLOCK_OR_INCLUDE_COULD.format(names=self.names[name])] = None
+                    continue
+                text = said_change(was, now)
+                called = out.setdefault(text, [])
+                called += [self.names[name]] * (self.names[name] not in called)
+        return out, list(maybe)
+
+    @staticmethod
+    def said(ledger: Ledger, name: str, key: str) -> Said | None:
+        """What name gets for an option, not counting Match. None if nothing sets it."""
+        lines: list[Line] = []
+        for _, ln, when in ledger.lines(name):
+            if ln.kind == "option" and not when and share_key(ln) == key and not any(
+                    ln.key == o.key and share_value(ln) == share_value(o) for o in lines):
+                lines.append(ln)
+                if not adds_up(ln.key):
+                    break
+        return OrderCheck.value(lines) if lines else None
+
+
+class Common(NamedTuple):
+    """A setting several blocks have, and what sharing it takes."""
+    key: str
+    label: str
+    value: str  # for the list
+    lines: list[Line]  # what goes from the hosts
+    raw: list[str]  # what comes instead, without an indent
+    keep: list[Block]  # blocks that keep a value of their own
+    why: str = ""  # why it can't be shared, if that's clear already
+
+
+def _shared_line(lines: list[Line], value: str = "") -> str:
+    """One line for several that say the same, or with this value. The comments behind them all come along."""
+    said = dict.fromkeys(ln.trail.strip().lstrip("#").strip() for ln in lines)
+    comment = "; ".join(c for c in said if c)
+    return f"{lines[0].keyword}{lines[0].sep or ' '}{value or lines[0].value}" + (f" # {comment}" if comment else "")
+
+
+def common_settings(blocks: list[Block]) -> list[Common]:
+    """What at least two of these blocks agree on, in the first one's order. Whether it's safe to move is open.
+
+    Of an option that adds up, like IdentityFile, only what all of them have: last and in the same order, or elsewhere
+    and then with why it can't be shared.
+    """
+    have = [{} for _ in blocks]  # type: list[dict[str, list[Line]]]
+    for b, mine in zip(blocks, have):
+        for ln in b.options:
+            mine.setdefault(ln.key, []).append(ln)
+    out = []
+    for key in dict.fromkeys(k for mine in have for k in mine):
+        # IgnoreUnknown has to stay above what it's for
+        if key in ("include", "ignoreunknown"):
+            continue
+        own = [mine.get(key, []) for mine in have]
+        label = _label(next(ln for lines in own for ln in lines))
+        if adds_up(key):
+            values = [[share_value(ln) for ln in lines] for lines in own]
+            n = 0  # the last ones can go behind without changing the order, the first can't
+            while all(len(v) > n for v in values) and len({v[-1 - n] for v in values}) == 1:
+                n += 1
+            if n:
+                tails = [lines[-n:] for lines in own]
+                raw = [_shared_line(list(same)) for same in zip(*tails)]
+                out.append(Common(key, label, ", ".join(ln.value for ln in tails[0]), sum(tails, []), raw, []))
+            for v in dict.fromkeys(values[0][:len(values[0]) - n]):
+                if all(v in others for others in values):
+                    who = next((b for b, vs in zip(blocks, values) if vs[len(vs) - n - 1] != v), blocks[0])
+                    out.append(Common(key, label, str(v), [], [], [],
+                                      HAS_OTHERS_AFTER_IT_SHARED.format(who=_spot(who))))
+            continue
+        votes = Counter(share_value(lines[0]) for lines in own if lines)
+        value, n = votes.most_common(1)[0]
+        if n > 1:
+            # every line of it, or a second one that was ignored so far would take over
+            same = [lines for lines in own if lines and share_value(lines[0]) == value]
+            keep = [b for b, lines in zip(blocks, own) if lines and share_value(lines[0]) != value]
+            out.append(Common(key, label, _decode(same[0][0], _rules(key)[0]) if isinstance(value, str) else " ".join(value), sum(same, []),
+                              [_shared_line([lines[0] for lines in same])], keep))
+    return out
+
+
+def share_places(blocks: list[Block], last: int) -> list[int | None]:
+    """Where a shared block could go, best first. It goes in front of the block with that index, None is the end.
+
+    last is the index of the last block that has these settings now, it has to go behind that one.
+    Right before Defaults is what people expect. But a wildcard on the way there may set the same thing.
+    """
+    behind = blocks[last + 1:]
+    out: list[int | None] = [next((b.index for b in reversed(behind) if b.patterns == ["*"]), None)]
+    out += [b.index for b in behind if b.kind == "match" or not all(map(is_concrete, b.patterns))][:1]
+    out.append(behind[0].index if behind else None)
+    return list(dict.fromkeys(out))
+
+
+def move_shared(doc: Document, picks: list[Common], to: list[str] | int, place: int | None = None) -> Document:
+    """A new document with these settings in one place. picks are from common_settings().
+
+    to is the patterns of a new block, or the index of one that's there.
+    place is one of share_places(), for a new block.
+    """
+    drop = {id(ln) for c in picks for ln in c.lines}
+    old = doc.blocks()
+    tops = {id(doc.lines[b.first]) for b in old if b.header}
+    new = Document([])
+    for ln in doc.lines:  # in one go, a thousand hosts take too long one by one
+        if id(ln) in drop:
+            continue
+        # with the option between them gone, a comment would pass for the next host's
+        if id(ln) in tops and new.lines and new.lines[-1].kind == "comment" and new.lines[-1].indent in ("", ln.indent):
+            new.lines.append(parse_line(doc.eol))
+        new.lines.append(ln)
+    blocks = new.blocks()
+    raws = [(c.key, raw) for c in picks for raw in c.raw]
+    if isinstance(to, int):
+        at, indent = blocks[to].end, _indent(blocks[to])
+        has = {(ln.key, share_value(ln)) for ln in blocks[to].options}
+        raws = [(key, raw) for key, raw in raws if (key, share_value(parse_line(raw))) not in has]
+    else:
+        at = len(new.lines) if place is None else blocks[place].first
+        header = parse_line("Host " + " ".join(map(quote_arg, to)))
+        first = next((b for b in old for ln in b.options if id(ln) in drop), None)
+        indent = _indent(first) if first else "    "
+        _insert_header(new, at, header.raw)
+        at = 1 + next(i for i in range(at, len(new.lines)) if new.lines[i].kind == "header")
+    for n, (_, raw) in enumerate(raws):
+        _insert(new, at + n, indent + raw)
+    return new
+
+
+def moved_lines(old: Document, new: Document) -> list[str]:
+    """changes() for a document made from old by moving lines, going by which ones they are.
+
+    Hosts have lines in common here, and a plain diff would pair up one host's with another's.
+    """
+    was, now = {id(ln) for ln in old.lines}, {id(ln) for ln in new.lines}
+    out: list[str] = []
+    i = j = 0
+    head, shown = "", True  # the host we're in, and if it's in out yet. The top of the file has no name to show
+    while i < len(old.lines) or j < len(new.lines):
+        if i < len(old.lines) and id(old.lines[i]) not in now:
+            sign, line = "-", old.lines[i]
+            i += 1
+        elif j < len(new.lines) and id(new.lines[j]) not in was:
+            sign, line = "+", new.lines[j]
+            j += 1
+        else:  # what stays is in the same order in both
+            sign, line = "", new.lines[j]
+            i, j = i + 1, j + 1
+        if line.kind == "header":
+            head, shown = line.raw.strip(), bool(sign)
+        if sign and line.kind == "option" and not shown:
+            out.append(" " + head)
+            shown = True
+        if sign:
+            out.append(sign + line.raw.rstrip("\r\n"))
+    return out
+
+
+def write_into(doc: Document, block: Block, sources: list[Source], names: list[str],
+               root: Document | None = None) -> Document:
+    """A new document without that block, where each of the names has the settings itself that it got from there.
+
+    Only an attempt. Names that share a block or sit in another file can come out wrong, so compare after. root is
+    as for follow_names().
+    """
+    root = root or doc
+    ledger, blocks = ledger_of(root, sources, doc), doc.blocks()
+    lists = {b.index for b in name_lists(blocks, lone_names(sources, doc, root))} | {block.index}
+    homes: dict[str, Block] = {}
+    for b in blocks:
+        for p in b.patterns if b.index not in lists else []:
+            homes.setdefault(p, b)
+    todo: dict[int, dict[int, Line]] = {}  # lines each block gets. By id(), several of its names can want the same
+    for name in names:
+        if name in homes:
+            for ln in uses_from(ledger, block, name):
+                todo.setdefault(homes[name].index, {})[id(ln)] = ln
+    new = Document(list(doc.lines))
+    for index in sorted(todo, reverse=True):  # bottom up, so the rest stay where they are
+        b, indent = blocks[index], _indent(blocks[index] if blocks[index].options else block)
+        lines = [ln for ln in block.options if id(ln) in todo[index]]
+        at = b.end
+        if index > block.index and b.start is not None:  # what came first still has to, but below the note
+            at = b.start + 1 + sum(ln in doc.lines[b.start + 1:b.end] for ln in note_lines(doc, b))
+        for n, ln in enumerate(lines):
+            _insert(new, at + n, indent + ln.raw.strip(_WS + "\n"))
+    delete_block(new, new.blocks()[block.index])
+    return new
+
+
+def uses_from(ledger: Ledger, block: Block, name: str) -> list[Line]:
+    """The lines of one block that name really gets, so not the ones something earlier already sets."""
+    mine, out = {id(ln) for ln in block.options}, []
+    seen: dict[str, Line] = {}
+    for _, line, when in ledger.lines(name):
+        if line.kind == "header" or line.key == "include":
+            continue
+        key = share_key(line)
+        if not beats(line, line):
+            continue
+        if id(line) in mine and (key not in seen or adds_up(line.key) or not beats(seen[key], line)):
+            mine.discard(id(line))  # ssh can go over the config twice
+            out.append(line)
+        if not when:
+            seen.setdefault(key, line)
+    return out
+
+
+def shut_out(doc: Document, new: Mapping[str, list[str]]) -> list[Block]:
+    """Blocks with a !name for one of these, if that becomes something else. new is as for follow_names()."""
+    names = {f"!{old}" for old, now in new.items() if now and now != [old]}
+    return [b for b in doc.blocks() if names & set(b.patterns)] if names else []
+
+
+def own_block(doc: Document, name: str, more: Iterable[str] = ()) -> Block:
+    """The block that's about this host, not one with settings it shares. There has to be one with that name.
+
+    more is as for name_lists().
+    """
+    blocks = doc.blocks()
+    lists = {b.index for b in name_lists(blocks, more)}
+    return min((b for b in blocks if name in b.patterns), key=lambda b: (b.index in lists, b.index))
+
+
+def listed_names(sources: list[Source], doc: Document | None = None, root: Document | None = None) -> set[str]:
+    """The hosts from included files that show up in the list.
+
+    For an edit in one of those, doc is that one and root the config: then it's the hosts from all files but doc.
+    That's every name another file provides. For name_lists() only lone_names() count.
+    """
+    docs = {id(d): d for d in [s.doc for s in sources if s.listed] + ([root] if root else []) if d is not doc}
+    return {p for d in docs.values() for ln in d.lines if ln.key == "host" for p in split_args(ln.value)}
+
+
+def lone_names(sources: list[Source], doc: Document | None = None, root: Document | None = None) -> set[str]:
+    """The hosts from other files that count as hosts already for name_lists(): the ones with a Host line to themselves.
+
+    A name that's only on a line with others doesn't, or the same Host a b in two files would each be what the other
+    one's hosts share, and host_rows() goes by this too. doc and root are as for listed_names().
+    """
+    docs = {id(d): d for d in [s.doc for s in sources if s.listed] + ([root] if root else []) if d is not doc}
+    return {ps[0] for d in docs.values() for ps in (split_args(ln.value) for ln in d.lines if ln.key == "host")
+            if len(ps) == 1}
+
+
+def ledger_of(root: Document, sources: list[Source], doc: Document, new: Document | None = None) -> Ledger:
+    """What everybody gets from the config root, with new in place of doc, which is root or an included file."""
+    if doc is root:
+        return Ledger(new or root, sources)
+    return Ledger(root, [s._replace(doc=new) if new and s.doc is doc else s for s in sources])
+
+
+def follow_names(doc: Document, sources: list[Source], change: Callable[[], object],
+                 new: dict[str, list[str]], root: Document | None = None) -> None:
+    """Run an edit that renames, copies or deletes hosts, and do the same to the lines that share settings by name.
+
+    change is the edit. new is what each name becomes: itself and a copy, another one, or nothing. root is the config
+    if doc is an included file. A !name stays out under its new name too, or a jump host could end up behind itself.
+    """
+    root = root or doc
+    barred = [b.header for b in shut_out(doc, new)]
+    headers = [b.header for b in name_lists(doc.blocks(), lone_names(sources, doc, root))
+               if set(new) & set(b.patterns)]
+    change()
+    for header in barred:
+        start = next((n for n, ln in enumerate(doc.lines) if ln is header), None)
+        if start is not None and header:
+            names = [f"!{n}" if p[:1] == "!" else p for p in split_args(header.value)
+                     for n in (new.get(p[1:]) or [p[1:]] if p[:1] == "!" else [p])]
+            doc.lines[start] = header.with_value(" ".join(map(quote_arg, dict.fromkeys(names))))
+    alone: list[Line] = []
+    for header in headers:
+        block = next((b for b in doc.blocks() if b.header is header), None)
+        if not block or not block.header or block.start is None:
+            continue
+        names = list(dict.fromkeys(n for p in block.patterns for n in new.get(p, [p])))
+        if names:
+            doc.lines[block.start] = block.header.with_value(" ".join(map(quote_arg, names)))
+            alone += [doc.lines[block.start]] * (len(names) == 1)
+        else:
+            delete_block(doc, block)
+    for header in alone:  # nobody to share with, and it would look like a second host with that name
+        block = next(b for b in doc.blocks() if b.header is header)
+        before, after = ledger_of(root, sources, doc), write_into(doc, block, sources, block.patterns, root)
+        if not compare_gets(before, ledger_of(root, sources, doc, after), every_name(root, sources)):
+            doc.lines[:] = after.lines
+
+
+def suggest_pattern(names: list[str]) -> str | None:
+    """A wildcard these names have in common, None if there's no obvious one. It may well match others too."""
+    if len(names) < 2:
+        return None
+
+    def shared(names: list[str]) -> str:
+        """What they all start with. The first and last by name differ the most."""
+        a, b = min(names), max(names)
+        return a[:next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))]
+    start, end = shared(names), shared([n[::-1] for n in names])[::-1]
+    stem = start.rstrip("0123456789")
+    if stem and all(re.fullmatch(r"\d+", n[len(stem):]) for n in names):
+        return stem + "*"  # web1 and web12 are about web, not web1
+    # whole words only, web-front and web-forge aren't about web-f
+    start = re.match(r"(?:.*[-._:])?", start, re.S)[0]  # type: ignore[index]  # matches anything
+    end = re.search(r"(?:[-._:].*)?$", end, re.S)[0]  # type: ignore[index]
+    if not (start or end) or any(len(n) < len(start) + len(end) for n in names):
+        return None
+    return f"{start}*{end}"
+
+
+def in_plain(pattern: str) -> str:
+    """What a wildcard stands for, without the wildcard."""
+    start, star, end = pattern.partition("*")
+    if star and is_concrete(start + end):
+        both = [STARTS_WITH.format(start=start)] * bool(start) + [ENDS_WITH.format(end=end)] * bool(end)
+        return EVERY_NAME.format(both=AND.join(both)) if both else EVERY_NAME_2
+    return EVERY_NAME_THAT_LOOKS.format(pattern=pattern)
+
+
+def patterns_error(patterns: list[str], names: set[str]) -> str | None:
+    """What's wrong with who a new shared block is for, None if it's fine. names are the hosts there are."""
+    if all(p.startswith("!") for p in patterns):
+        return ONLY_LEAVES_HOSTS_OUT_SAY if patterns else TYPE_AT_LEAST_ONE_NAME
+    if "*" in patterns and len(patterns) == 1:
+        return ALONE_IS_EVERY_HOST
+    for p in patterns:
+        plain = re.sub("[*?]", "x", p[p.startswith("!"):])
+        error = alias_error(plain)
+        if error:
+            return PUT_SPACES_BETWEEN_NAMES if "," in p else error.replace("alias", p, 1)
+    lost = [p for p in patterns if is_concrete(p) and p not in names]
+    if lost:
+        return ISNT_IN_YOUR_LIST_ADD.format(lost=lost[0])
+    if len(patterns) == 1 and is_concrete(patterns[0]):
+        return THATS_ONLY_TO_CHANGE.format(patterns=patterns[0])
+    return None
+
+
+def _own_first(doc: Document, block: Block) -> int:
+    """Where the lines about the block itself start. The heading of its group can sit right on top of them."""
+    if block.start is None or block.first == block.start:
+        return block.first
+    return block.first + _above(doc.lines[block.first:block.start], block.patterns)
+
+
 # --- problems ---
 #
 # What ssh takes without a word but probably isn't meant. Broken means it doesn't do what it says, the rest is only
 # worth a look. A list full of false alarms gets ignored, so anything a Match block or an included file could still
 # make right stays out.
 
-STANDARD_KEYS = ("id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk")
 SOCKET = "~/.ssh/cm-%C"
 
 
@@ -8589,64 +9434,6 @@ def _some(names: list[str], most: int = 3) -> str:
     if len(names) > most:
         return NAMES_AND_NAMES2_MORE.format(names=', '.join(names[:most - 1]), names2=len(names) - most + 1)
     return ", ".join(names)
-
-
-def _spot(block: Block) -> str:
-    """What to call a block in the list."""
-    if not block.header:
-        return TOP_OF_FILE
-    if block.kind == "match":
-        return MATCH_VALUE.format(value=block.header.value)
-    return DEFAULTS if block.patterns == ["*"] else " ".join(block.patterns)
-
-
-def _label(line: Line) -> str:
-    """The option's name in our forms, or as the file spells it if we have none."""
-    return FIELD[line.key].label if line.key in FIELD else line.keyword.replace('"', "")
-
-
-class Reach:
-    """Finds the blocks for a name without trying them all."""
-
-    def __init__(self, blocks: list[Block]) -> None:
-        """Sort the blocks by what their patterns look like, so a lookup only tries the few that could match."""
-        # the numbers are places in blocks, to get them back in file order
-        self.exact: dict[str, list[tuple[int, Block]]] = {}
-        self.picky = {n for n, b in enumerate(blocks) if any(p.startswith("!") for p in b.patterns)}  # have exclusions
-        self.starts: dict[str, list[tuple[int, Block]]] = {}  # by what's in front of the first wildcard
-        self.ends: dict[str, list[tuple[int, Block]]] = {}  # or behind the last, for *.example.com
-        for n, b in enumerate(blocks):
-            for p in ["*"] if b.kind == "preamble" else dict.fromkeys(b.patterns):
-                if is_concrete(p):
-                    self.exact.setdefault(p, []).append((n, b))
-                elif not p.startswith("!"):
-                    first, *_, last = re.split(r"[*?]", p)
-                    (self.ends if last and not first else self.starts).setdefault(first or last, []).append((n, b))
-        # only these can hit, and there are few, however long the names and the list
-        self.start_sizes, self.end_sizes = {len(p) for p in self.starts}, {len(p) for p in self.ends}
-        self.marks = min(8, max((p.count("?") for b in blocks for p in b.patterns), default=0))
-
-    def blocks(self, name: str) -> list[Block]:
-        """The ones that apply to a name, in file order, so the first to set something wins."""
-        maybe = dict(self.exact.get(name, []))
-        # a long list of aliases takes a while to go through, and without exclusions we know already
-        found = {n: b for n, b in maybe.items() if n not in self.picky}
-        for size in self.start_sizes:
-            maybe.update(self.starts.get(name[:size], []))
-        for size in self.end_sizes:
-            maybe.update(self.ends.get(name[-size:], []))
-        found.update((n, b) for n, b in maybe.items()
-                     if n not in found and (b.kind == "preamble" or host_matches(b.patterns, name)))
-        return [found[n] for n in sorted(found)]
-
-    def covering(self, pattern: str) -> list[Block]:
-        """The ones sure to apply to everything a wildcard stands for."""
-        # characters nobody uses, so only a wildcard can match them. Once for * as a lot, and as every length that a
-        # pattern with ? in it could tell apart, like node??* next to node*
-        long, *short = (pattern.replace("?", "\ue000").replace("*", "\ue001" * n) for n in (64, *range(self.marks + 2)))
-        every = [{b.index for b in self.blocks(name)} for name in short]
-        return [b for b in self.blocks(long) if all(b.index in found for found in every) and not any(
-            p.startswith("!") and _common_name(pattern, p[1:]) is not None for p in b.patterns)]
 
 
 class Others:
@@ -8791,17 +9578,6 @@ class Survey:
     def spots(self, lines: list[Line]) -> str:
         """The blocks these lines are in, for where."""
         return _some([_spot(self.home[id(ln)]) for ln in lines])
-
-
-def _setting(line: Line) -> str:
-    """A line the way the list shows it, 50 columns at most."""
-    text = f"{_label(line)} {line.value}"
-    return text if cells(text) <= 50 else fit(text, 49) + "~"
-
-
-def _shell(path: str) -> str:
-    """Quote a path for a command the user can paste."""
-    return re.sub(r"([^\w@%+=:,./~-])", r"\\\1", path)  # shlex would quote the ~ too
 
 
 def _swap(line: Line, value: str) -> Callable[[Document], None]:
@@ -9124,17 +9900,6 @@ def _key_trouble(value: str) -> KeyTrouble | None:
         return KeyTrouble(True, KEY_CANT_BE_READ.format(value=value), why)
     damage = key_damage(path, key_head(path))
     return KeyTrouble(True, KEY_IS_DAMAGED.format(value=value), damage) if damage else None
-
-
-def _bad_env(value: str) -> str:
-    """What's wrong with a ${NAME} in a path, "" if nothing is. ssh -G takes these, and then every connection dies of it."""
-    if not re.search(r"\$\{", value):
-        return ""
-    if re.search(r"\$\{\}|\$\{[^}]*$", value):
-        return SSH_FILLS_IN_NAME + \
-            (THERES_NO_NAME if "${}" in value else IS_MISSING)
-    unset = next((n for n in re.findall(r"\$\{([^}]*)\}", value) if n not in os.environ), "")
-    return VARIABLE_ISNT_SET.format(unset=unset) if unset else ""
 
 
 def _find_keys(s: Survey) -> Iterator[Finding]:
@@ -9821,6 +10586,44 @@ def first_step(log: str) -> str:
     return "" if not took else YOUR_TICKET if took[-1].startswith("gssapi") else THIS_MACHINES_KEY if took[-1] == "hostbased" else YOUR_KEY
 
 
+def _blind_keys(log: str) -> tuple[list[str], list[str]]:
+    """Key files without a .pub, which ssh can't offer first: those it sent and the server refused, and those it couldn't
+    open to begin with, for lack of a passphrase.
+    """
+    sent = re.findall("^debug1: Trying private key: (.*)\ndebug1: Authentications that can continue", log, re.M)
+    return sent, [k for k in re.findall("^debug1: Trying private key: (.*)$", log, re.M) if k not in sent and k not in _too_short(log)]
+
+
+def _too_short(log: str) -> list[str]:
+    """RSA keys ssh finds too short."""
+    return list(dict.fromkeys(re.findall(r'^(?:debug\d: )?(?:load pubkey|Load key) "(.*?)": Invalid key length', log, re.M)))
+
+
+def _left_out(log: str) -> tuple[bool, str, bool]:
+    """Keys ssh didn't try: whether an RSA one has no signature the server takes too, the kind of one the config rules
+    out with PubkeyAcceptedAlgorithms, and whether there was an RSA one but the server takes none, whatever the signature.
+    """
+    # only kinds there are, Enter adds it to their config and a server could have written that line
+    m = re.search(r"^debug1: Skipping ((?:ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp\d{3}|sk-ssh-ed25519|sk-ecdsa-sha2-nistp256)"
+                  r"(?:-cert-v01)?(?:@openssh\.com)?) key .* not in PubkeyAccepted", log, re.M)
+    rsa = bool(re.search("no mutual signature algorithm|ssh-rsa key .* corresponding algorithm not supp", log))
+    takes = re.findall("^debug1: .*server-sig-algs=<([^>]*)>", log, re.M)
+    none = rsa and bool(takes) and not {"ssh-rsa", "rsa-sha2-256", "rsa-sha2-512"} & set(takes[-1].split(","))
+    return rsa and not none, m[1] if m else "", none
+
+
+def _keys_said(log: str, what: str) -> list[str]:
+    """The keys in ssh's debug lines that start with what, by file or by their comment in the agent."""
+    names, last = [], ""
+    # before 7.8 or so the file came after the fingerprint, and "accepts" didn't name the key at all
+    for said, text in re.findall(r"^debug1: (Offering|Server accepts) (?:public )?key: (.+)", log, re.M):
+        m = re.match(r"(.+?) \S+ (?:SHA256|MD5):|\S+ (?:SHA256|MD5):\S+ (.+)", text)
+        last = (m[1] or m[2]) if m else last
+        if said == what and last:
+            names.append(last)
+    return list(dict.fromkeys(names))
+
+
 def read_failure(own: str, target: str, path: str = "", late: bool = False, around: str = "",
                  key_name: str = "") -> Failure:
     """Make sense of ssh -v. path is the config it used, late means we stopped waiting for it.
@@ -9996,6 +10799,11 @@ def allow_too(now: str, algorithm: str) -> str:
     if not now:
         return f"+{algorithm}"
     return "" if now[0] in "-^" else now if algorithm in now.lstrip("+").split(",") else f"{now},{algorithm}"
+
+
+def never_asks(value: Callable[[str], str]) -> bool:
+    """Whether the config keeps ssh from asking anything. value is as in turned_off()."""
+    return value("batchmode").lower() in ("yes", "true")
 
 
 def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tuple[str, list[str], list[Try]]:
@@ -10199,6 +11007,30 @@ def advise(f: Failure, value: Callable[[str], str], algorithm: str = "") -> tupl
     if f.said:
         why.append(SSH_SAID.format(said=f.said))
     return title, why, tries
+
+
+_ASKED = ("password", "keyboard-interactive")  # ways to log in where they type something
+
+
+def turned_off(ways: Sequence[str], value: Callable[[str], str]) -> dict[str, str]:
+    """Which of these ways to log in the config rules out, and with which option. value gives what it sets for one, or "".
+
+    Only about keys and passwords, nobody misses the others.
+    """
+    wanted = value("preferredauthentications").lower()
+    options = {"password": "PasswordAuthentication", "keyboard-interactive": "KbdInteractiveAuthentication",
+               "publickey": "PubkeyAuthentication"}
+    out = {}
+    for way in (w for w in options if w in ways):
+        if value(options[way].lower()).lower() in ("no", "false"):
+            out[way] = options[way]
+        elif wanted and way not in re.split(r"[,\s]+", wanted):
+            out[way] = "PreferredAuthentications"
+        elif way in _ASKED and never_asks(value):
+            out[way] = "BatchMode"
+        elif way in _ASKED and value("numberofpasswordprompts") == "0":
+            out[way] = "NumberOfPasswordPrompts"
+    return out
 
 
 def _advise_denied(f: Failure, value: Callable[[str], str]) -> tuple[str, list[str], list[Try]]:
@@ -10424,76 +11256,9 @@ def clean_end(text: str) -> str:
     return text.strip().rstrip(".")
 
 
-def _blind_keys(log: str) -> tuple[list[str], list[str]]:
-    """Key files without a .pub, which ssh can't offer first: those it sent and the server refused, and those it couldn't
-    open to begin with, for lack of a passphrase.
-    """
-    sent = re.findall("^debug1: Trying private key: (.*)\ndebug1: Authentications that can continue", log, re.M)
-    return sent, [k for k in re.findall("^debug1: Trying private key: (.*)$", log, re.M) if k not in sent and k not in _too_short(log)]
-
-
-def _too_short(log: str) -> list[str]:
-    """RSA keys ssh finds too short."""
-    return list(dict.fromkeys(re.findall(r'^(?:debug\d: )?(?:load pubkey|Load key) "(.*?)": Invalid key length', log, re.M)))
-
-
-def _left_out(log: str) -> tuple[bool, str, bool]:
-    """Keys ssh didn't try: whether an RSA one has no signature the server takes too, the kind of one the config rules
-    out with PubkeyAcceptedAlgorithms, and whether there was an RSA one but the server takes none, whatever the signature.
-    """
-    # only kinds there are, Enter adds it to their config and a server could have written that line
-    m = re.search(r"^debug1: Skipping ((?:ssh-rsa|ssh-ed25519|ecdsa-sha2-nistp\d{3}|sk-ssh-ed25519|sk-ecdsa-sha2-nistp256)"
-                  r"(?:-cert-v01)?(?:@openssh\.com)?) key .* not in PubkeyAccepted", log, re.M)
-    rsa = bool(re.search("no mutual signature algorithm|ssh-rsa key .* corresponding algorithm not supp", log))
-    takes = re.findall("^debug1: .*server-sig-algs=<([^>]*)>", log, re.M)
-    none = rsa and bool(takes) and not {"ssh-rsa", "rsa-sha2-256", "rsa-sha2-512"} & set(takes[-1].split(","))
-    return rsa and not none, m[1] if m else "", none
-
-
-def _keys_said(log: str, what: str) -> list[str]:
-    """The keys in ssh's debug lines that start with what, by file or by their comment in the agent."""
-    names, last = [], ""
-    # before 7.8 or so the file came after the fingerprint, and "accepts" didn't name the key at all
-    for said, text in re.findall(r"^debug1: (Offering|Server accepts) (?:public )?key: (.+)", log, re.M):
-        m = re.match(r"(.+?) \S+ (?:SHA256|MD5):|\S+ (?:SHA256|MD5):\S+ (.+)", text)
-        last = (m[1] or m[2]) if m else last
-        if said == what and last:
-            names.append(last)
-    return list(dict.fromkeys(names))
-
-
 def _key_names(log: str, what: str) -> list[str]:
     """_keys_said(), for the user."""
     return [tilde(name) for name in _keys_said(log, what)]
-
-
-_ASKED = ("password", "keyboard-interactive")  # ways to log in where they type something
-
-
-def turned_off(ways: Sequence[str], value: Callable[[str], str]) -> dict[str, str]:
-    """Which of these ways to log in the config rules out, and with which option. value gives what it sets for one, or "".
-
-    Only about keys and passwords, nobody misses the others.
-    """
-    wanted = value("preferredauthentications").lower()
-    options = {"password": "PasswordAuthentication", "keyboard-interactive": "KbdInteractiveAuthentication",
-               "publickey": "PubkeyAuthentication"}
-    out = {}
-    for way in (w for w in options if w in ways):
-        if value(options[way].lower()).lower() in ("no", "false"):
-            out[way] = options[way]
-        elif wanted and way not in re.split(r"[,\s]+", wanted):
-            out[way] = "PreferredAuthentications"
-        elif way in _ASKED and never_asks(value):
-            out[way] = "BatchMode"
-        elif way in _ASKED and value("numberofpasswordprompts") == "0":
-            out[way] = "NumberOfPasswordPrompts"
-    return out
-
-
-def never_asks(value: Callable[[str], str]) -> bool:
-    """Whether the config keeps ssh from asking anything. value is as in turned_off()."""
-    return value("batchmode").lower() in ("yes", "true")
 
 
 SOCKET_LIMIT = 108 if sys.platform == "linux" else 104  # what the system has room for, with the zero at the end
@@ -11100,644 +11865,6 @@ class Tester:
             shutil.rmtree(self.dir, ignore_errors=True)
 
 
-# --- sharing settings between hosts ---
-#
-# ssh takes the first value it finds, so moving a line can change a host nobody was thinking of. That's why nothing
-# here argues about whether a move is safe. We make the new config and compare what every host gets before and after.
-
-SHARE_ASK = 64  # hosts ssh gets asked about before a move, twice each. Our own comparison covers all of them
-Got = Tuple[Tuple[str, ...], str, Union[str, Tuple[str, ...]]]  # the Match lines it depends on, option and value
-GETS = Dict[str, Tuple[Got, ...]]  # what counts for a name, by option, in the order ssh comes across it
-
-
-def share_key(line: Line) -> str:
-    """What a line is about: the option under its current name, and one for the two that rule each other out."""
-    key = RENAMED.get(line.key, line.key)
-    return "proxyjump" if key in RIVAL else key
-
-
-def share_value(line: Line) -> str | tuple[str, ...]:
-    """A line's value without the spelling, to tell whether two say the same."""
-    syntax, repeat = _rules(line.key)
-    if repeat == "one_line":
-        return tuple(split_args(line.value))
-    value = _decode(line, syntax)
-    seconds = read_time(value) if line.key in ("connecttimeout", "serveraliveinterval") else None
-    return value if seconds is None else str(seconds)
-
-
-def full_names(doc: Document, sources: list[Source]) -> bool:
-    """Whether ssh may look up the full name of a host, and then go by that. No telling what it'll be."""
-    return any(ln.key == "canonicalizehostname" and ln.value.strip('"').lower() not in ("no", "false")
-               for d in [doc] + [s.doc for s in sources] for ln in d.lines)
-
-
-class Ledger:
-    """What every name gets from a config, to compare it with another version of that config.
-
-    Nobody knows how a Match or an unreadable Include turns out. So those go in as they are, with the settings they
-    could look at or decide on: moving one of these past them counts as a change, whatever ssh would make of it.
-    """
-
-    def __init__(self, doc: Document, sources: list[Source]) -> None:
-        """sources are the included files. They still fit after an edit, as long as no Include line changed."""
-        self.doc, self.pulled = doc, pulled_in(sources)
-        self.known: dict[int, tuple[Reach, list[Block]]] = {}  # by document: how to find blocks, and the Match ones
-        # by the id() of an Include line, see behind(): its files, the ones to always look in, and where the blocks are
-        self.behinds: dict[int, tuple[list[Source], set[int], Reach, dict[int, int]]] = {}
-        self.canonical = full_names(doc, sources)
-        self.twice = self.canonical or any(ln.key == "match" and "final" in ln.value.lower()
-                                           for d in [doc] + [s.doc for s in sources] for ln in d.lines)
-
-    def lines(self, name: str) -> Iterator[tuple[Block, Line, tuple[str, ...]]]:
-        """Every line that could count for name, in ssh's order. With the Match lines it depends on, if any.
-
-        A Match also shows up itself, and so does an Include that only ssh can follow.
-        """
-        yield from self.one_pass(name)
-        if self.twice:  # ssh starts over then, and Host lines go by the address
-            address = next((_decode(ln, "single") for _, ln, _ in self.one_pass(name) if ln.key == "hostname"), name)
-            yield from self.one_pass(address.replace("%h", name).lower())
-
-    def one_pass(self, name: str, doc: Document | None = None,
-                 when: tuple[str, ...] = ()) -> Iterator[tuple[Block, Line, tuple[str, ...]]]:
-        """lines() for ssh going over the config once.
-
-        doc is the included file we're in, if any. when are the Match lines that got us there.
-        """
-        doc = doc or self.doc
-        if id(doc) not in self.known:
-            blocks = doc.blocks()
-            self.known[id(doc)] = Reach(blocks), [b for b in blocks if b.kind == "match" and b.options]
-        reach, matches = self.known[id(doc)]
-        found = reach.blocks(name)
-        for b in sorted(found + matches, key=lambda b: b.index) if matches else found:
-            inner = when
-            if b.kind == "match":
-                assert b.header
-                yield b, b.header, when
-                inner += b.header.value,
-            for line in b.options:
-                if line.key != "include":
-                    yield b, line, inner
-                    continue
-                for s in self.behind(line, name):
-                    yield from self.one_pass(name, s.doc, inner)
-                if set(line.value) & set("%[\\"):
-                    yield b, line, inner
-
-    def behind(self, line: Line, name: str) -> list[Source]:
-        """The files an Include reads that can have something for name, in order. Trying them all takes forever with
-        a file per host."""
-        if id(line) not in self.behinds:
-            files = self.pulled.get(id(line), [])
-            always, blocks, home = set(), [], {}
-            for n, s in enumerate(files):
-                for b in (b for b in s.doc.blocks() if b.options):
-                    if b.kind == "match" or any(ln.key == "include" for ln in b.options):
-                        always.add(n)
-                    home[id(b)] = n
-                    blocks.append(b)
-            self.behinds[id(line)] = files, always, Reach(blocks), home
-        files, always, reach, home = self.behinds[id(line)]
-        return [files[n] for n in sorted(always | {home[id(b)] for b in reach.blocks(name)})]
-
-    def gets(self, name: str) -> GETS:
-        """What counts for name. Two configs where this is the same do the same for it."""
-        out: dict[str, list[Got]] = {}
-        done: dict[str, Line] = {}
-        for _, line, when in self.lines(name):
-            if line.kind == "header":  # what it asks about has to be the same at this point
-                for key in match_asks(line):
-                    out.setdefault(key, []).append((when, "match", line.value))
-                continue
-            if line.key == "include":
-                for seen in out.values():
-                    seen.append((when, "include", line.value))
-                continue
-            key = share_key(line)
-            entry = when, line.key, share_value(line)
-            if not beats(line, line) or key in done and beats(done[key], line) or (key in ("identityfile", "certificatefile") and entry in out.get(key, [])):
-                continue  # ssh skips a key it already has
-            out.setdefault(key, []).append(entry)
-            if not when and not adds_up(line.key):
-                done.setdefault(key, line)
-        return {k: tuple(v) for k, v in out.items()}
-
-    def winner(self, name: str, key: str) -> tuple[Block, Line] | None:
-        """The line that settles an option for name, not counting Match. key is share_key()'s."""
-        return next(((b, ln) for b, ln, when in self.lines(name)
-                     if not when and ln.kind == "option" and share_key(ln) == key and beats(ln, ln)), None)
-
-
-Changed = Dict[str, List[str]]  # names to the options that wouldn't be the same
-
-
-def compare_gets(before: Ledger, after: Ledger, names: Iterable[str]) -> Changed:
-    """Who would get something else, and which options. Empty is the proof that a move is safe."""
-    out: Changed = {}
-    for name in names:
-        a, b = before.gets(name), after.gets(name)
-        if a != b:
-            out[name] = [k for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k)]
-    return out
-
-
-def every_name(doc: Document, sources: list[Source]) -> list[str]:
-    """All the names this config is used for: aliases here and in included files, and hosts something jumps through."""
-    names: dict[str, None] = {}
-    for d in [doc] + [s.doc for s in sources]:
-        for ln in d.lines:
-            if ln.key == "host":
-                names.update((p, None) for p in split_args(ln.value) if is_concrete(p))
-            elif ln.key == "proxyjump":
-                names.update((h, None) for h in hops(ln.value) if is_concrete(h))
-    return list(names)
-
-
-def why_changed(before: Ledger, after: Ledger, name: str, key: str) -> str:
-    """In a sentence, what a move would do to one option of one host."""
-    old, new = before.winner(name, key), after.winner(name, key)
-    if not old or not new:
-        block, line = old or new or (None, None)
-        if not block or not line:
-            return MATCH_BLOCK_COULD_DECIDE.format(name=name)
-        return f"{name} {WOULD_LOSE if old else WOULD_GET} {_setting(line)}."
-    if adds_up(key):
-        a, b = ({e for e in ln.gets(name).get(key, ()) if e[1] == key} for ln in (before, after))
-        how = OTHER_VALUES if a != b else SAME_ONES_IN_ANOTHER_ORDER
-        return WOULD_GET_FOR.format(name=name, how=how, label=_label(new[1]))
-    if old[1].key == new[1].key and share_value(old[1]) == share_value(new[1]):
-        return MATCH_BLOCK_OR_INCLUDE.format(name=name)
-    return WOULD_GET_FROM.format(name=name, new=_setting(new[1]), new2=_spot(new[0]))
-
-
-def said_change(was: Said | None, now: Said | None) -> str:
-    """Two versions of an option next to each other. None is for unset."""
-    old, had = was or ("", (UNSET,))
-    label, has = now or (old, (UNSET,))
-    return NEW_HAS_WAS_OLD_HAD.format(new=label, has=', '.join(has), old=(old + ' ') * bool(old and old != label), had=', '.join(had))
-
-
-def differences(before: Ledger, old: str, after: Ledger, new: str) -> dict[str, str]:
-    """What new gets that old didn't, by option, for a host that got another name or a copy. In words."""
-    a, b = before.gets(old), after.gets(new)
-    said = {k: (FarCheck.said(before, old, k), FarCheck.said(after, new, k))
-            for k in dict.fromkeys([*a, *b]) if a.get(k) != b.get(k)}
-    return {k: said_change(was, now) for k, (was, now) in said.items() if was != now
-            and not (k == "proxyjump" and all(v is None or v[1] == ("none",) for v in (was, now)))}
-
-
-class FarCheck:
-    """OrderCheck for blocks that go to another file. Looks at what everybody gets before and after."""
-
-    def __init__(self, root: Document, ssh_dir: str, files: Callable[[str], Document], moved: list[Block]) -> None:
-        """root is the config, files gives the included ones by real path, always the same one. moved are the blocks."""
-        self.root, self.ssh_dir, self.files, self.moved = root, ssh_dir, files, moved
-        self.sources = load_includes(root, ssh_dir, files)[0]
-        self.before = Ledger(root, self.sources)
-        known = every_name(root, self.sources)
-        self.names = {n: n for n in known if self.before.twice or any(applies(b, n) for b in moved)}
-        docs = {id(d): d for d in [root] + [s.doc for s in self.sources]}
-        others = {p for d in docs.values() for b in d.blocks() if b.kind == "host" for p in b.patterns}
-        for p in dict.fromkeys(p for b in moved for p in b.patterns):
-            for q in others:  # names nobody wrote down
-                if is_concrete(p) or is_concrete(q) or "!" in (p[0], q[0]):
-                    continue
-                shared = _common_name(p, q)
-                if shared is not None:
-                    self.names.setdefault(shared, OTHER_NAMES_THAT_MATCH_PART + (
-                        p if q in ("*", p) else q if p == "*" else BOTH_AND.format(p=p, q=q)))
-
-    def changes(self, new: Mapping[int, Document]) -> tuple[dict[str, list[str]], list[str]]:
-        """Like OrderCheck.changes(). new has the documents to use in place of others, by id()."""
-        root = new.get(id(self.root), self.root)
-
-        def read(path: str) -> Document:
-            """The new version, if there is one."""
-            doc = self.files(path)
-            return new.get(id(doc), doc)
-        after = Ledger(root, load_includes(root, self.ssh_dir, read)[0])
-        out: dict[str, list[str]] = {}
-        maybe: dict[str, None] = {}
-        for name, keys in compare_gets(self.before, after, self.names).items():
-            for key in keys:
-                was, now = (self.said(ledger, name, key) for ledger in (self.before, after))
-                if key == "proxyjump" and all(said is None or said[1] == ("none",) for said in (was, now)):
-                    continue  # no proxy either way
-                if was == now:
-                    maybe[MATCH_BLOCK_OR_INCLUDE_COULD.format(names=self.names[name])] = None
-                    continue
-                text = said_change(was, now)
-                called = out.setdefault(text, [])
-                called += [self.names[name]] * (self.names[name] not in called)
-        return out, list(maybe)
-
-    @staticmethod
-    def said(ledger: Ledger, name: str, key: str) -> Said | None:
-        """What name gets for an option, not counting Match. None if nothing sets it."""
-        lines: list[Line] = []
-        for _, ln, when in ledger.lines(name):
-            if ln.kind == "option" and not when and share_key(ln) == key and not any(
-                    ln.key == o.key and share_value(ln) == share_value(o) for o in lines):
-                lines.append(ln)
-                if not adds_up(ln.key):
-                    break
-        return OrderCheck.value(lines) if lines else None
-
-
-class Common(NamedTuple):
-    """A setting several blocks have, and what sharing it takes."""
-    key: str
-    label: str
-    value: str  # for the list
-    lines: list[Line]  # what goes from the hosts
-    raw: list[str]  # what comes instead, without an indent
-    keep: list[Block]  # blocks that keep a value of their own
-    why: str = ""  # why it can't be shared, if that's clear already
-
-
-def _shared_line(lines: list[Line], value: str = "") -> str:
-    """One line for several that say the same, or with this value. The comments behind them all come along."""
-    said = dict.fromkeys(ln.trail.strip().lstrip("#").strip() for ln in lines)
-    comment = "; ".join(c for c in said if c)
-    return f"{lines[0].keyword}{lines[0].sep or ' '}{value or lines[0].value}" + (f" # {comment}" if comment else "")
-
-
-def common_settings(blocks: list[Block]) -> list[Common]:
-    """What at least two of these blocks agree on, in the first one's order. Whether it's safe to move is open.
-
-    Of an option that adds up, like IdentityFile, only what all of them have: last and in the same order, or elsewhere
-    and then with why it can't be shared.
-    """
-    have = [{} for _ in blocks]  # type: list[dict[str, list[Line]]]
-    for b, mine in zip(blocks, have):
-        for ln in b.options:
-            mine.setdefault(ln.key, []).append(ln)
-    out = []
-    for key in dict.fromkeys(k for mine in have for k in mine):
-        # IgnoreUnknown has to stay above what it's for
-        if key in ("include", "ignoreunknown"):
-            continue
-        own = [mine.get(key, []) for mine in have]
-        label = _label(next(ln for lines in own for ln in lines))
-        if adds_up(key):
-            values = [[share_value(ln) for ln in lines] for lines in own]
-            n = 0  # the last ones can go behind without changing the order, the first can't
-            while all(len(v) > n for v in values) and len({v[-1 - n] for v in values}) == 1:
-                n += 1
-            if n:
-                tails = [lines[-n:] for lines in own]
-                raw = [_shared_line(list(same)) for same in zip(*tails)]
-                out.append(Common(key, label, ", ".join(ln.value for ln in tails[0]), sum(tails, []), raw, []))
-            for v in dict.fromkeys(values[0][:len(values[0]) - n]):
-                if all(v in others for others in values):
-                    who = next((b for b, vs in zip(blocks, values) if vs[len(vs) - n - 1] != v), blocks[0])
-                    out.append(Common(key, label, str(v), [], [], [],
-                                      HAS_OTHERS_AFTER_IT_SHARED.format(who=_spot(who))))
-            continue
-        votes = Counter(share_value(lines[0]) for lines in own if lines)
-        value, n = votes.most_common(1)[0]
-        if n > 1:
-            # every line of it, or a second one that was ignored so far would take over
-            same = [lines for lines in own if lines and share_value(lines[0]) == value]
-            keep = [b for b, lines in zip(blocks, own) if lines and share_value(lines[0]) != value]
-            out.append(Common(key, label, _decode(same[0][0], _rules(key)[0]) if isinstance(value, str) else " ".join(value), sum(same, []),
-                              [_shared_line([lines[0] for lines in same])], keep))
-    return out
-
-
-def share_places(blocks: list[Block], last: int) -> list[int | None]:
-    """Where a shared block could go, best first. It goes in front of the block with that index, None is the end.
-
-    last is the index of the last block that has these settings now, it has to go behind that one.
-    Right before Defaults is what people expect. But a wildcard on the way there may set the same thing.
-    """
-    behind = blocks[last + 1:]
-    out: list[int | None] = [next((b.index for b in reversed(behind) if b.patterns == ["*"]), None)]
-    out += [b.index for b in behind if b.kind == "match" or not all(map(is_concrete, b.patterns))][:1]
-    out.append(behind[0].index if behind else None)
-    return list(dict.fromkeys(out))
-
-
-def move_shared(doc: Document, picks: list[Common], to: list[str] | int, place: int | None = None) -> Document:
-    """A new document with these settings in one place. picks are from common_settings().
-
-    to is the patterns of a new block, or the index of one that's there.
-    place is one of share_places(), for a new block.
-    """
-    drop = {id(ln) for c in picks for ln in c.lines}
-    old = doc.blocks()
-    tops = {id(doc.lines[b.first]) for b in old if b.header}
-    new = Document([])
-    for ln in doc.lines:  # in one go, a thousand hosts take too long one by one
-        if id(ln) in drop:
-            continue
-        # with the option between them gone, a comment would pass for the next host's
-        if id(ln) in tops and new.lines and new.lines[-1].kind == "comment" and new.lines[-1].indent in ("", ln.indent):
-            new.lines.append(parse_line(doc.eol))
-        new.lines.append(ln)
-    blocks = new.blocks()
-    raws = [(c.key, raw) for c in picks for raw in c.raw]
-    if isinstance(to, int):
-        at, indent = blocks[to].end, _indent(blocks[to])
-        has = {(ln.key, share_value(ln)) for ln in blocks[to].options}
-        raws = [(key, raw) for key, raw in raws if (key, share_value(parse_line(raw))) not in has]
-    else:
-        at = len(new.lines) if place is None else blocks[place].first
-        header = parse_line("Host " + " ".join(map(quote_arg, to)))
-        first = next((b for b in old for ln in b.options if id(ln) in drop), None)
-        indent = _indent(first) if first else "    "
-        _insert_header(new, at, header.raw)
-        at = 1 + next(i for i in range(at, len(new.lines)) if new.lines[i].kind == "header")
-    for n, (_, raw) in enumerate(raws):
-        _insert(new, at + n, indent + raw)
-    return new
-
-
-def moved_lines(old: Document, new: Document) -> list[str]:
-    """changes() for a document made from old by moving lines, going by which ones they are.
-
-    Hosts have lines in common here, and a plain diff would pair up one host's with another's.
-    """
-    was, now = {id(ln) for ln in old.lines}, {id(ln) for ln in new.lines}
-    out: list[str] = []
-    i = j = 0
-    head, shown = "", True  # the host we're in, and if it's in out yet. The top of the file has no name to show
-    while i < len(old.lines) or j < len(new.lines):
-        if i < len(old.lines) and id(old.lines[i]) not in now:
-            sign, line = "-", old.lines[i]
-            i += 1
-        elif j < len(new.lines) and id(new.lines[j]) not in was:
-            sign, line = "+", new.lines[j]
-            j += 1
-        else:  # what stays is in the same order in both
-            sign, line = "", new.lines[j]
-            i, j = i + 1, j + 1
-        if line.kind == "header":
-            head, shown = line.raw.strip(), bool(sign)
-        if sign and line.kind == "option" and not shown:
-            out.append(" " + head)
-            shown = True
-        if sign:
-            out.append(sign + line.raw.rstrip("\r\n"))
-    return out
-
-
-def write_into(doc: Document, block: Block, sources: list[Source], names: list[str],
-               root: Document | None = None) -> Document:
-    """A new document without that block, where each of the names has the settings itself that it got from there.
-
-    Only an attempt. Names that share a block or sit in another file can come out wrong, so compare after. root is
-    as for follow_names().
-    """
-    root = root or doc
-    ledger, blocks = ledger_of(root, sources, doc), doc.blocks()
-    lists = {b.index for b in name_lists(blocks, lone_names(sources, doc, root))} | {block.index}
-    homes: dict[str, Block] = {}
-    for b in blocks:
-        for p in b.patterns if b.index not in lists else []:
-            homes.setdefault(p, b)
-    todo: dict[int, dict[int, Line]] = {}  # lines each block gets. By id(), several of its names can want the same
-    for name in names:
-        if name in homes:
-            for ln in uses_from(ledger, block, name):
-                todo.setdefault(homes[name].index, {})[id(ln)] = ln
-    new = Document(list(doc.lines))
-    for index in sorted(todo, reverse=True):  # bottom up, so the rest stay where they are
-        b, indent = blocks[index], _indent(blocks[index] if blocks[index].options else block)
-        lines = [ln for ln in block.options if id(ln) in todo[index]]
-        at = b.end
-        if index > block.index and b.start is not None:  # what came first still has to, but below the note
-            at = b.start + 1 + sum(ln in doc.lines[b.start + 1:b.end] for ln in note_lines(doc, b))
-        for n, ln in enumerate(lines):
-            _insert(new, at + n, indent + ln.raw.strip(_WS + "\n"))
-    delete_block(new, new.blocks()[block.index])
-    return new
-
-
-def uses_from(ledger: Ledger, block: Block, name: str) -> list[Line]:
-    """The lines of one block that name really gets, so not the ones something earlier already sets."""
-    mine, out = {id(ln) for ln in block.options}, []
-    seen: dict[str, Line] = {}
-    for _, line, when in ledger.lines(name):
-        if line.kind == "header" or line.key == "include":
-            continue
-        key = share_key(line)
-        if not beats(line, line):
-            continue
-        if id(line) in mine and (key not in seen or adds_up(line.key) or not beats(seen[key], line)):
-            mine.discard(id(line))  # ssh can go over the config twice
-            out.append(line)
-        if not when:
-            seen.setdefault(key, line)
-    return out
-
-
-def name_lists(blocks: list[Block], more: Iterable[str] = ()) -> list[Block]:
-    """Blocks like Host web1 db1 where each has its own block too, so this only holds what they share.
-
-    more is names that are hosts already in other files, see lone_names().
-    """
-    # further down only one with a single name counts, or Host a b and Host b a would share with each other
-    seen, out = {p for b in blocks if len(b.patterns) == 1 for p in b.patterns}.union(more), []
-    for b in blocks:
-        if len(b.patterns) > 1 and all(is_concrete(p) and p in seen for p in b.patterns):
-            out.append(b)
-        seen.update(b.patterns)
-    return out
-
-
-def shut_out(doc: Document, new: Mapping[str, list[str]]) -> list[Block]:
-    """Blocks with a !name for one of these, if that becomes something else. new is as for follow_names()."""
-    names = {f"!{old}" for old, now in new.items() if now and now != [old]}
-    return [b for b in doc.blocks() if names & set(b.patterns)] if names else []
-
-
-def own_block(doc: Document, name: str, more: Iterable[str] = ()) -> Block:
-    """The block that's about this host, not one with settings it shares. There has to be one with that name.
-
-    more is as for name_lists().
-    """
-    blocks = doc.blocks()
-    lists = {b.index for b in name_lists(blocks, more)}
-    return min((b for b in blocks if name in b.patterns), key=lambda b: (b.index in lists, b.index))
-
-
-def listed_names(sources: list[Source], doc: Document | None = None, root: Document | None = None) -> set[str]:
-    """The hosts from included files that show up in the list.
-
-    For an edit in one of those, doc is that one and root the config: then it's the hosts from all files but doc.
-    That's every name another file provides. For name_lists() only lone_names() count.
-    """
-    docs = {id(d): d for d in [s.doc for s in sources if s.listed] + ([root] if root else []) if d is not doc}
-    return {p for d in docs.values() for ln in d.lines if ln.key == "host" for p in split_args(ln.value)}
-
-
-def lone_names(sources: list[Source], doc: Document | None = None, root: Document | None = None) -> set[str]:
-    """The hosts from other files that count as hosts already for name_lists(): the ones with a Host line to themselves.
-
-    A name that's only on a line with others doesn't, or the same Host a b in two files would each be what the other
-    one's hosts share, and host_rows() goes by this too. doc and root are as for listed_names().
-    """
-    docs = {id(d): d for d in [s.doc for s in sources if s.listed] + ([root] if root else []) if d is not doc}
-    return {ps[0] for d in docs.values() for ps in (split_args(ln.value) for ln in d.lines if ln.key == "host")
-            if len(ps) == 1}
-
-
-def ledger_of(root: Document, sources: list[Source], doc: Document, new: Document | None = None) -> Ledger:
-    """What everybody gets from the config root, with new in place of doc, which is root or an included file."""
-    if doc is root:
-        return Ledger(new or root, sources)
-    return Ledger(root, [s._replace(doc=new) if new and s.doc is doc else s for s in sources])
-
-
-def follow_names(doc: Document, sources: list[Source], change: Callable[[], object],
-                 new: dict[str, list[str]], root: Document | None = None) -> None:
-    """Run an edit that renames, copies or deletes hosts, and do the same to the lines that share settings by name.
-
-    change is the edit. new is what each name becomes: itself and a copy, another one, or nothing. root is the config
-    if doc is an included file. A !name stays out under its new name too, or a jump host could end up behind itself.
-    """
-    root = root or doc
-    barred = [b.header for b in shut_out(doc, new)]
-    headers = [b.header for b in name_lists(doc.blocks(), lone_names(sources, doc, root))
-               if set(new) & set(b.patterns)]
-    change()
-    for header in barred:
-        start = next((n for n, ln in enumerate(doc.lines) if ln is header), None)
-        if start is not None and header:
-            names = [f"!{n}" if p[:1] == "!" else p for p in split_args(header.value)
-                     for n in (new.get(p[1:]) or [p[1:]] if p[:1] == "!" else [p])]
-            doc.lines[start] = header.with_value(" ".join(map(quote_arg, dict.fromkeys(names))))
-    alone: list[Line] = []
-    for header in headers:
-        block = next((b for b in doc.blocks() if b.header is header), None)
-        if not block or not block.header or block.start is None:
-            continue
-        names = list(dict.fromkeys(n for p in block.patterns for n in new.get(p, [p])))
-        if names:
-            doc.lines[block.start] = block.header.with_value(" ".join(map(quote_arg, names)))
-            alone += [doc.lines[block.start]] * (len(names) == 1)
-        else:
-            delete_block(doc, block)
-    for header in alone:  # nobody to share with, and it would look like a second host with that name
-        block = next(b for b in doc.blocks() if b.header is header)
-        before, after = ledger_of(root, sources, doc), write_into(doc, block, sources, block.patterns, root)
-        if not compare_gets(before, ledger_of(root, sources, doc, after), every_name(root, sources)):
-            doc.lines[:] = after.lines
-
-
-def suggest_pattern(names: list[str]) -> str | None:
-    """A wildcard these names have in common, None if there's no obvious one. It may well match others too."""
-    if len(names) < 2:
-        return None
-
-    def shared(names: list[str]) -> str:
-        """What they all start with. The first and last by name differ the most."""
-        a, b = min(names), max(names)
-        return a[:next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))]
-    start, end = shared(names), shared([n[::-1] for n in names])[::-1]
-    stem = start.rstrip("0123456789")
-    if stem and all(re.fullmatch(r"\d+", n[len(stem):]) for n in names):
-        return stem + "*"  # web1 and web12 are about web, not web1
-    # whole words only, web-front and web-forge aren't about web-f
-    start = re.match(r"(?:.*[-._:])?", start, re.S)[0]  # type: ignore[index]  # matches anything
-    end = re.search(r"(?:[-._:].*)?$", end, re.S)[0]  # type: ignore[index]
-    if not (start or end) or any(len(n) < len(start) + len(end) for n in names):
-        return None
-    return f"{start}*{end}"
-
-
-def in_plain(pattern: str) -> str:
-    """What a wildcard stands for, without the wildcard."""
-    start, star, end = pattern.partition("*")
-    if star and is_concrete(start + end):
-        both = [STARTS_WITH.format(start=start)] * bool(start) + [ENDS_WITH.format(end=end)] * bool(end)
-        return EVERY_NAME.format(both=AND.join(both)) if both else EVERY_NAME_2
-    return EVERY_NAME_THAT_LOOKS.format(pattern=pattern)
-
-
-def patterns_error(patterns: list[str], names: set[str]) -> str | None:
-    """What's wrong with who a new shared block is for, None if it's fine. names are the hosts there are."""
-    if all(p.startswith("!") for p in patterns):
-        return ONLY_LEAVES_HOSTS_OUT_SAY if patterns else TYPE_AT_LEAST_ONE_NAME
-    if "*" in patterns and len(patterns) == 1:
-        return ALONE_IS_EVERY_HOST
-    for p in patterns:
-        plain = re.sub("[*?]", "x", p[p.startswith("!"):])
-        error = alias_error(plain)
-        if error:
-            return PUT_SPACES_BETWEEN_NAMES if "," in p else error.replace("alias", p, 1)
-    lost = [p for p in patterns if is_concrete(p) and p not in names]
-    if lost:
-        return ISNT_IN_YOUR_LIST_ADD.format(lost=lost[0])
-    if len(patterns) == 1 and is_concrete(patterns[0]):
-        return THATS_ONLY_TO_CHANGE.format(patterns=patterns[0])
-    return None
-
-
-# --- saving ---
-
-def raw_lines(data: bytes) -> list[str]:
-    """The lines as ssh sees them, without their endings. str.splitlines() also splits at a form feed and others."""
-    lines = data.decode("utf-8", "surrogateescape").split("\n")
-    return [ln[:-1] if ln.endswith("\r") else ln for ln in (lines if lines[-1] else lines[:-1])]
-
-
-def make_dirs(path: str) -> None:
-    """os.makedirs() that lets nobody else in, also on the way there and whatever the umask."""
-    old = os.umask(0o077)
-    try:
-        os.makedirs(path, exist_ok=True)
-    finally:
-        os.umask(old)
-
-
-def true_path(path: str) -> str:
-    """abspath() that goes where the kernel and ssh go: a .. behind a symlink is up from what the link points to."""
-    at = "/"
-    for part in os.path.join(os.getcwd(), path).split("/"):
-        if part == "..":
-            at = os.path.dirname(os.path.realpath(at) if os.path.islink(at) else at)
-        elif part not in ("", "."):
-            at = os.path.join(at, part)
-    return at
-
-
-def root_check(path: str) -> None:
-    """OSError if we're root and there's a symlink on the way to path, or at the end, or if another user can change a
-    folder on the way.
-
-    Root can write wherever a link leads, and whoever can change the folder can put one there after we looked. So there's
-    no judging which ones are fine. Only links right in / are, that's how the system itself is laid out, like /var on
-    macOS. What doesn't exist yet is fine too.
-    """
-    if os.geteuid() != 0:
-        return
-    at, theirs = "/", ""
-    parts = [p for p in os.path.join(os.getcwd(), path).split("/") if p not in ("", ".")]
-    for n, part in enumerate(parts, 1):  # abspath() would drop a link in front of a ..
-        top = at == "/"
-        at = os.path.dirname(at) if part == ".." else os.path.join(at, part)
-        try:
-            if os.path.islink(at):
-                if not top:
-                    raise OSError(errno.ELOOP, IS_SYMLINK_AND_SSHCFG_DOESNT.format(at=tilde(at)))
-                at = os.path.realpath(at)
-            st = os.lstat(at)
-        except FileNotFoundError:
-            break
-        if n < len(parts) and (st.st_uid != 0 or st.st_mode & 0o022):
-            theirs = theirs or at
-    if theirs:
-        raise OSError(errno.EPERM, ANOTHER_USER_CAN_CHANGE.format(theirs=tilde(theirs)))
-
-
-class ChangedOnDisk(Exception):
-    """The live file isn't what the user agreed to replace. Nothing was saved."""
-
-
 # --- one at a time ---
 #
 # Several people or machines can share a config. While somebody has unsaved edits, a file next to it says who:
@@ -11999,6 +12126,34 @@ def signals_held() -> Iterator[None]:
         yield
     finally:
         signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+HUGE = 1 << 20  # a config with thousands of hosts is still well below this
+
+
+class Backup(NamedTuple):
+    """An older version of the config, as Store.backups() found it. It may have changed since."""
+    path: str
+    name: str  # without the folder
+    when: float  # epoch seconds, see backup_time()
+    size: int  # bytes
+    id: tuple[int, ...]  # to tell if it's still the same file
+
+
+def _identity(st: os.stat_result) -> tuple[int, ...]:
+    """What to compare to see if somebody edited the file or put another one in its place."""
+    return st.st_mode, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
+
+
+def backup_time(stamp: str, mtime: float) -> float:
+    """The name has local time, which is ambiguous when clocks go back and off after a trip.
+
+    If the file's own time differs by a whole time zone it's the better one. Else it's from a copy or a touch.
+    ValueError if stamp isn't a real date, OverflowError if it's out of range.
+    """
+    named = time.mktime(time.strptime(stamp, "%Y%m%d-%H%M%S"))
+    off = mtime - named
+    return mtime if abs(off) < 27 * 3600 and (off + 5) % 900 < 10 else named
 
 
 class Store:
@@ -12780,21 +12935,6 @@ class Leftover(NamedTuple):
     lock: int  # open file, forget() and release() close it
 
 
-SCRATCH = ".made-by-sshcfg"  # in every folder scratch_dir() makes, the name alone could be somebody else's
-
-
-def scratch_dir(prefix: str = "sshcfg-", where: str | None = None) -> str:
-    """A private folder for copies ssh gets to read, None for the system's temp folder. The caller removes it."""
-    folder = tempfile.mkdtemp(prefix=prefix, dir=where)
-    try:
-        with open(os.path.join(folder, SCRATCH), "wb"):
-            pass
-    except OSError:
-        shutil.rmtree(folder, ignore_errors=True)  # without the marker nobody would sweep it up
-        raise
-    return folder
-
-
 def sweep_temp() -> None:
     """Remove the scratch folders that an sshcfg died over. They only hold copies."""
     ours = tempfile.gettempdir()
@@ -13509,34 +13649,6 @@ def merge_over(base: bytes, mine: bytes, theirs: bytes) -> tuple[bytes, list[str
 
 # --- backups ---
 
-HUGE = 1 << 20  # a config with thousands of hosts is still well below this
-
-
-class Backup(NamedTuple):
-    """An older version of the config, as Store.backups() found it. It may have changed since."""
-    path: str
-    name: str  # without the folder
-    when: float  # epoch seconds, see backup_time()
-    size: int  # bytes
-    id: tuple[int, ...]  # to tell if it's still the same file
-
-
-def _identity(st: os.stat_result) -> tuple[int, ...]:
-    """What to compare to see if somebody edited the file or put another one in its place."""
-    return st.st_mode, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns
-
-
-def backup_time(stamp: str, mtime: float) -> float:
-    """The name has local time, which is ambiguous when clocks go back and off after a trip.
-
-    If the file's own time differs by a whole time zone it's the better one. Else it's from a copy or a touch.
-    ValueError if stamp isn't a real date, OverflowError if it's out of range.
-    """
-    named = time.mktime(time.strptime(stamp, "%Y%m%d-%H%M%S"))
-    off = mtime - named
-    return mtime if abs(off) < 27 * 3600 and (off + 5) % 900 < 10 else named
-
-
 def show_time(when: float) -> str:
     """Epoch seconds as local time, to the minute."""
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(when))
@@ -13557,20 +13669,6 @@ def age(seconds: float) -> str:
 def show_size(size: int) -> str:
     """Bytes for people, 1.5 KB rather than 1536."""
     return f"{size} B" if size < 1000 else SIZE_KB.format(size=size / 1024) if size < 1000 << 10 else SIZE_MB.format(size=size / (1 << 20))
-
-
-def block_label(block: Block) -> str:
-    """What to call a block when talking about it, all its names included."""
-    if block.kind != "host":
-        return MATCH_VALUE.format(value=block.header.value) if block.header else TOP_OF_FILE
-    return DEFAULTS if block.patterns == ["*"] else " ".join(block.patterns)
-
-
-def _own_first(doc: Document, block: Block) -> int:
-    """Where the lines about the block itself start. The heading of its group can sit right on top of them."""
-    if block.start is None or block.first == block.start:
-        return block.first
-    return block.first + _above(doc.lines[block.first:block.start], block.patterns)
 
 
 def _block_text(doc: Document, block: Block) -> list[str]:
@@ -13815,11 +13913,6 @@ def not_as_before(old: Ledger, now: Ledger, name: str) -> list[str]:
 # Filtering ranks, and when a host was last used lives in a small file of its own. Neither ever
 # touches the config.
 
-def fold(text: str) -> str:
-    """For comparing. An accent can be its own character or not, and that looks the same."""
-    return text.lower() if text.isascii() else unicodedata.normalize("NFC", text).casefold()
-
-
 def place(name: str, word: str) -> tuple[int, int] | None:
     """How well word fits name and where, None if it's not in there. Both folded.
 
@@ -13849,12 +13942,6 @@ def span(text: str, word: str) -> tuple[int, int] | None:
             start = i
     found = place(folded, word)
     return (origin[found[1]][0], origin[found[1] + len(word) - 1][1]) if found else None
-
-
-def by_name(name: str) -> list[str | tuple[int, str]]:
-    """Sort key that puts web2 before web10."""
-    parts = re.split(r"([0-9]+)", fold(name))
-    return [(len(p.lstrip("0")), p.lstrip("0")) if i % 2 else p for i, p in enumerate(parts)]
 
 
 class Finder:
@@ -14528,54 +14615,6 @@ def scroll_top(selected: int, top: int, height: int) -> int:
     return max(top, selected - height + 1)
 
 
-def spaced(text: str) -> str:
-    """Text with plain spaces for all the other kinds. Web pages are full of no-break ones, and Option-Space types one."""
-    return text if text.isascii() else "".join(" " if unicodedata.category(c) == "Zs" else c for c in text)
-
-
-def clean(text: str) -> str:
-    """Config text can hold anything, don't let it near the terminal raw."""
-    if text.isprintable():
-        return text
-    return "".join(c if c.isprintable() else " " if c == "\t" else "?" for c in spaced(text))
-
-
-# vowel signs and the like that take up room. Linux gives them a column, macOS puts them on the letter
-_BESIDE = sys.platform == "linux"
-
-
-def cells(text: str) -> int:
-    """How many columns the terminal needs for it. Not for raw config text, clean() that first."""
-    if text.isascii():  # nearly all of it, and this runs for everything we draw
-        return len(text)
-    # marks sit on the character before them, and so do the later parts of a loose hangul syllable
-    return sum(1 if _BESIDE and unicodedata.category(c) == "Mc" else
-               0 if unicodedata.category(c)[0] == "M" or "\u1160" <= c <= "\u11ff" else
-               2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in text)
-
-
-def fit(text: str, width: int) -> str:
-    """As much as goes into width cells, cleaned. No sign that something's missing, see pad() and cut() for that."""
-    text = clean(text)
-    if text.isascii():
-        return text[:max(0, width)]
-    out, used = [], 0
-    for c in text:
-        used += cells(c)
-        if used > width:
-            break
-        out.append(c)
-    return "".join(out)
-
-
-def pad(text: str, width: int) -> str:
-    """Exactly width cells, cleaned. Ends in a ~ if it had to be cut."""
-    text = clean(text)
-    if cells(text) > width:
-        text = fit(text, width - 1) + "~" * (width > 0)
-    return text + " " * (width - cells(text))
-
-
 def wrap(text: str, width: int) -> list[str]:
     """Cleaned and split into lines of at most width cells, at spaces if it can. At least one line, even if empty.
 
@@ -14600,17 +14639,6 @@ def wrap(text: str, width: int) -> list[str]:
             out.append("")
         out[-1] += c
     return out
-
-
-GAP = 2
-
-
-def column_widths(rows: list[tuple[str, ...]], width: int) -> list[int]:
-    """As wide as the content, taking from the widest when it doesn't fit. rows can't be empty."""
-    widths = [max(cells(clean(c)) for c in col) for col in zip(*rows)]
-    while sum(widths) + GAP * (len(widths) - 1) > width and max(widths) > 4:
-        widths[widths.index(max(widths))] -= 1
-    return widths
 
 
 Text = Union[str, List[Tuple[str, int]]]  # plain, or pieces with their own attributes
@@ -24029,15 +24057,6 @@ def ask_match_exec() -> bool:
     return input(CHECK_IT_Y_N).strip().lower() in ("y", "yes")
 
 
-def bad_permissions(path: str) -> bool:
-    """ssh's own rule for the default config, it doesn't look at -F ones. Saving would quietly get around it."""
-    try:
-        st = os.stat(path)
-    except OSError:
-        return False
-    return st.st_uid not in (0, os.getuid()) or bool(st.st_mode & 0o022)
-
-
 def _terminate(signum: int, _frame: object) -> None:
     """Signal handler. Exits through SystemExit, so the terminal gets restored and the working copy dealt with."""
     # closing a window can send two, and the second would interrupt the cleanup
@@ -24059,11 +24078,6 @@ def emit(lines: list[str]) -> None:
     except OSError as e:
         fail(CANT_WRITE_OUTPUT.format(strerror=e.strerror))
         raise SystemExit(2)
-
-
-def ssh_takes(alias: str) -> bool:
-    """ssh refuses the rest on its command line (or splits them at the @), and in a script they could do worse."""
-    return alias.isprintable() and not alias.startswith("-") and not set(alias) & set(" '`\"$\\;&<>|(){},@")
 
 
 def list_hosts(path: str, given: bool, long: bool) -> int:
