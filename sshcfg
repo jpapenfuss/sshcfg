@@ -11802,6 +11802,7 @@ class Lease:
     EVERY = 30.0  # seconds
     MISSED = 3
     held: list[Lease] = []
+    ended: set[bytes] = set()  # what ours said. One can still be there, if its drive was away when we let go
     guard = threading.RLock()  # for held, and for the files of those in there
 
     def __init__(self, path: str, token: str = "") -> None:
@@ -11926,6 +11927,7 @@ class Lease:
         with Lease.guard:
             if self in Lease.held:
                 Lease.held.remove(self)
+            Lease.ended.add(self.said)
             with suppress(OSError):
                 if Lease._look(self.path)[0] == self.said:  # even a lost one, it can be back and would lock us out
                     os.unlink(self.path)
@@ -11955,6 +11957,8 @@ class Lease:
             owner = user_name(os.lstat(path).st_uid)
         except OSError:
             return None
+        if seen[0] in cls.ended:
+            return Holder("gone", owner, seen=seen)  # our process is still there, so that wouldn't tell
         user, machine, token, boot, since, pid = owner, "", "", "", "", 0
         with suppress(ValueError, KeyError, TypeError, RecursionError):
             said = json.loads(seen[0])
@@ -12004,6 +12008,7 @@ class Store:
         self.path = true_path(os.path.expanduser(path))
         self.wanted = token
         self.copy = ""  # its path. write() can move it, so don't hold on to this
+        self.strays: set[str] = set()  # copies on a drive that went away, for when it's back
         self.resting = False  # there's no file at that path, nothing's been edited
         self.lock = -1  # open file that holds the copy's lock, -1 for none
         self.locks = True  # whether the drive has any
@@ -12188,16 +12193,23 @@ class Store:
                             f.truncate()
                         self.relock()
             except FileNotFoundError:
+                old = self.copy
                 self._publish(data, None)
+                self.strays.add(old)
+            self._drop_strays()
         self.behind = False
 
     def _lease(self) -> str:
         """Where the lease for editing the config goes."""
         return os.path.join(self.dir, f".{self.name}.sshcfg.lock")
 
+    def _leased(self) -> bool:
+        """Whether we have the lease, and for the file we'd save to. follow() can fail with the old one's."""
+        return self.lease is not None and self.lease.path == self._lease() and self.lease.renew()
+
     def editor(self) -> Holder | None:
         """Who else has unsaved edits, None if nobody does."""
-        if self.lease and self.lease.renew():
+        if self._leased():
             return None
         who = Lease.holder(self._lease())
         return who if who and who.state != "gone" and not self._rebooted(who) else None
@@ -12218,16 +12230,19 @@ class Store:
 
         anyway is a silent one the user takes over from. That can raise any OSError.
         """
-        if self.lease and self.lease.renew():
+        if self._leased():
             return
         self.release_lease()
         with signals_held():
             try:
-                self.lease = Lease.take(self._lease(), self.token(self.copy), anyway)
-            except Held as e:
-                if anyway or not self._rebooted(e.who):
-                    raise
-                self.lease = Lease.take(self._lease(), self.token(self.copy), e.who)
+                try:
+                    self.lease = Lease.take(self._lease(), self.token(self.copy), anyway)
+                except Held as e:
+                    if anyway or not self._rebooted(e.who):
+                        raise
+                    self.lease = Lease.take(self._lease(), self.token(self.copy), e.who)
+            except Held:
+                raise
             except OSError:
                 if anyway:
                     raise
@@ -12244,7 +12259,7 @@ class Store:
         with signals_held():
             if self.resting:
                 self.release_lease()  # a save without edits, after somebody deleted the config
-            if self.resting or self.behind or self._written() != self.original:
+            if self.resting or self.behind or self._written() not in (None, self.original):
                 return
             self._remove()
             self.resting = True
@@ -12347,6 +12362,15 @@ class Store:
             with suppress(OSError):
                 os.unlink(path)
         self._unlock()
+        self._drop_strays()
+
+    def _drop_strays(self) -> None:
+        """Remove what's in strays, or the next session takes them for unsaved edits. What's still away stays in there."""
+        for path in self.strays - {self.copy}:
+            with suppress(OSError):
+                os.unlink(path)
+                self.strays.discard(path)
+                os.unlink(self._base(path))
 
     # The copy is locked for as long as we run, and the lock goes when we do, however that happens.
     # So an unlocked one is what's left of a session that died. Its base is the config that session started from.
@@ -12469,6 +12493,7 @@ class Store:
                 with suppress(OSError):
                     self.follow()  # the next session looks there
                     if self._written() not in (None, self.original):
+                        self._drop_strays()
                         self._unlock()
                         self.release_lease()
                         return True
@@ -16732,8 +16757,8 @@ class App:
                 except Held as e:
                     if store.modified(doc):
                         self.message(TOOK_OVER_WHILE_ASLEEP.format(who=e.who.who(), file=self.call(store, False)), bad=True)
-            if not store.resting and not store.modified(doc):
-                store.rest()
+            if (store.lease or not store.resting) and not store.modified(doc):
+                store.rest()  # also when they took over and then didn't edit
         if len(self.layers) > 1:
             # a form can't have its block swapped out from under it, so only say it
             for store, _ in self.open_files() if self.started and not self.note else []:
