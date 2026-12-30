@@ -11774,6 +11774,7 @@ class Holder(NamedTuple):
     quiet: float = 0  # seconds since the last renewal, for a silent one
     token: str = ""  # of the working copies that go with it
     seen: tuple[bytes, int] = (b"", 0)  # what's in the file and when that was written, a renewal changes it
+    running: bool = False  # its process is on this machine and still there, that beats any lock
 
     def who(self) -> str:
         """For the start of a sentence."""
@@ -11962,7 +11963,8 @@ class Lease:
             boot, since = str(said["boot"]), str(said["started"])  # only to compare, so as they are
             user, machine, token = (clean(str(said[k]))[:60] for k in ("user", "machine", "token"))
         if pid and boot and boot == this_boot():
-            return Holder("here" if running(pid, since) else "gone", user, machine, 0, token, seen)
+            alive = running(pid, since)
+            return Holder("here" if alive else "gone", user, machine, 0, token, seen, alive)
         now = cls.now(path)
         quiet = 0 if now is None else max(now - seen[1] / 1e9, 0)  # can't write there, so we can't edit anyway
         return Holder("silent" if quiet > cls.EVERY * (cls.MISSED + 1) else "here", user, machine, quiet, token, seen)
@@ -12092,8 +12094,10 @@ class Store:
                 if resting:
                     data = self.original
                 else:
-                    with open(old, "rb") as f:
-                        data = f.read()
+                    written = self._written()
+                    if written is None:
+                        raise FileNotFoundError(errno.ENOENT, SWAPPED)
+                    data = written
                 usable = os.path.isdir(self.dir) and os.access(self.dir, os.W_OK | os.X_OK)
                 self._publish(data, self.dir if usable else None)
             except OSError:
@@ -12182,6 +12186,7 @@ class Store:
                         with open(self._open_ours(self.copy), "r+b") as f:
                             f.write(data)
                             f.truncate()
+                        self.relock()
             except FileNotFoundError:
                 self._publish(data, None)
         self.behind = False
@@ -12199,7 +12204,7 @@ class Store:
 
     def _rebooted(self, who: Holder) -> bool:
         """Whether that was us before this machine restarted. Then there's no need to wait or to ask."""
-        if not self.locks or who.user != user_name(os.geteuid()) or who.machine != clean(socket.gethostname())[:60] \
+        if who.running or not self.locks or who.user != user_name(os.geteuid()) or who.machine != clean(socket.gethostname())[:60] \
                 or not re.fullmatch("[a-z0-9_]+", who.token):
             return False
         try:
@@ -12239,7 +12244,7 @@ class Store:
         with signals_held():
             if self.resting:
                 self.release_lease()  # a save without edits, after somebody deleted the config
-            if self.resting or self.behind or _read_or_none(self.copy) != self.original:
+            if self.resting or self.behind or self._written() != self.original:
                 return
             self._remove()
             self.resting = True
@@ -12405,6 +12410,26 @@ class Store:
             if os.path.lexists(temp):  # network drives can say it failed when it didn't
                 raise
 
+    def _written(self) -> bytes | None:
+        """What's in the copy, None if it's gone.
+
+        Goes through the file we have open. On an SMB share macOS drops the lock once we close any other one on it.
+        """
+        try:
+            ours = self.lock >= 0 and os.path.samestat(os.fstat(self.lock), os.stat(self.copy, follow_symlinks=False))
+        except OSError:
+            ours = False
+        if not ours:  # gone, let go of, swapped, or a drive that makes up its file numbers
+            return _read_or_none(self.copy)
+        os.lseek(self.lock, 0, os.SEEK_SET)
+        return self._slurp(self.lock)
+
+    def relock(self) -> None:
+        """After something here had to open the copy by its name, see _written()."""
+        if self.lock >= 0 and self.locks:
+            with suppress(OSError):
+                fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
     def _unlock(self) -> None:
         """Let go of the copy. From here on it's a leftover to any other sshcfg."""
         if self.lock >= 0:
@@ -12443,9 +12468,7 @@ class Store:
             if not self.finished:
                 with suppress(OSError):
                     self.follow()  # the next session looks there
-                    with open(self.copy, "rb") as f:
-                        kept = f.read() != self.original
-                    if kept:
+                    if self._written() not in (None, self.original):
                         self._unlock()
                         self.release_lease()
                         return True
@@ -14955,7 +14978,10 @@ class App:
         if data is None and (self.config.behind or self.config.resting):
             data = self.main.to_bytes()
         if not edited and data is None:
-            yield self.config.copy, lambda text: text
+            try:
+                yield self.config.copy, lambda text: text
+            finally:
+                self.config.relock()
             return
         folder = ""
         try:
@@ -23991,18 +24017,23 @@ def first_check(store: Store, ask: Callable[[], bool]) -> tuple[list[Problem], b
     agreed = None
     while True:
         errors, risky, lines = scan_config(store.copy)
+        store.relock()
         if errors:
             return [Problem(None, e) for e in errors], None, lines
         if not risky or agreed is False:
             break
         agreed = ask()
-        if scan_config(store.copy)[2] <= lines:  # or a file changed while they thought about it
+        again = scan_config(store.copy)[2]
+        store.relock()
+        if again <= lines:  # or a file changed while they thought about it
             break
     try:
         return check_config(store.copy, store.load(), agreed), agreed, lines
     except NoSsh as e:
         e.args = (*e.args, agreed, lines)
         raise
+    finally:
+        store.relock()
 
 
 def edit_broken(path: str, problem: Problem, lines: list[Line]) -> bool:

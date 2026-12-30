@@ -17,7 +17,7 @@ from typing import Any, Callable
 from unittest import mock
 
 from helpers import doc, load, write
-from test_saving import no_root, read
+from test_saving import died, no_root, read
 
 m = load()
 # mv goes from the config to work, so work has to be first
@@ -305,7 +305,7 @@ class KilledTests(JournalCase):
     def test_edits_stay_while_a_save_can_be_taken_back(self):
         work = self.stores()[0]
         work[0].write(work[1])
-        work[0]._unlock()  # died
+        died(work[0])
         self.cut_off(finish=1)
         again = m.Store(f"{self.dir}/work")
         self.assertEqual(again.leftovers()[0], [])

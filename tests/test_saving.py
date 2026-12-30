@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import json
 import os
 import resource
 import shutil
@@ -28,6 +29,16 @@ def read(path: str) -> str:
     """The whole file."""
     with open(path) as f:
         return f.read()
+
+
+def died(s: m.Store) -> None:
+    """Leave s the way a killed process does: nothing cleaned up, no lock, and a lease from a process that's gone."""
+    s._unlock()
+    if s.lease:
+        with m.Lease.guard:
+            m.Lease.held.remove(s.lease)
+        # no system has ids that high
+        write(s.lease.path, json.dumps({**json.loads(s.lease.said), "pid": (1 << 31) - 1}), 0o644)
 
 
 class SaveCase(unittest.TestCase):
