@@ -138,8 +138,8 @@ class FailingTests(SaveCase):
 
 
 class SignalTests(SaveCase):
-    def signalled(self, n: int, *sigs: int) -> int | None:
-        """Open, save and close in a child that gets sigs at the nth line. Returns its status, None if it was done."""
+    def signalled(self, n: int, *sigs: int) -> int:
+        """Open, save and close in a child that gets sigs at the nth line. Returns its status, 98 if it was done before they all came."""
         pid = os.fork()
         if not pid:
             status = 99

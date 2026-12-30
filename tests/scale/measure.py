@@ -12,19 +12,19 @@ from helpers import Tui  # noqa: E402
 STEPS = (  # what, keys, what's on screen once it's done
     ("to the last host", "\x1b[F", "Defaults (Host *)"),
     ("filter by name", "/web19", "Filter: web19"),
-    ("clear the filter", "\x1b", "Q quit"),
+    ("clear the filter", "\x1b", "q quit"),
     ("all keys", "K", "Used by"),
-    ("back", "\x1b", "Q quit"),
+    ("back", "\x1b", "q quit"),
     ("problems", "p", "> Problems"),
-    ("back", "\x1b", "Q quit"),
+    ("back", "\x1b", "q quit"),
     ("first host, open the form", "\x1b[He", "Esc back"),
     ("find a field", "/user\r", "> User"),
     ("change it", "\r", "Someone else..."),
     ("cancel", "\x1b", "Esc back"),
     ("unset the key", "/private\rx", "unsaved changes"),
-    ("back to the list", "\x1b", "Q quit"),
+    ("back to the list", "\x1b", "q quit"),
     ("what ssh will do", "v", "what ssh will do"),
-    ("back", "\x1b", "Q quit"),
+    ("back", "\x1b", "q quit"),
     ("undo", "u", "Undid"),
     ("redo", "\x12", "unsaved changes"),
     ("see what changed", "s", "Save these changes?"),
@@ -41,7 +41,7 @@ def main() -> None:
         since = time.monotonic()
         t = Tui(home + "/.ssh/config", home, empty)
         t.settle = lambda: None  # type: ignore[method-assign]  # it waits for quiet, and that would count
-        for what, keys, seen in (("start", "", "Q quit"), *STEPS):
+        for what, keys, seen in (("start", "", "q quit"), *STEPS):
             if keys:
                 t.redraw()
                 since = time.monotonic()
