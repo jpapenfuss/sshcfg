@@ -148,7 +148,7 @@ it is. With more than that, like `deploy@10.0.0.5` or `ssh -p 2222 deploy@10.0.0
 the parts. `y` puts each where it belongs: `Address`, `User` and `Port`.
 
 If you typed only the address, set `User` too, unless it's the same name as on your own machine. `Enter` on it lists the
-users your config has already. `Someone else...` lets you type one.
+users your config has already and your own name here. `Someone else...` lets you type one.
 
 ### 3. The key
 
@@ -175,7 +175,8 @@ ssh checks every change you make. If it rejects one, you hear about it right awa
 ### 5. Connect
 
 Press `Enter` on the host. ssh takes over the terminal, and everything you see from here on is ssh itself: the question
-about an unknown server the first time, the password, the session. Log out and you're back in the list.
+about an unknown server the first time, the password, the session. Log out and you're back in the list. A session that
+ends by itself right away, like GitHub's hello, stays on screen until you press a key.
 
 If you have unsaved changes, it asks to save first, because ssh only reads the saved file.
 
@@ -187,8 +188,10 @@ From now on `ssh web1` works in any terminal.
 
 ### 6. Stop typing the password
 
-A key only works once the server knows it. Press `y` on the host. sshcfg shows which key goes to which server, and
-nothing connects before you press `i`. Then you type the password one more time, into ssh and not into sshcfg.
+A key only works once the server knows it. Press `y` on the host. If it has no key set and there isn't exactly one in
+`~/.ssh`, sshcfg asks which one, and `New key...` makes one. Then it shows which key goes to which server, and nothing
+connects before you press `i`. ssh may ask for the key's passphrase first. Then you type the password one more time,
+into ssh and not into sshcfg.
 
 After that it offers to check: `c` logs in once with the key and out again. If the host isn't set to use that key yet,
 it offers that too. That's an edit like any other, so `s` saves it. [Installing a key](ssh-keys.md) has the details.
@@ -201,8 +204,8 @@ If you have a command that works, you don't need the form. Press `a` and paste a
 ssh -p 2222 -i ~/.ssh/id_work deploy@web2.example.com
 ```
 
-sshcfg takes it apart, suggests `web2` as the alias and lists what it's going to set. `Enter` accepts. This goes in the
-file once you save:
+sshcfg takes it apart, suggests `web2` as the alias and lists what it's going to set. `Enter` accepts and opens the form
+of the new host. This goes in the file once you save:
 
 ```
 Host web2

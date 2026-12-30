@@ -113,7 +113,7 @@ red.
 
 | Result | What it means |
 |---|---|
-| `host key unknown` | ssh hasn't seen this server before. Connect, and compare the key it shows. If `Unknown host keys` is `accept-new`, `no` or `off`, connecting adds it without asking. If it's `yes`, ssh refuses, and the result is red |
+| `host key unknown` | ssh hasn't seen this server before. Connect, and compare the key it shows with what the server's admin says before you type `yes`. If `Unknown host keys` is `accept-new`, `no` or `off`, connecting adds it without asking. If it's `yes`, ssh refuses, and the result is red |
 | `needs a password` | The server asks for one. If it turned down your key first, the bottom says so |
 | `needs a passphrase` | Your key has one, and it's not in your agent |
 | `needs a password or code` | The server took your key and wants a second step after it |
@@ -259,6 +259,7 @@ line below the command says so.
 - With unsaved changes, sshcfg offers to save first. These commands read the saved file too.
 - If one of these fails, there's no `w` to find out why. `Debugging output` shows what ssh was doing.
 - If you turned down the check for `Match exec`, ssh isn't asked, and the screen says the config may have a say in it.
+  With a key you pick, ssh then offers the keys from the config too.
 
 `c` copies the command through your terminal. Not every terminal allows that, and sshcfg can't tell if yours did. If
 pasting gives you something else, select the command by hand. tmux needs `set -g set-clipboard on`.
@@ -297,9 +298,10 @@ the key.
 
 **A changed host key** can be harmless: the server was reinstalled, or its address belongs to another machine now. It
 can also be someone in between who sees everything, your password too. The screen says which line of your known hosts
-file has the old key, and shows the new fingerprint. Ask whoever runs the server if the two match. Then `Forget the old
-key` lists the lines that go and asks. `ssh-keygen -R` removes them and keeps the old file as `known_hosts.old`. Undo
-doesn't cover this.
+file has the old key, and shows the new fingerprint. Ask whoever runs the server, not over this connection, if that's
+its fingerprint. If it isn't, or nobody knows, don't connect and keep the old key. Only if it is, use `Forget the old
+key`: it lists the lines that go and asks. `ssh-keygen -R` removes them and keeps the old file as `known_hosts.old`, in
+place of an earlier one. Undo doesn't cover this. More in [Troubleshooting](troubleshooting.md).
 
 You also get here with `Enter` on `host key changed` in the [test results](#test-results).
 

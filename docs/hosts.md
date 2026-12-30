@@ -30,8 +30,8 @@ Host web1
   HostName 10.0.0.1
 ```
 
-An alias can't have spaces, wildcards, `@` or characters that mean something to a shell, can't start with `-`, and can't
-be one you already have.
+An alias can't have spaces, wildcards, `@`, letters like `ü` or characters that mean something to a shell, can't start
+with `-`, and can't be one you already have.
 
 The new host goes in the [group](#keep-hosts-in-groups) and the [file](#work-with-included-files) of the highlighted
 one. ssh uses the first value it finds, so sshcfg puts a new host above any wildcard or `Match` block that could
@@ -208,9 +208,11 @@ Host db
 ssh ignores those comments, so the file works the same without sshcfg. The list shows groups as sections, `Tab` and
 `Shift-Tab` jump between them, and `/` with `group:prod` shows only that one.
 
-- **Put a host in a group:** press `m`, then `g`, pick the group and press `Enter`.
-- **Make a group:** press `m`, then `g`, pick `New group...`, type a name and press `Enter`. It takes the hosts you're
-  moving. A new heading looks like the last one in your file, or like `#### work ####` if there's none.
+- **Put a host in a group:** press `m`, then `g`, and pick the group with `Enter`. Press `Enter` again to keep it there,
+  `Esc` puts it back.
+- **Make a group:** press `m`, then `g`, pick `New group...`, type a name and press `Enter`. Without any groups yet it
+  asks for the name right away. It takes the hosts you're moving, once you press `Enter` again to keep them there. A new
+  heading looks like the last one in your file, or like `#### work ####` if there's none.
 - **Take a host out:** the same, with `No group`.
 - **Rename a group:** press `m` on one of its hosts, then `r`. That's done right away, also if you press `Esc` after it.
 - **Add a host to a group:** highlight a host in it and press `a`.
@@ -267,7 +269,8 @@ Hosts from `work.conf` are in the list too, below the name of their file. You ed
 the file the host is in, and one `s` saves everything, with a diff for each file. `u` and `h` cover all files. Each file
 has its own backups, next to it. If several have some, `b` asks which ones you want to see.
 
-Wildcards and `Match` blocks from included files have no row in the list.
+Wildcards and `Match` blocks from included files have no row in the list. Settings shared by name, like
+`Host web1 web2`, do.
 
 ### Where things go
 

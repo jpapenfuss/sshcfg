@@ -27,8 +27,10 @@ you close the editor, sshcfg checks again.
 - `Bad configuration option` is usually a typo. If the option is newer than your ssh, take the line out or update ssh.
 - `FILE: Permission denied` is an included file you can't read. Fix its permissions, or take out the `Include`.
 - `FILE: includes nested too deep` is mostly a file that includes itself.
+- `Bad owner or permissions on FILE` is an included file, see [below](#bad-owner-or-permissions).
 - To get back the version from before a save, copy a backup over the config. They're next to it, like
-  `~/.ssh/.config.bak-20261224-133000`.
+  `~/.ssh/.config.bak-20261224-133000`. Copy the broken config somewhere else first, it's the only one that has what
+  you changed since.
 
 `sshcfg --check` prints the same mistakes without opening anything, and `sshcfg --list` works on a broken config too.
 
@@ -43,13 +45,16 @@ the file. If all of it is yours, close it:
 chmod go-w ~/.ssh/config
 ```
 
-If it belongs to another user, root has to give it back: `sudo chown "$USER" ~/.ssh/config`.
+If it belongs to another user, look through it just the same. Then root has to give it back:
+`sudo chown "$USER" ~/.ssh/config`.
 
 On network drives that give every file to one user, like NFS with `all_squash`, you can't fix the owner. ssh takes such
-a config only with `-F`, and so does sshcfg: `sshcfg -F ~/.ssh/config`.
+a config only with `-F`, and so does sshcfg: `sshcfg -F ~/.ssh/config`. That doesn't help with included files there.
 
-If ssh says `Bad owner or permissions on FILE` when you connect, although sshcfg opened, look at the file it names. It's
-one your config includes, and it needs the same fix.
+`Bad owner or permissions on FILE` is about a file your config includes. ssh checks those with `-F` too, and then it
+connects to nothing. sshcfg doesn't open the config either, and `--check` prints the same. Look through the file it
+names and fix that one the same way. If you only see this when you connect, the file changed since sshcfg started, or
+[nothing got checked](#not-checked-by-ssh).
 
 ### Match exec: Check it?
 
@@ -200,20 +205,23 @@ log in, and don't remove the old key to make the message go away.
 
    There's one file for each type of key. Take the type that ssh names.
 3. Only if they're the same, forget the old key. In sshcfg press `w`, then `Enter` on `Forget the old key`. It lists the
-   lines that go and asks. By hand:
+   lines that go and asks. By hand, with the address or name ssh connects to, not the alias:
 
    ```sh
    ssh-keygen -R 10.0.0.5
-   ssh-keygen -R '[10.0.0.5]:2222'    # if the port isn't 22
    ```
+
+   If the port isn't 22, it's `ssh-keygen -R '[10.0.0.5]:2222'` instead. If ssh names another file than
+   `~/.ssh/known_hosts` behind `Offending`, add `-f` and that file.
 
 4. Connect. ssh shows the new key and asks. Compare it once more before you type `yes`.
 
-If `Unknown host keys` is `accept-new` or `no`, ssh takes the next key it sees without asking, so step 2 is the only
-check you get. sshcfg says so before it removes anything.
+If `Unknown host keys` is `accept-new`, `no` or `off`, ssh takes the next key it sees without asking, so step 2 is the
+only check you get. sshcfg says so before it removes anything.
 
-The file from before stays as `known_hosts.old`, next to `known_hosts`. `u` in sshcfg doesn't bring the old key back,
-copying that file does. If sshcfg says `Forgotten there, but FILE has a key for HOST too`, there's another known hosts
+The file from before stays as `known_hosts.old`, next to `known_hosts`, until the next time you remove a key. `u` in
+sshcfg doesn't bring the old key back. Copy its line from that file, not the whole file, or you lose what ssh added
+since. If sshcfg says `Forgotten there, but FILE has a key for HOST too`, there's another known hosts
 file with an old key, and `w` leads to that one next.
 
 Setting `StrictHostKeyChecking no` isn't a fix. It turns off the check for good.
@@ -227,8 +235,9 @@ you didn't type `yes` or it wasn't allowed to ask.
   type `yes`.
 - If ssh refuses without asking, `Unknown host keys` is `yes`, or the config has `BatchMode yes`. Set the first to `ask`
   or take the second out. By hand: `StrictHostKeyChecking ask`.
-- `Certificate invalid: expired` or something like it: the server has a certificate that doesn't count anymore. Its
-  admin has to renew it.
+- `Certificate invalid: expired`: the server's certificate doesn't count anymore. Its admin has to renew it.
+- `Certificate invalid: name is not a listed principal`: the certificate is for another name. Check `Address`, and ask
+  the admin before you type `yes`. You may not be talking to the server you meant.
 
 Two more about host keys:
 
@@ -322,12 +331,14 @@ unix_listener: cannot bind to path ...: No such file or directory
 ```
 
 sshcfg says `HOST lets you in, but the connection can't be shared` or `The shared socket path for HOST is too long`. The
-login works, but ssh can't put the socket for shared connections where the config says.
+login works, but ssh can't put the socket for shared connections where the config says. With `ControlPath too long` it
+quits before it even connects.
 
 - If the folder is missing, make it: `mkdir -m 700 ~/.ssh/sockets`, with the name it says.
 - If the path is too long, set `Shared socket path` to `~/.ssh/cm-%C`. That's short, whatever the host is called. By
   hand: `ControlPath ~/.ssh/cm-%C`.
-- Or turn off `Share connections`, by hand `ControlMaster no`.
+- Or turn off `Share connections`, by hand `ControlMaster no`. That doesn't help with `ControlPath too long`, there the
+  path itself has to go or get shorter.
 
 ### When a jump host is in between
 
@@ -419,7 +430,7 @@ It's about an included file. Its hosts are in the list and you can connect to th
 |---|---|
 | `you can't write there` | You can't write to the file or its folder. sshcfg needs both, since it swaps the file in whole |
 | `it belongs to another user` | Edit it as that user |
-| `ssh only reads it for some hosts` | The `Include` is under a `Host` or `Match`. Edit the file by hand, or move the `Include` to the top of the config |
+| `ssh only reads it for some hosts` | The `Include` is under a `Host` or `Match`. Edit the file by hand, or move the `Include` to the top of the config. What's in the file then counts for every host it matches, and before the rest of the config |
 | `a Match block includes it` | The same |
 | `ssh would read sshcfg's own files there, through Include PATTERN` | The pattern matches names that start with a dot, like `conf.d/.*`. Change it so it doesn't, to `conf.d/*` for example |
 | `FILE is a symlink, and sshcfg doesn't follow those as root` | See [As root](#as-root) |
@@ -522,8 +533,8 @@ diff ~/.ssh/config ~/.ssh/.config.sshcfg-ab12cd34
 | `not ours` | The file has a second name, a hard link. sshcfg never makes those. Copy what you need by hand |
 | Anything else | That's the system's reason, a drive that has gone away for example |
 
-If you don't need them, delete the copy, and the one called `.config.sshcfg.base-` with the same letters at the end. The
-message only names one file. If there are more, the next one shows up after that.
+If they're yours and you don't need them, delete the copy, and the one called `.config.sshcfg.base-` with the same
+letters at the end. The message only names one file. If there are more, the next one shows up after that.
 
 ### May hold unsaved edits, or another sshcfg is using it
 

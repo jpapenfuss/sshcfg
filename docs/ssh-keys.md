@@ -69,7 +69,7 @@ A word behind a key says that something is off. The bottom of the screen says mo
 |---|---|---|
 | `not found` | The file isn't there, so ssh skips it | Pick another key for those hosts, or put the file back |
 | `open to others` | Other users on this machine have access to it, so ssh refuses to use it | `f` [fixes it](#fixing-permissions) |
-| `can't be read` | You aren't allowed to read it, it belongs to another user, or you can't get into its folder | If it's your own file, `f` fixes it |
+| `can't be read` | You aren't allowed to read it, it belongs to another user, or you can't get into its folder | If it's your own file and you can get into the folder, `f` fixes it |
 | `damaged` | Copying broke it: it's all on one line, got cut off, has Windows line ends, a space behind the last line, or no line break at the end | Get it again from where you have it. For the line ends and the missing line break the screen has a command that repairs it |
 | `not a key` | It doesn't look like a private key, or it's in PuTTY's format | PuTTYgen can export it as an OpenSSH key |
 | `a folder` | The config names a folder | Name the key file itself |
@@ -209,10 +209,13 @@ Put the new key everywhere first and take the old one away last, so there's alwa
    key. Press `c` to check the new one. When sshcfg offers to use it for the host, press `n`, the next step does that
    for all of them. Repeat for every server.
 3. **Switch the hosts.** On the old key press `Enter` and pick `Mark all ... in the host list...`. Go back to `K`,
-   highlight the new key, press `h` and choose to replace. If the old key is set in your defaults or a wildcard, change
-   it there too, or ssh goes on offering it.
+   highlight the new key, press `h` and choose to replace. That takes out every key these hosts have set, not just the
+   old one. If one still needs another key, choose to add, and untick the old key in its form. If only one host uses the
+   old key, there's nothing to mark: `Enter` goes to that host, and you change it in its form. If the old key is set in
+   your defaults or a wildcard, change it there too, or ssh goes on offering it.
 4. **Save** with `s`, then test the marked hosts with `t`. At the bottom, a result that works says which key got in. If
-   it's still the old one, your agent offered it. Take it out with `a` on the keys screen and test again.
+   it's still the old one, your agent offered it. Take it out with `a` on the keys screen and test again. The test can't
+   type a passphrase, so add the new key to your agent first if it has one. Go on only once the new key got in.
 5. **Take the old key off the servers.** Remove its line from `~/.ssh/authorized_keys` on each. sshcfg doesn't do that.
    Until then the old key still gets in.
 6. **Delete the old files** yourself, once the key is under `Not used by any host` and nothing else needs it, like git.

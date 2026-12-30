@@ -43,8 +43,8 @@ Rows for options your ssh doesn't have are left out. `Use macOS keychain` only e
 | Kind of setting | What happens |
 |---|---|
 | Yes or no | Flips right away: `[*] yes`, `[ ] no`, `[-]` for not set, and around again. If the host inherits a yes it starts with no, since that's what changes something |
-| A few choices | A list. `(*)` is what counts now, `(unset)` removes the line. Choices your ssh is too old for aren't in it. Where other values work too there's `Something else...` |
-| `User` | The users your config has already, and `Someone else...` |
+| A few choices | A list. `(*)` is what's set here, `(unset)` removes the line. Choices your ssh is too old for aren't in it. Where other values work too there's `Something else...` |
+| `User` | The users your config has already, your own name on this machine, and `Someone else...` |
 | `Jump through` | Your hosts, the ones others go through already on top, and `Somewhere else...`. You can also type a name that isn't in the list. If the host has a jump from elsewhere, or is set to `none`, `none, connect directly` is there too |
 | `Private keys` | The keys in `~/.ssh` and the ones the host has. `Enter` uses the highlighted one, `Space` ticks several. `Enter a path...` is for others, `New key...` [makes one](ssh-keys.md) |
 | `Known hosts files`, `Send variables`, `Set variables` | A list with `Add...` at the end. `Enter` edits an entry, `d` removes it, `u` undoes, `Esc` is done |
@@ -225,7 +225,7 @@ that:
 | `Add what an old server needs...` | `+name` | See below |
 | `add to ssh's list, behind the rest` | `+a,b` | ssh's list stays, yours are the last resort |
 | `take out of ssh's list` | `-a,b` | ssh's list without these |
-| `put first, ssh's list comes after` | `^a,b` | Yours first, then ssh's. OpenSSH 7.9 and older can't do that, so it isn't offered there |
+| `put first, ssh's list comes after` | `^a,b` | Yours first, then ssh's. OpenSSH 8.0 and older can't do that, so it isn't offered there |
 | `use only these, not ssh's list` | `a,b` | Nothing but yours. You also miss what later versions of ssh add |
 | `Type it...` | | The value as text |
 
