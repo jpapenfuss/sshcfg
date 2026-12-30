@@ -835,6 +835,7 @@ class ScreenTests(EditCase):
     def test_name_ssh_would_refuse(self):
         t = self.start("Host a,b\n  Port 5\n")
         t.send("p", "has a comma in its alias")
+        self.assertRegex(t.redraw(), r"\bf\s+replaces\b", "that's the key")
         t.send("f", "Replaced the commas. u undoes it.")
         t.send("\x1b", "q quit")
         self.save(t)

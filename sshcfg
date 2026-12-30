@@ -22051,7 +22051,7 @@ class App:
                               NAME_LINE_LINENO.format(name=f.where, lineno=f.places[0].line) + (
                                   OF_PATH.format(path=self.file_name(f.doc)) if f.doc and f.doc is not self.main else "")
                               if f.places else f.where,
-                              f.why + (f" F {f.fix.todo}." if f.fix else ""))
+                              f.why + (f" f {f.fix.todo}." if f.fix else ""))
                          for f, head in zip(found, heads)]
                 screen = max(20, self.scr.getmaxyx()[1] - 3)
                 rows = max((len(wrap(i.help, screen)) for i in items[:50] if isinstance(i.help, str)),
@@ -22731,7 +22731,7 @@ class App:
                 "filtered" if self.filter else "unfiltered", *["changed"] * bool(changed)))
             if not self.rows and not typing:
                 footer = "  ".join(h for h in footer.split("  ") if h.split(" ")[0] not in (
-                    "Enter", "E", "C", "D", "Y", "W", "T", "M", "V", "/", "Space", "R", "O"))
+                    "Enter", "e", "c", "d", "y", "w", "t", "m", "v", "/", "Space", "r", "o"))
             empty = NOTHING_MATCHES if self.filter else NO_HOSTS_YET_ADDS
             # one line for both, the problems matter more
             above = "" if typing or self.filter or marked else "  ".join(filter(None, (self.problem_count(), order)))
@@ -23467,7 +23467,7 @@ class App:
                     self.message(STOPPED)
                     return
                 self.message(STOPPED_ESC_AGAIN_GOES_BACK)
-            elif (key in ENTER or key in (" ", "t", "T")) and not v:
+            elif (key in ENTER or key in (" ", "t")) and not v:
                 self.message(ISNT_DONE_YET.format(alias=t.alias))
             elif key == " " and v:
                 lines: list[Text] = [v.text[:1].upper() + v.text[1:], "", v.why]
