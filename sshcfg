@@ -15862,7 +15862,7 @@ class App:
             self.steps = ((self.steps[0] if now - self.steps[1] < 1 else "") + str(key) if key in ("j", "k") else "", now)
             selected = max(0, min(selected + moves[key], len(items) - 1))
 
-    def capital(self, key: Press) -> bool:
+    def capital(self, key: Press | None) -> bool:
         """Say something about a capital that does nothing, or Caps Lock looks like we hang. False if it's another key."""
         if not (isinstance(key, str) and key.isascii() and key.isupper()) or key == "K" and len(self.layers) == 1:
             return False
