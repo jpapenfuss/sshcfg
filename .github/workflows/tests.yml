@@ -77,6 +77,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 build.py && pipx run mypy==2.5.0
+      # what's in ui/ calls methods of the other classes there, so only the built script can be checked for that
+      - run: pipx run mypy==2.5.0 --config-file= --strict --follow-imports=silent src/sshcfg/*.py build.py
 
   macos:
     runs-on: ${{ matrix.on }}

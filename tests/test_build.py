@@ -204,6 +204,12 @@ class StopTests(BuildCase):
         self.stops("a.py", "if TYPE_CHECKING:\n    from .b import B", "from .b import B",
                    "a.py:8: b.py comes later in the script. If B is only for hints, put it under TYPE_CHECKING")
 
+    def test_a_loop_variable_is_nobodys_name(self) -> None:
+        self.put("text.py", FILES["text.py"] + "L = [n for n in HELLO]\n")
+        self.put("a.py", FILES["a.py"] + "D = {n: 1 for n in 'x' if n}\n")
+        b.build(self.root)
+        self.assertIn("D = {n: 1 for n in 'x' if n}", self.built())
+
     def test_library(self) -> None:
         self.stops("b.py", "import os\n", "import os\nimport re\n", "b.py:5: re isn't used")
         self.stops("b.py", "C = B()", "C = B(), re.I", "b.py:18: re isn't defined or imported")

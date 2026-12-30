@@ -15,7 +15,6 @@ import builtins
 import hashlib
 import os
 import re
-import symtable
 import sys
 import tempfile
 from contextlib import suppress
@@ -25,7 +24,9 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SOURCE = os.path.join("src", "sshcfg")
 # the order of the script. Nothing may need what comes later, except for hints
 MODULES: tuple[str, ...] = (
-    "everything.py",
+    "text.py", "screen.py", "model.py", "ssh.py", "notes.py", "hosts.py", "includes.py", "check.py", "effective.py",
+    "groups.py", "commands.py", "keys.py", "files.py", "ways.py", "sharing.py", "problems.py", "failures.py",
+    "testing.py", "store.py", "versions.py", "backups.py", "finding.py", "install.py", "ui/core.py", "cli.py",
 )
 HEADER, CORE, APP = "header.py", "ui/core.py", "ui/app.py"
 BUILT = ".sshcfg-built"  # the hash of what we wrote last, to notice if somebody edited that
@@ -73,6 +74,7 @@ def read_module(source: str, name: str) -> Module:
         with open(os.path.join(source, name), encoding="utf-8") as f:
             text = f.read()
         tree = ast.parse(text)
+        compile(text, where, "exec", dont_inherit=True)  # finds more than ast does
     except OSError as e:
         raise BuildError(f"{where}: {e.strerror}") from e
     except SyntaxError as e:
@@ -90,10 +92,18 @@ def read_module(source: str, name: str) -> Module:
         elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
             define(m, node.name, node.lineno)
         else:
-            for n in ast.walk(node):
-                if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
-                    m.defined.setdefault(n.id, n.lineno)
+            for name, line in assigned(node):
+                m.defined.setdefault(name, line)
     return m
+
+
+def assigned(node: ast.AST) -> Iterator[tuple[str, int]]:
+    """The names a statement sets, with their lines. Those in a comprehension or a lambda are its own."""
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        yield node.id, node.lineno
+    if not isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp, ast.Lambda)):
+        for child in ast.iter_child_nodes(node):
+            yield from assigned(child)
 
 
 def define(m: Module, name: str, line: int) -> None:
@@ -124,7 +134,7 @@ def take_import(m: Module, node: Import, hint: bool) -> None:
 
 
 class Blank(ast.NodeTransformer):
-    """Takes the hints out of a tree, and keeps the names in them. Python versions differ in whether symtable sees those."""
+    """Takes the hints out of a tree, and keeps the names in them. Nothing looks those up when the script runs."""
 
     def __init__(self) -> None:
         self.names: dict[str, int] = {}
@@ -145,27 +155,71 @@ class Blank(ast.NodeTransformer):
         return node
 
 
+def bound(body: list[ast.AST]) -> set[str]:
+    """The names some code sets in its own scope: assigned, imported or defined in there."""
+    out: set[str] = set()
+    todo = list(body)
+    while todo:
+        n = todo.pop()
+        if isinstance(n, (ast.FunctionDef, ast.ClassDef)):
+            out.add(n.name)
+            continue
+        if isinstance(n, ast.Lambda):
+            continue
+        if isinstance(n, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):  # only := gets out of these
+            out |= {w.target.id for w in ast.walk(n) if isinstance(w, ast.NamedExpr)}
+            continue
+        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            out.add(n.id)
+        elif isinstance(n, (ast.Import, ast.ImportFrom)):
+            out |= {a.asname or a.name.split(".")[0] for a in n.names}
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            out.add(n.name)
+        todo += ast.iter_child_nodes(n)
+    return out
+
+
+def global_names(tree: ast.Module) -> dict[str, int]:
+    """The names the code looks up at the top level or in builtins, with the first line of each.
+
+    symtable would know, but Python versions differ in what it says about hints and comprehensions.
+    """
+    out: dict[str, int] = {}
+
+    def visit(nodes: list[ast.AST], around: tuple[set[str], ...], own: set[str] | None = None) -> None:
+        """around are the functions this is in, own is the class body it's in, which its methods can't see."""
+        for n in nodes:
+            if isinstance(n, ast.Name):
+                if isinstance(n.ctx, ast.Load) and not any(n.id in names for names in around) and n.id not in (own or ()):
+                    out[n.id] = min(n.lineno, out.get(n.id, n.lineno))
+            elif isinstance(n, (ast.FunctionDef, ast.Lambda)):
+                a = n.args
+                visit([*getattr(n, "decorator_list", []), *a.defaults, *filter(None, a.kw_defaults)], around, own)
+                body: list[ast.AST] = [n.body] if isinstance(n, ast.Lambda) else [*n.body]
+                names = {x.arg for x in [*a.posonlyargs, *a.args, *a.kwonlyargs, *filter(None, (a.vararg, a.kwarg))]}
+                visit(body, (*around, names | bound(body)))
+            elif isinstance(n, ast.ClassDef):
+                visit([*n.decorator_list, *n.bases, *n.keywords], around, own)
+                visit([*n.body], around, bound([*n.body]))
+            elif isinstance(n, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+                visit([n.generators[0].iter], around, own)
+                names = {x.id for g in n.generators for x in ast.walk(g.target) if isinstance(x, ast.Name)}
+                rest = [n.key, n.value] if isinstance(n, ast.DictComp) else [n.elt]
+                visit([*rest, *(x for g in n.generators for x in [*g.ifs, g.target]), *(g.iter for g in n.generators[1:])], (*around, names))
+            else:
+                visit(list(ast.iter_child_nodes(n)), around, own)
+    visit([*tree.body], ())
+    return out
+
+
 def needs(m: Module) -> tuple[dict[str, int], dict[str, int]]:
     """The global names a module uses when it runs, and those only in hints, each with a line."""
     blank = Blank()
-    tree = blank.visit(ast.parse("\n".join(m.lines)))
-    lines: dict[str, int] = {}
-    for n in ast.walk(tree):
-        if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
-            lines.setdefault(n.id, n.lineno)
-    used = set()
-    try:
-        symtable.symtable("\n".join(m.lines), m.name, "exec")  # its errors have the right lines
-        todo = [symtable.symtable(ast.unparse(tree), m.name, "exec")]
-    except SyntaxError as e:
-        raise m.stop(e.lineno or 1, e.msg) from e
-    while todo:
-        table = todo.pop()
-        used |= {s.get_name() for s in table.get_symbols() if s.is_referenced() and (s.is_global() or table.get_type() == "module")}
-        todo += table.get_children()
+    tree = ast.parse("\n".join(m.lines))
+    blank.visit(tree)
     known = set(dir(builtins)) | {"__name__", "__file__", "TYPE_CHECKING"}
-    return ({n: lines.get(n, 1) for n in sorted(used - known)},
-            {n: line for n, line in sorted(blank.names.items()) if n not in used and n not in known})
+    used = {n: line for n, line in sorted(global_names(tree).items()) if n not in known}
+    return used, {n: line for n, line in sorted(blank.names.items()) if n not in used and n not in known}
 
 
 def check_names(m: Module, modules: dict[str, Module]) -> None:
@@ -215,9 +269,8 @@ def check_app(modules: dict[str, Module]) -> None:
         if m.name != CORE and [ast.unparse(b) for b in node.bases] != [classes[0].name]:
             raise m.stop(node.lineno, f"{node.name} has to be a {classes[0].name}")
         for item in node.body:
-            for name, line in ([(item.name, item.lineno)] if isinstance(item, ast.FunctionDef) else
-                               [(n.id, n.lineno) for n in ast.walk(item) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]):
-                if name in methods:
+            for name, line in [(item.name, item.lineno)] if isinstance(item, ast.FunctionDef) else assigned(item):
+                if name in methods and (methods[name] != m.name or not getattr(item, "decorator_list", [])):  # a setter can
                     raise m.stop(line, f"{methods[name]} has a {name} too")
                 methods[name] = m.name
             for n in ast.walk(item):
