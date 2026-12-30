@@ -43,8 +43,8 @@ Capitals and small letters are different keys. `k` moves up, `K` shows your keys
 type.
 
 `K` in the host list is the only capital that does something. Any other one, and `K` on another screen, gets you
-`The keys are small letters, except K. Is Caps Lock on?` and does nothing else. Where you type text or search, capitals
-are text like any other. Searches don't care about case.
+`The keys are small letters, except K. Is Caps Lock on?` and does nothing else. Where you type text or
+search, capitals are text like any other. Searches don't care about case.
 
 ## One key, several meanings
 
@@ -283,6 +283,7 @@ find out why. `Esc` stops it while it's looking. The screen with the answer has 
 | `PgDn`, `Ctrl-F` | A page down |
 | `Ctrl-U`, `Ctrl-D` | Half a page up, down |
 | `Home`, `End` | First, last |
+| `Tab`, `Shift-Tab` | Next section, previous one, where a list has sections |
 
 | Anywhere | |
 |---|---|
@@ -293,13 +294,14 @@ find out why. `Esc` stops it while it's looking. The screen with the answer has 
 While you type a filter or a search, `k`, `j` and `?` are text, `Ctrl-U` erases, and `Ctrl-D`, `Ctrl-B` and `Ctrl-F` do
 nothing. The arrows, `PgUp`, `PgDn`, `Home` and `End` still move through the list.
 
-In the help, the same keys scroll if it doesn't fit, and `Space` goes a page down. Any other key closes it.
+In the help, the same keys scroll if it doesn't fit, but not `Tab`, `Ctrl-P` and `Ctrl-N`. `Space` goes a page down. Any
+other key closes it.
 
 Pasted text goes into the text you're typing, or nowhere. Of several lines only the first counts, unless they end in
 `\` like a long command does. This relies on the terminal supporting bracketed paste, which most do. Without it, text
 pasted outside a text field acts as keypresses.
 
-Below 60x10 the screen only says `Terminal too small, needs 60x10`, and keys do nothing until there's room.
+Below 60x10 the screen only says `Terminal too small, needs 60x10`, and only `Ctrl-C` works until there's room.
 
 ## Mouse
 
@@ -387,14 +389,14 @@ There the arrows move through those, and you can only type and erase at the end.
 The bottom of the box names the answers, like `y delete  n cancel`. Press the letter. `Enter` doesn't answer, so you
 can't say yes by accident. `Esc` takes the last answer, which is always the harmless one.
 
-If the text is longer than the box, the keys from [On every screen](#on-every-screen) scroll it. Where `v view changes`
-is there, it shows the diff and `b` goes back.
+If the text is longer than the box, the keys from [On every screen](#on-every-screen) scroll it, except `Tab`, `Ctrl-P`
+and `Ctrl-N`. Where `v view changes` is there, it shows the diff and `b` goes back.
 
 A few have more than yes and no:
 
 | When | Keys |
 |---|---|
-| Connecting with unsaved changes | `y` saves first, `n` connects with the saved file as it is, `c` cancels |
+| Connecting with unsaved changes | `y` shows the diff to save first, `n` connects with the saved file as it is, `c` cancels |
 | Installing a key | `i` installs it, `o` picks another key, `n` cancels |
 | ssh doesn't accept an edit | `a` accepts it anyway, `r` reverts it |
 | Marked hosts have other values already | `a` adds yours to theirs, `r` replaces theirs, `c` cancels |
@@ -420,9 +422,12 @@ together, `o` overwrites the other one, `c` cancels. See [Saving](saving.md).
 
 | Key | |
 |---|---|
-| `s` | Save and quit |
+| `s` | Show what changed, `y` there saves and quits |
 | `d` | Discard them |
 | `c`, `Esc` | Stay. A second `Ctrl-C` does the same |
+
+In the form of a [port forward](#port-forwards) you haven't put in yet, `Ctrl-C` asks about that first: `y` goes on
+without it, `c` stays.
 
 ## Changes since the last save
 
@@ -566,9 +571,9 @@ config as one change, and `u` in the form takes that back.
 ## Port forwards
 
 `Add...` in a list of forwards has common ones to start from. Type to find one, or type a whole forward like
-`8080 localhost:80`. `Enter` accepts and `Esc` cancels.
+`8080 localhost:80`. `Enter` accepts and `Esc` cancels. A whole one goes straight in.
 
-Then there's a form for it, which existing forwards open in too:
+The others open in a form first, and so do existing forwards:
 
 | Key | |
 |---|---|

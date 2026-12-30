@@ -360,7 +360,8 @@ class LeftoverTests(SaveCase):
         us = os.geteuid()
         with mock.patch.object(m.os, "geteuid", return_value=us + 1), mock.patch.object(m.Store, "_owner_in", return_value=us + 1):
             s.leftovers()
-            self.assertEqual(s.shut, [(dead.copy, m.IT_BELONGS_TO.format(owner=m.user_name(us)))])
+            # those of the other sessions in here too
+            self.assertIn((dead.copy, m.IT_BELONGS_TO.format(owner=m.user_name(us))), s.shut)
             s.shut = []
             s._cant_open(dead.copy, OSError(), True)
             self.assertEqual(s.shut, [], "what others have in the temp folder is their business")

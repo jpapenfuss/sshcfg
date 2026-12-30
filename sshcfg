@@ -15870,15 +15870,15 @@ class App:
         return True
 
     def popup(self, title: str, items: list[Item], footer: str, selected: int = 0, typing: bool = False,
-              size: tuple[int, int] | None = None, helps: bool = False) -> tuple[int, Press]:
+              size: tuple[int, int] | None = None, helps: bool = False, letters: bool = False) -> tuple[int, Press]:
         """A menu in a box, over whatever is already up. size is width and rows, if not the items' own.
 
-        Items in pieces need a size. Returns the same as menu().
+        Items in pieces need a size. letters is as in menu(), and so is what it returns.
 
         With helps the bottom of the screen explains the selected item.
         """
         width, rows = size or (max(cells(clean(i.text)) for i in items if isinstance(i.text, str)) + 4, len(items))
-        return self.menu(items, lambda _: self.box(title, rows, width, footer), selected, typing, helps, letters=True)
+        return self.menu(items, lambda _: self.box(title, rows, width, footer), selected, typing, helps, letters=letters)
 
     def prompt(self, title: str, initial: str = "", caption: str = "",
                help: str | Sequence[Text] = "", live: Callable[[str], Text] | None = None) -> str | None:
@@ -15995,7 +15995,7 @@ class App:
                 first = own and not any(starts(options[i], find.strip()) for i in shown)
                 rows = mine * first + [items[i] for i in shown] + mine * (not first)
                 before, self.steps = at, ("", 0.0)
-                at, key = self.popup(head, rows, footer, at, typing, size)
+                at, key = self.popup(head, rows, footer, at, typing, size, letters=True)
                 if key in ENTER and meant and shown and time.monotonic() - typed_at < 1:
                     # typed blind, and it may be a name that isn't there
                     self.message(NOTHING_HERE_HAS.format(meant=meant, find=find))
@@ -19908,7 +19908,7 @@ class App:
                 size = wide + 10 + max((cells(clean(r[2])) for r in rows), default=0), len(rows) + 2
                 self.steps = "", 0.0
                 at, key = self.popup(field.label + f": {find}" * bool(find), items + [Item(ENTER_PATH), Item(NEW_KEY_END)],
-                                     ENTER_USE_SPACE_PICK_SEVERAL, at, bool(find), size=size)
+                                     ENTER_USE_SPACE_PICK_SEVERAL, at, bool(find), size=size, letters=True)
                 if key == ESC and find:
                     find = ""
                     continue

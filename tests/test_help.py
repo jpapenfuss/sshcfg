@@ -213,6 +213,13 @@ class CaseTests(EditCase):
                 self.assertIn(there, t.redraw())
                 t.close()
 
+    def test_the_same_in_a_list_of_values(self):
+        t = self.edit("a", "Host a\n  LocalForward 8080 10.0.0.1:80\n")
+        self.pick(t, "Local forwards")
+        t.wait_for("Add...")
+        t.send("D", "Is Caps Lock on?")
+        self.assertIn("Add...", t.redraw())
+
     def test_capitals_still_search(self):
         t = self.edit("a", "Host a\nHost Big\n")
         self.pick(t, "Jump through")
