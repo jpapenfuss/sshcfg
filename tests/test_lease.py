@@ -188,6 +188,15 @@ class LeaseTests(LeaseCase):
         s.close()
         self.assertEqual(json.loads(read(self.lock)), THEIRS)
 
+    def test_ours_after_a_hiccup(self):
+        """Renewing failed once, or somebody had it aside for a moment. It's still ours, so it can't lock us out."""
+        s = self.edited()
+        with mock.patch.object(m.Lease, "_open", side_effect=PermissionError(errno.EACCES, "Permission denied")):
+            self.assertFalse(s.lease.renew())
+        s.write(doc("Host c\n"))
+        s.close()
+        self.assertFalse(os.path.exists(self.lock))
+
     def test_junk_counts_until_its_old(self):
         s = self.store()
         for text in ("", "[]", "{}", '{"boot": 1, "pid": "x"}', "nope", "[" * 5000):

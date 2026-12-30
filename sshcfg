@@ -11919,8 +11919,8 @@ class Lease:
         with Lease.guard:
             if self in Lease.held:
                 Lease.held.remove(self)
-            if self.renew():
-                with suppress(OSError):
+            with suppress(OSError):
+                if Lease._look(self.path)[0] == self.said:  # even a lost one, it can be back and would lock us out
                     os.unlink(self.path)
 
     @staticmethod
