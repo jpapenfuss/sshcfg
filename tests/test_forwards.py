@@ -229,6 +229,26 @@ class FormTests(EditCase):
         self.save(t)
         self.assertIn("LocalForward localhost:5433 localhost:5432\n", self.text())
 
+    def test_https(self):
+        """Below 1024 takes root, so it's another port here."""
+        t = self.list(text="Host web1\n")
+        t.send("\rhttps", "localhost:8443 here opens port 443 on web1 itself")
+        t.send("\r", "> Add this forward")
+        t.send("\r", "Esc done")
+        self.save(t)
+        self.assertIn("LocalForward localhost:8443 localhost:443\n", self.text())
+
+    def test_every_common_one_can_be_reached(self):
+        for size in ((24, 80), (10, 60)):
+            with self.subTest(size):
+                t = self.list(text="Host web1\n")
+                if size != (24, 80):
+                    t.resize(*size)
+                t.send("\r", "> Fill in a form")
+                for label, port in m.COMMON_FORWARDS:
+                    t.send("\x0e", f"> {label} ")
+                    self.assertRegex(t.redraw(), rf"> {label} +port {port}\b")
+
     def test_address_with_a_port(self):
         t = self.list(text="Host web1\n")
         t.send("\r\r", "Still needs")

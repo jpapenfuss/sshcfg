@@ -2888,8 +2888,10 @@ FORWARD_KINDS = {
     "back": ("remoteforward", "Let {} use this machine as a proxy, SOCKS"),
 }
 
-COMMON_FORWARDS = [("Web site", "80"), ("PostgreSQL", "5432"), ("MySQL", "3306"), ("Redis", "6379"),
-                   ("VNC, screen sharing", "5900"), ("RDP, Windows desktop", "3389")]
+COMMON_FORWARDS = [("Web site", "80"), ("Web site, HTTPS", "443"), ("Web app", "8080"), ("Web app, development", "3000"),
+                   ("Jupyter", "8888"), ("PostgreSQL", "5432"), ("MySQL, MariaDB", "3306"), ("SQL Server", "1433"),
+                   ("MongoDB", "27017"), ("Redis", "6379"), ("VNC, screen sharing", "5900"), ("RDP, Windows desktop", "3389"),
+                   ("SMB, file sharing", "445"), ("SSH", "22")]
 
 
 class KeyType(NamedTuple):
