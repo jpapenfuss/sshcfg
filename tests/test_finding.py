@@ -374,7 +374,7 @@ class FilterTests(ListCase):
         t = self.start(HOSTS)
         self.assertEqual(self.names(t)[:5], ["old-web", "myweb", "web-old", "web", "db"])
         t.send("/")
-        t.wait_for("via:bastion")
+        t.wait_for("Filter: A name, or via:bastion")
         self.assertEqual(self.names(t)[:5], ["old-web", "myweb", "web-old", "web", "db"])
         t.send("web")
         t.wait_for("> web ")
