@@ -11,6 +11,11 @@ places, and there the code and [the docs](../../README.md) count:
   read-only is from before that
 - A config that ssh rejects still doesn't open, but sshcfg offers to open it in an editor at that line, and checks again after
 - The order of the list and the switch for the history are in `settings.json` under `$XDG_CONFIG_HOME`, not in `state.json`
+- Edits left by a session that died: a copy sshcfg can't open gets named with the reason instead of ignored, and drives
+  without file locks offer them too
+- Only one sshcfg at a time can have unsaved edits to a config. `.config.sshcfg.lock` next to it says who
+- `f` on the problems screen also closes the permissions of a key file, after asking. It doesn't only touch the config
+- sshcfg reads the public half out of a private key file, so fingerprints don't only come from the `.pub`
 - A session that ends right away stays on screen until a key, with any exit status and not just 255
 
 ## Intent
