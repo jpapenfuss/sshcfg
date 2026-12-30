@@ -399,6 +399,17 @@ class PasteTests(EditCase):
         t.send("u", "Undid: adding work")
         self.assertNotIn("ec2-", t.redraw())
 
+    def test_jump_into_a_circle(self):
+        """The new host's form has nothing to undo yet, so it can't say u does."""
+        t = self.start("Host x\n  ProxyJump y\nHost y\n  ProxyJump x\n")
+        self.paste(t, "ssh -J x deploy@10.0.0.9")
+        t.wait_for("Alias for deploy@10.0.0.9")
+        self.type(t, "web")
+        t.wait_for("x, y jump in a circle: x > y > x. Change Jump through, or go back and u takes the host out again.")
+        t.send("u", "Nothing to undo here")
+        t.send("\x1b", "q quit")
+        t.send("u", "Undid: adding web")
+
     def test_suggestion_and_what_is_left_out(self):
         t = self.start()
         self.paste(t, "ssh -v jo@nas.lan uptime")

@@ -653,7 +653,7 @@ IN_ALREADY_SETS_ON_LINE = "{where} in {name_of} already sets {wins} on line {n}.
 
 # why it didn't connect
 M_AGENT = "{m} (agent)"
-NOTHING_MORE_FOR_SECONDS = "Nothing more for {probe_wait} seconds."
+NOTHING_MORE_FOR_SECONDS = "Nothing more after {probe_wait} seconds."
 ADDRESS_PORT_PORT = "{address} port {port}"
 FROM_VIA = "from {via}"
 FROM_HERE = "from here"
@@ -1067,8 +1067,8 @@ ONLY_LEAVES_HOSTS_OUT_SAY = "! only leaves hosts out. Say who's in, too."
 TYPE_AT_LEAST_ONE_NAME = "Type at least one name or wildcard."
 ALONE_IS_EVERY_HOST = "* alone is every host. That's what Defaults are for, g in the list opens them."
 PUT_SPACES_BETWEEN_NAMES = "Put spaces between the names, not commas."
-ISNT_IN_YOUR_LIST_ADD = "{lost} isn't in your list. Press a to add it first."
-THATS_ONLY_TO_CHANGE = "That's only {patterns}. To change one host, press e on it."
+ISNT_IN_YOUR_LIST_ADD = "{lost} isn't in your list. Press a in the list to add it first."
+THATS_ONLY_TO_CHANGE = "That's only {patterns}. To change one host, press e on it in the list."
 
 # saving
 IS_SYMLINK_AND_SSHCFG_DOESNT = "{at} is a symlink, and sshcfg doesn't follow those as root"
@@ -1181,7 +1181,7 @@ NOTHING_CHANGED_SINCE_LAST = "Nothing changed since the last save.{older}"
 UNDONE_CTRL_R_REDOES_THEM = "Undone, Ctrl-R redoes them"
 NOT_SAVED_YET = "Not saved yet"
 WHAT_IT_CHANGED = "What it changed"
-YOU_ALSO_UNDID_SAVED_CHANGES = "You also undid saved changes. s shows all a save will change."
+YOU_ALSO_UNDID_SAVED_CHANGES = "You also undid saved changes. s in the list shows all a save will change."
 NEWEST_FIRST = "Newest first."
 MORE_LINES_PRESS_ENTER = "... {help} more lines. Press Enter to see them"
 ENTER_SHOW_IT_ALL_B = "Enter show it all  b {which}  u undo  Ctrl-R redo  Esc back"
@@ -1592,7 +1592,7 @@ SETTINGS_OF_NOW_U_BRINGS = "{users} {has} the settings of {spot} now. u brings i
 IS_IN_AND_SETTINGS_CANT = "{n} is in {file_name}, and settings can't be moved to another file."
 HAS_NO_ENTRY = "{n} has no entry of its own. Press a in the list to add it first."
 NEW_SHARED_SETTINGS_FOR = "New shared settings for"
-IF_HOSTS_HAVE_SETTINGS = "If hosts have settings in common already, mark them with Space, then press r."
+IF_HOSTS_HAVE_SETTINGS = "If hosts have settings in common already, mark them in the list with Space, then press r."
 IS_THERE_ALREADY_THESE = "{said} is there already. These are its settings."
 ADDING_SHARED_SETTINGS = "adding shared settings for {text}"
 ADDED_SHARED_SETTINGS = "Added shared settings for {text}"
@@ -1612,6 +1612,7 @@ SSH_FILLS_IT = "ssh fills it in"
 TO_SSH_NONE_IS_SAME = "To ssh none is the same as not set here, so it still uses {value} from {where}. 0 turns it off."
 NO_HOST_CALLED_HERE = "No host called {hop} here, so ssh will look it up as an address."
 SSH_CANT_CONNECT = "ssh can't connect like that: {where} {what}. u undoes it."
+SSH_CANT_CONNECT_NEW_HOST = "ssh can't connect like that: {where} {what}. Change Jump through, or go back and u takes the host out again."
 REMOVED_U_BRINGS_IT_BACK = "Removed {what}. u brings it back."
 UNSET_ALL_LINES_U_BRINGS = "{label} unset, all {lines} lines. u brings it back."
 VALUE_HERE_WOULD_ONLY_ADD = "a value here would only add to it"
@@ -2101,7 +2102,7 @@ FORGET_OLD_KEY_OF = "Forget the old key of {host}?"
 SSH_KEYGEN_DIDNT_REMOVE = "ssh-keygen didn't remove it"
 SSH_KEYGEN_TAKES_TOO_LONG = "ssh-keygen takes too long"
 OLD_KEY_IS_STILL_THERE = "The old key is still there: {error}"
-FORGOTTEN_THERE_BUT_HAS_KEY = "Forgotten there, but {more} has a key for {name} too. If ssh still complains, w on the host leads to that one."
+FORGOTTEN_THERE_BUT_HAS_KEY = "Forgotten there, but {more} has a key for {name} too. If ssh still complains when you connect, w then leads to that one."
 FORGOTTEN_ASKS = "Forgotten. {asks} "
 ONLY_TYPE_YES = "Only type yes if it's {fingerprint}."
 RIGHT_ONE = "the right one"
@@ -2135,7 +2136,7 @@ TURN_OFF = "turn off"
 FORGOT_THEM = "Forgot them."
 HISTORY_IS_ON_HOSTS = "History is on. Hosts you connect to from now on are remembered."
 HISTORY_IS_OFF = "History is off, but what was recorded is still in {path}. Can't write that: {kept}."
-HISTORY_IS_OFF_AND_FORGOTTEN = "History is off and forgotten. o turns it back on."
+HISTORY_IS_OFF_AND_FORGOTTEN = "History is off and forgotten. o in the list turns it back on."
 BUT_ONLY_UNTIL_YOU_QUIT = "{done} But only until you quit. Can't write {path}: {error}"
 CONNECTS = "connects"
 OPENS_ITS_SETTINGS = "opens its settings"
@@ -2205,7 +2206,7 @@ NAME_PUB_BELONGS = "{name}.pub belongs to another key"
 WITH_THAT_ON_SERVER_OTHER = "With that on the server, the other key could log in there and {name} couldn't. sshcfg can send the right half, which it got from the key itself."
 SSH_GOES_BY_PUB_TOO = "ssh goes by the .pub too, so logins with {name} only work once you replace that file or delete it."
 SEND_RIGHT = "send the right one"
-MOVE_IT_AWAY_AND_PRESS = "{pub} {e}. Move it away and press y again to make a new one from the key."
+MOVE_IT_AWAY_AND_PRESS = "{pub} {e}. Move it away and try again to make a new one from the key."
 CANT_READ_PUB_STRERROR = "Can't read {pub}: {strerror}"
 THERES_NO_KEY = "There's no key at {path}."
 HAS_NO_PUB_FILE = "{name} has no .pub file"
@@ -2241,8 +2242,8 @@ THAT_DIDNT_WORK_PRESS_ANY = "\nThat didn't work. Press any key to go back."
 CANT_RUN = "Can't run {args}: {strerror}"
 INSTALLING_PUB = "Installing {name}.pub on {alias}"
 YOU_STOPPED = "you stopped it."
-SSH_COPY_ID_COULDNT_LOG = "ssh-copy-id couldn't log in or the server didn't take it. Enter connects, to see if that works."
-SSH_COULDNT_CONNECT_OR_LOG = "ssh couldn't connect or log in. Enter connects, to see if that works."
+SSH_COPY_ID_COULDNT_LOG = "ssh-copy-id couldn't log in or the server didn't take it. Enter in the host list connects, to see if that works."
+SSH_COULDNT_CONNECT_OR_LOG = "ssh couldn't connect or log in. Enter in the host list connects, to see if that works."
 SSH_GOT_IN_BUT_SERVER = "ssh got in, but the server didn't take it. It may not let you run commands or write to ~/.ssh."
 ISNT_INSTALLED = "{name} isn't installed on {alias}: {why}"
 ALREADY_HAD = "{alias} already had {name}"
@@ -9953,7 +9954,7 @@ def read_failure(own: str, target: str, path: str = "", late: bool = False, arou
         f.kind = "timeout"
     elif late:
         f.kind = "silent" if greeted else "timeout"
-        f.said = NOTHING_MORE_FOR_SECONDS.format(probe_wait=PROBE_WAIT)
+        f.said = NOTHING_MORE_FOR_SECONDS.format(probe_wait=PROBE_WAIT * min(9, len(stops)))  # how long listen() waits
     elif said("^.*(?:Connection (?:closed|reset)|closed by remote host).*$"):
         f.kind = "closed"
     elif now is not own and re.search("^.*timed out during banner exchange", own, re.M):
@@ -17282,7 +17283,7 @@ class App:
             if self.apply(self.in_group(lambda: add_login(self.doc, name, options), name), name,
                           Edit(ADDING_NAME.format(name=name), ADDED_NAME.format(name=name))):
                 if "proxyjump" in login.options and not self.note:
-                    self.check_jump(login.options["proxyjump"][0])
+                    self.check_jump(login.options["proxyjump"][0], new=True)
                 own = {option_key(k) for k in options}
                 if login.options.get("hostname") == [login.name] and before.winner(login.name, "hostname"):
                     own.discard("hostname")  # the config sends that name somewhere else
@@ -19074,8 +19075,11 @@ class App:
         where = self.where(index, alias)
         return Edit(T_ON_NAMES.format(t=name, names=where), name + AT_TOP_OF_FILE if where == TOP_OF_FILE else "", "setting")
 
-    def check_jump(self, value: str) -> None:
-        """Mention hops in a ProxyJump value that no block here knows. They can still work, so it's only a heads-up."""
+    def check_jump(self, value: str, new: bool = False) -> None:
+        """Mention hops in a ProxyJump value that no block here knows. They can still work, so it's only a heads-up.
+
+        new: it came with a host that was just added, whose form has nothing to undo yet.
+        """
         known = [b.patterns for d in [self.main] + [s.doc for s in self.sources]
                  for b in d.blocks() if b.kind == "host" and b.patterns != ["*"]]
         for hop in hops(value):
@@ -19092,7 +19096,8 @@ class App:
                     todo += hops(_next_stop({line.key: [line.value]})[0] or "none")[:1] if line else []
             ring = next((f for f in _find_jumps(survey) if way & set(f.circle)), None)
             if ring:
-                self.message(SSH_CANT_CONNECT.format(where=ring.where, what=ring.what), bad=True)
+                self.message(SSH_CANT_CONNECT_NEW_HOST.format(where=ring.where, what=ring.what) if new else
+                             SSH_CANT_CONNECT.format(where=ring.where, what=ring.what), bad=True)
 
     def remove(self, index: Index, key: str, nth: int, alias: str | None) -> bool:
         """Drop the nth line of an option. By position, two can hold the same value."""
@@ -22354,7 +22359,7 @@ class App:
         elif not t.key and not t.install:
             self.confirm(t.label, [t.help], {"c": CLOSE})
         elif not row:
-            self.message(ISNT_IN_YOUR_LIST.format(host=f.host))
+            self.message(ISNT_IN_YOUR_LIST.format(host=t.on or f.host))
         elif t.add and not self.locked(row.doc):
             name = FIELD[t.key].name if t.key in FIELD else f.option
             value = allow_too(self.setting_of(row, t.key), t.add)
