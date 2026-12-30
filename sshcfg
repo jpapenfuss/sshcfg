@@ -1239,6 +1239,9 @@ CHANGED_ON_DISK_SINCE = "{call} changed on disk since you opened it. Go back to 
 SOMETHING_DELETED_S_CREATES = "Something deleted {call}. s creates it again."
 LEFT_LEFT = ", {left} left"
 ANOTHER_ONE_HAS_EDITS = "{note} Another sshcfg has unsaved edits to this config. If one saves, the other offers to load that."
+CANT_OPEN_UNSAVED_EDITS = "{path} may hold unsaved edits, but sshcfg can't open it: {why}."
+IT_BELONGS_TO = "it belongs to {owner}"
+OTHERS_HAVE_ACCESS = "other users have access to it"
 MAY_HOLD_UNSAVED_EDITS = "{unsure} may hold unsaved edits, or another sshcfg is using it. Can't tell here."
 THERE_ARE_MORE_IN_WHICH = "There are more in {missing}, which sshcfg can't get at from here. Without those a host that was moving can get lost."
 ALSO_CONTINUING_UNDOES = "also {lost}. Continuing undoes that, other changes stay"
@@ -12009,6 +12012,7 @@ class Store:
         self.path = true_path(os.path.expanduser(path))
         self.wanted = token
         self.copy = ""  # its path. write() can move it, so don't hold on to this
+        self.shut: list[tuple[str, str]] = []  # what leftovers() couldn't open, and why
         self.strays: set[str] = set()  # copies on a drive that went away, for when it's back
         self.resting = False  # there's no file at that path, nothing's been edited
         self.lock = -1  # open file that holds the copy's lock, -1 for none
@@ -12602,9 +12606,10 @@ class Store:
         """Edits from sessions that died, newest first and locked, so forget() or release() each one.
 
         Then whether another sshcfg has some of its own. Copies without any
-        edits go right away, and so does what's left of half a save after an hour.
+        edits go right away, and so does what's left of half a save after an hour. What we can't open goes in shut.
         """
         found, busy = [], False
+        self.shut = []
         who = Lease.holder(self._lease())
         if who and (who.state == "gone" or self._rebooted(who)):
             with suppress(OSError):
@@ -12639,7 +12644,8 @@ class Store:
                     except BlockingIOError:
                         busy = True
                         continue
-                    except OSError:
+                    except OSError as e:
+                        self._cant_open(path, e, bool(tag))
                         continue
                     old = Leftover(path, self._slurp(fd), self._old_base(path), os.fstat(fd).st_mtime, fd)
                     if old.data in (old.base, self.original):
@@ -12652,6 +12658,15 @@ class Store:
                     else:
                         found.append(old)
         return sorted(found, key=lambda o: -o.when), busy
+
+    def _cant_open(self, path: str, e: OSError, shared: bool) -> None:
+        """Note a copy for shut. shared: it's in the system's temp folder, and what others have there is their business."""
+        with suppress(OSError):
+            st = os.lstat(path)
+            theirs = st.st_uid != os.geteuid()
+            if stat.S_ISREG(st.st_mode) and not (theirs and shared):
+                self.shut.append((path, IT_BELONGS_TO.format(owner=user_name(st.st_uid)) if theirs else
+                                  OTHERS_HAVE_ACCESS if st.st_mode & 0o077 else str(e.strerror)))
 
     @staticmethod
     def _slurp(fd: int) -> bytes:
@@ -16822,6 +16837,7 @@ class App:
         mine = [(self.config, self.main, old) for old in found]
         folders: dict[str, set[str]] = {}
         unsure: list[str] = []
+        shut = list(self.config.shut)
         away: dict[str, list[str]] = {}  # files we can't get at that may have some too, by token
         try:
             for path, doc in list(self.files.items()):
@@ -16834,6 +16850,7 @@ class App:
                     continue
                 self.ask_for_ours(self.stores[path], doc)
                 more, used = self.stores[path].leftovers()
+                shut += self.stores[path].shut
                 mine += [(self.stores[path], doc, old) for old in more]
                 busy = busy or used
             # one session can have edits in several files, and those only make sense together
@@ -16855,6 +16872,8 @@ class App:
         who = self.config.editor()
         if who and who.state == "here":
             self.message(IS_EDITING_ON.format(who=who.who(), file=self.call(self.config, False), machine=who.machine or CANT_TELL))
+        elif shut and not self.note:
+            self.message(CANT_OPEN_UNSAVED_EDITS.format(path=tilde(shut[0][0]), why=shut[0][1]))
         elif busy:
             self.message(ANOTHER_ONE_HAS_EDITS.format(note=self.note).strip(), self.note_good and bool(self.note))
         elif unsure and not self.note:
