@@ -26,7 +26,7 @@ FILES = {
                   '    """All of it."""\n    seen = 0\n\n    def one(self) -> str:\n        return self.two()\n',
     "ui/x.py": '"""X."""\nfrom __future__ import annotations\n\nfrom .core import KEY, Core\n\n\nclass X(Core):\n    """More of it."""\n\n'
                '    # more\n\n    def two(self) -> str:\n        return KEY\n',
-    "ui/app.py": '"""App."""\nfrom .core import Core\nfrom .x import X\n\n\nclass App(Core, X):\n    """Everything."""\n',
+    "ui/app.py": '"""App."""\nfrom .core import Core\nfrom .x import X\n\n\nclass App(X, Core):\n    """Everything."""\n',
     "end.py": '"""End."""\nfrom __future__ import annotations\n\nfrom .header import VERSION\nfrom .ui.app import App\n\n# --- end ---\n\n'
               'print(App().one(), VERSION)\n',
 }
@@ -237,7 +237,7 @@ class StopTests(BuildCase):
         self.stops("ui/x.py", "return KEY", "return KEY + self.__k", "ui/x.py:13: __k means another name in each class")
         self.stops("ui/x.py", '    """More of it."""\n', "", "ui/x.py:7: X needs a docstring")
         self.stops("ui/x.py", "class X(Core)", "class X(Core, str)", "ui/x.py:7: X has to be a Core")
-        self.stops("ui/app.py", "App(Core, X)", "App(Core, Core)", "ui/app.py:")
+        self.stops("ui/app.py", "App(X, Core)", "App(Core, Core)", "ui/app.py:")
         self.stops("ui/app.py", "from .x import X\n", "", "ui/app.py:5: X isn't defined or imported")
 
     def test_code_that_isnt(self) -> None:

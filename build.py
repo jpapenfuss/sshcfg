@@ -26,7 +26,11 @@ SOURCE = os.path.join("src", "sshcfg")
 MODULES: tuple[str, ...] = (
     "text.py", "screen.py", "model.py", "ssh.py", "notes.py", "hosts.py", "includes.py", "check.py", "effective.py",
     "groups.py", "commands.py", "keys.py", "files.py", "ways.py", "sharing.py", "problems.py", "failures.py",
-    "testing.py", "store.py", "versions.py", "backups.py", "finding.py", "install.py", "ui/core.py", "cli.py",
+    "testing.py", "store.py", "versions.py", "backups.py", "finding.py", "install.py", "ui/core.py",
+    "ui/widgets.py", "ui/hints.py", "ui/changes.py", "ui/outside.py", "ui/adding.py", "ui/moving.py",
+    "ui/backups.py", "ui/marked.py", "ui/sharing.py", "ui/form.py", "ui/newkey.py", "ui/forwards.py",
+    "ui/options.py", "ui/algorithms.py", "ui/note.py", "ui/effective.py", "ui/keyscreen.py", "ui/problems.py",
+    "ui/failure.py", "ui/hostlist.py", "ui/install.py", "ui/testing.py", "ui/ways.py", "cli.py",
 )
 HEADER, CORE, APP = "header.py", "ui/core.py", "ui/app.py"
 BUILT = ".sshcfg-built"  # the hash of what we wrote last, to notice if somebody edited that
