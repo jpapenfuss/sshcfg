@@ -432,7 +432,7 @@ class PasteTests(EditCase):
         t.wait_for("Alias for")
         t.send("\x1b", "New host")
         self.assertIn("jo@nas.lan", t.redraw())
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertNotIn("unsaved", t.redraw())
 
     def test_taken_alias_asks_again(self):
@@ -534,12 +534,12 @@ class ImportTests(EditCase):
     def test_asks_before_reading(self):
         t = self.open()
         self.assertNotIn("nas.lan", t.screen())
-        t.send("n", "Q quit")
+        t.send("n", "q quit")
         self.assertNotIn("nas.lan", t.redraw())
 
     def test_no_history(self):
         t = self.start()
-        t.send("I", "No shell history")
+        t.send("i", "No shell history")
 
     def test_list(self):
         t = self.open()
@@ -553,7 +553,7 @@ class ImportTests(EditCase):
             self.assertNotIn(word, screen)
         t.send("j")
         self.assertIn("Left out: -v", t.redraw())
-        t.send("\x1b", "E edit")
+        t.send("\x1b", "e edit")
         self.assertNotIn("unsaved", t.redraw())
 
     def test_all_that_is_left_out_can_be_read(self):
@@ -571,7 +571,7 @@ class ImportTests(EditCase):
         t.send("\x1b", "> [ ] jo@nas.lan")
         t.send("\r", "Alias for jo@nas.lan")
         t.send("\r", "Added nas")
-        t.send("\x1b", "E edit")
+        t.send("\x1b", "e edit")
         self.assertIn("> nas", t.redraw())
         self.save(t)
         self.assertIn("Host nas\n    HostName nas.lan\n    User jo\n    Compression yes\n", self.text())
@@ -624,7 +624,7 @@ class ImportTests(EditCase):
     def test_first_run(self):
         t = self.open(config="")
         t.send("y", "bastion")
-        t.send("\x1b", "I finds")
+        t.send("\x1b", "i to find")
 
 
 

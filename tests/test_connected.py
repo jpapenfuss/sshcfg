@@ -32,7 +32,7 @@ class KeyScreenTests(InstallCase):
         t.send("K", "> Keys")
         t.send("?", "Help")
         keys = [b.keys for b in m.KEYS if b.screen == "keys"]
-        self.assertTrue({"N", "Y"} <= set(keys))
+        self.assertTrue({"n", "y"} <= set(keys))
 
 
 class AdviceTests(unittest.TestCase):

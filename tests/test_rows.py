@@ -154,23 +154,23 @@ class FooterTests(RowCase):
         self.check(t, "Tab section", "Esc back")
         t.send("/", "Find:")
         self.check(t)
-        t.send("user\r", "N next")
-        self.check(t, "N next", "Tab section", "Esc back")
+        t.send("user\r", "n next")
+        self.check(t, "n next", "Tab section", "Esc back")
 
     def test_read_only_form(self):
         t = self.edit("Match", "Host a\n  User u\nMatch user git\n  Port 1\n")
         t.send("/", "Find:")
-        t.send("user\r", "N next")
+        t.send("user\r", "n next")
         self.check(t, "Tab section", "Esc back")
 
     def test_list(self):
         t = self.start(SHADOWED)
-        self.check(t, "C copy", "G defaults", "Q quit")
+        self.check(t, "c copy", "g defaults", "q quit")
         t.send("d", "Delete web1?")
-        t.send("y", "S save")
-        self.check(t, "U undo", "S save", "Q quit")
+        t.send("y", "s save")
+        self.check(t, "u undo", "s save", "q quit")
         self.size(t, 120, 24)
-        self.assertIn("C copy  D delete  G defaults", "  ".join(self.footer(t)))
+        self.assertIn("c copy  d delete  g defaults", "  ".join(self.footer(t)))
         t.send("/", "Tab keep filter")
         self.check(t)
 
@@ -209,7 +209,7 @@ class PopupTests(RowCase):
             t.send("d", "Delete")
             t.redraw()
             self.box(t)
-            t.send("n", "Q quit")
+            t.send("n", "q quit")
 
     def test_key_details_stay(self):
         for name in ("id_a", "id_" + "x" * 70):
@@ -268,7 +268,7 @@ class TextTests(RowCase):
         t.send("q" * 90 + "END")
         self.assertIn("qEND", t.redraw())
         self.assertIn("Filter: ~q", t.screen())
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.pick(t, "web1", "e")
         t.wait_for("Esc back")
         t.send("/", "Find:")

@@ -22,9 +22,9 @@ class ListPopupTests(EditCase):
 
     def test_remove_and_undo(self):
         t = self.open()
-        t.wait_for("Enter edit D remove U undo Esc done")
+        t.wait_for("Enter edit d remove u undo Esc done")
         self.pick(t, "9090", "d")
-        t.wait_for("Removed 9090 localhost:90. U brings it back.")
+        t.wait_for("Removed 9090 localhost:90. u brings it back.")
         t.send("k")  # undo has to find the entry, not just stay put
         t.send("u", "Undid: Local forwards on a")
         t.wait_for("> 9090 localhost:90")
@@ -40,7 +40,7 @@ class ListPopupTests(EditCase):
     def test_values_on_one_line(self):
         t = self.open("Host a\n  SetEnv A=1 B=2\n", "Set variables")
         self.pick(t, "A=1", "d")
-        t.wait_for("Removed A=1. U brings it back.")
+        t.wait_for("Removed A=1. u brings it back.")
         self.assertIn("> B=2", t.redraw())
         t.send("u", "> A=1")
         self.pick(t, "A=1")
@@ -80,7 +80,7 @@ class ListPopupTests(EditCase):
         self.pick(t, "Y")
         t.wait_for("Enter accept")
         self.type(t, "")
-        t.wait_for("Left as it was. D removes it.")
+        t.wait_for("Left as it was. d removes it.")
         t.wait_for("> Y")
 
 
@@ -110,7 +110,7 @@ class UnsetTests(EditCase):
                    "IdentityFile /1\nHost web\nHost *\n  IdentityFile /2\n")
 
     def test_alias(self):
-        self.unset("Alias", "A host needs an alias. To delete the host, press D in the list.", SWAP)
+        self.unset("Alias", "A host needs an alias. To delete the host, press d in the list.", SWAP)
 
     def test_already_unset(self):
         self.unset("Address", "Already unset.", SWAP)
@@ -137,7 +137,7 @@ class UnsetTests(EditCase):
     def test_one_of_two_lines(self):
         t = self.edit("a", "Host a\n  CertificateFile /1\n  CertificateFile /2\n")
         self.pick(t, "CertificateFile /1", "x")
-        t.wait_for("Removed CertificateFile /1. U brings it back.")
+        t.wait_for("Removed CertificateFile /1. u brings it back.")
         t.send("u", "> CertificateFile /1")
 
 
@@ -167,24 +167,24 @@ class KeyPickerTests(EditCase):
 
     def test_several_dropped(self):
         t = self.enter(["id_a", "id_b"], "[ ] id_work")
-        t.wait_for("Now using only id_work, removed 2 others. U brings them back.")
+        t.wait_for("Now using only id_work, removed 2 others. u brings them back.")
         t.send("u", "Private keys id_a, id_b")
 
     def test_swapped(self):
         t = self.enter(["id_a"], "[ ] id_work")
-        t.wait_for("Now using id_work instead of id_a. U switches back.")
+        t.wait_for("Now using id_work instead of id_a. u switches back.")
         t.send("u", "Private keys id_a")
 
     def test_not_the_only_one_with_more_from_defaults(self):
         t = self.enter(["id_a", "id_b"], "[ ] id_work", "Host *\n  IdentityFile ~/.ssh/id_c\n")
-        t.wait_for("Now using id_work, removed 2 others. U brings them back.")
+        t.wait_for("Now using id_work, removed 2 others. u brings them back.")
 
     def test_back_to_one_of_the_old_ones(self):
         t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/id_a\n  IdentityFile ~/.ssh/id_b\n")
         self.pick(t, "Private keys")
         t.wait_for("Esc cancel")
         # untick both, then settle on the first
-        t.send(" j k\r", "Now using only id_a, removed id_b. U brings it back.")
+        t.send(" j k\r", "Now using only id_a, removed id_b. u brings it back.")
 
     def test_ticked_by_hand_needs_no_message(self):
         t = self.edit("a", "Host a\n  IdentityFile ~/.ssh/id_a\n")
@@ -198,7 +198,7 @@ class OtherTests(EditCase):
     def test_find_next_without_a_match(self):
         t = self.edit("web1")
         t.send("/zzz", "no match")
-        t.send("\r", "N next")
+        t.send("\r", "n next")
         t.send("n", "Nothing matches zzz.")
 
     def test_option_with_a_row_of_its_own(self):
@@ -221,14 +221,14 @@ class OtherTests(EditCase):
         self.pick(t, "Ciphers")
         t.wait_for("Enter accept")
         self.type(t, "")
-        t.wait_for("Left as it was. X removes it.")
+        t.wait_for("Left as it was. x removes it.")
         self.assertIn("> Ciphers aes128-ctr", t.redraw())
         self.assertNotIn("ssh doesn't accept this", t.screen())
 
     def test_read_only_form_refuses_every_edit_key(self):
         t = self.start("Host a\nMatch user git\n  Port 1\n")
         self.pick(t, "Match user git", "e")
-        t.wait_for("Read-only: sshcfg doesn't change Match blocks. V shows what ssh does with it.")
+        t.wait_for("Read-only: sshcfg doesn't change Match blocks. v shows what ssh does with it.")
         for key in ("\x1a", "s"):
             t.send("j")
             self.assertNotIn("This is a Match block", t.redraw())

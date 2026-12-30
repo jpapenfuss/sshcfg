@@ -20,7 +20,7 @@ class ListCase(EditCase):
 
     def back(self, t: Tui) -> None:
         """Leave the form for the list."""
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
     def drop(self, t: Tui, host: str) -> None:
         """Delete a host, from the list."""
@@ -195,7 +195,7 @@ class NoChangeTests(ListCase):
         t.send("\r", "Esc back")
         self.back(t)
         t.send("u", "Nothing to undo.")
-        self.assertNotIn("S save", t.redraw())
+        self.assertNotIn("s save", t.redraw())
 
     def test_same_raw_value_adds_no_undo(self):
         t = self.edit("a", "Host a\n  Ciphers aes128-ctr\n")
@@ -228,10 +228,10 @@ class WordingTests(ListCase):
     def test_unset_and_unknown_options(self):
         t = self.edit("a", "Host a\n  HostName h\n  Ciphers aes128-ctr\n")
         self.pick(t, "Address", "x")
-        t.wait_for("Address unset. U brings it back")
+        t.wait_for("Address unset. u brings it back")
         t.send("u", "Undid: Address on a")
         self.pick(t, "Ciphers", "x")
-        t.wait_for("Removed Ciphers aes128-ctr. U brings it back")
+        t.wait_for("Removed Ciphers aes128-ctr. u brings it back")
         t.send("u", "Undid: Ciphers on a")
 
 

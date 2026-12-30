@@ -376,7 +376,7 @@ class ScreenTests(EditCase):
         self.choose(t, "Key", "( ) id_other")
         self.assertIn("-l ops -i ~/.ssh/id_other -o IdentitiesOnly=yes", t.redraw())
         self.assertIn("as ops with id_other through bastion", t.screen())
-        t.send("\r", "P puts it in the config")
+        t.send("\r", "p puts it in the config")
         self.assertEqual(len(t.connects()), 1)
         self.assertTrue(t.connects()[0].startswith(f"-F /dev/null -l ops -i {self.ssh_dir}/id_other -o IdentitiesOnly"))
         self.assertEqual(self.text(), CONFIG)
@@ -391,7 +391,7 @@ class ScreenTests(EditCase):
         self.assertIn("User: ops, instead of deploy", t.screen())
         t.send("y", "It's in the config now")
         self.assertEqual(self.text(), CONFIG)
-        self.assertNotIn("P put in", t.redraw())
+        self.assertNotIn("p put in", t.redraw())
         t.send("\x1b", "unsaved changes")
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("User deploy", "User ops").replace("Jump bastion", "Jump none"))
@@ -469,14 +469,14 @@ class ScreenTests(EditCase):
         t.wait_for("Enter accept")
         self.type(t, "5432")
         t.wait_for("-L localhost:5432")
-        self.assertIn("P put in config", t.screen())
+        self.assertIn("p put in config", t.screen())
         self.pick(t, "( ) Browse files")
         t.wait_for("sftp -F")
-        self.assertNotIn("P put in config", t.redraw())  # it opens no forwards, so there's none to keep
+        self.assertNotIn("p put in config", t.redraw())  # it opens no forwards, so there's none to keep
         t.send("p", "Nothing to put in the config")
         self.pick(t, "( ) Connect as usual")  # the port is still picked
         t.wait_for("-L localhost:5432")
-        self.assertIn("P put in config", t.screen())
+        self.assertIn("p put in config", t.screen())
 
     def test_a_kept_port_stays_on_this_machine(self):
         for text, kept in ((CONFIG, "5432 localhost:5432"), (CONFIG + "  GatewayPorts yes\n", "localhost:5432 localhost:5432")):
@@ -497,7 +497,7 @@ class ScreenTests(EditCase):
         ran, other = os.path.join(self.home, "ran"), os.path.join(self.home, "other")
         text = f'Match exec "touch {ran}"\n  Compression yes\n' + CONFIG
         t = self.start(text, "[y/N]")
-        t.send("y\r", "Q quit")
+        t.send("y\r", "q quit")
         self.pick(t, "web1", "w")
         t.wait_for("another way")
         self.choose(t, "User", "( ) ops")
@@ -544,7 +544,7 @@ class ScreenTests(EditCase):
         self.choose(t, "Key", "( ) id_other")
         t.resize(10, 60)
         self.assertIn("ssh -F /dev/null -i", t.redraw())
-        self.assertIn("C shows all of it", t.screen())
+        self.assertIn("c shows all of it", t.screen())
         for _ in range(12):
             t.send("j")
             self.assertRegex(t.redraw(), "> .* ssh -F /dev/null")

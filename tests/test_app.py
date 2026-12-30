@@ -16,7 +16,7 @@ class InterruptTests(EditCase):
         self.type(t, "abc")
         t.send("", "ssh doesn't accept this")
         t.send("a", "ssh rejects this")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.pick(t, "bastion", "")
         t.send("\x03", "Unsaved changes")
         t.send("s", "Can't save: ssh rejects Port on web1")
@@ -31,7 +31,7 @@ class InterruptTests(EditCase):
         t.send("\x03", "Unsaved changes")
         t.send("s", "Can't save: ssh rejects Port on web1")
         t.send("r")
-        t.send("\x1b", "S save Esc back")
+        t.send("\x1b", "s save Esc back")
         self.assertNotIn("can't save", t.redraw())
 
     def test_failed_save_then_accept_and_undo(self):
@@ -77,7 +77,7 @@ class PolishTests(EditCase):
     def test_unsetting_a_repeated_option_says_so(self):
         t = self.edit("a", "Host a\n  Port 1\n  Port 2\n")
         self.pick(t, "Port", "x")
-        t.wait_for("Port unset, all 2 lines. U brings it back.")
+        t.wait_for("Port unset, all 2 lines. u brings it back.")
 
     def test_host_without_a_name(self):
         t = self.start("Host # todo\n  Port 1\n\nHost a\n")
@@ -101,7 +101,7 @@ class PolishTests(EditCase):
         for piece in ("\x1b]l", "d", "y"):
             t.send(piece)
             t.pump(0.03)
-        t.wait_for("Q quit")
+        t.wait_for("q quit")
         t.pump(0.3)
         self.assertNotIn("unsaved", t.redraw())
         self.assertNotIn("Delete", t.screen())

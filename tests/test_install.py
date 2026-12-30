@@ -228,7 +228,7 @@ class CopyIdTests(InstallCase):
         self.copier()
         t = self.begin()
         t.send("y", "Install a key")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertEqual(self.copies() + t.connects(), [])
 
     def test_unsaved_changes(self):
@@ -241,7 +241,7 @@ class CopyIdTests(InstallCase):
         self.back(t)
         t.send("y", "Save first?")
         t.send("n", "deploy@10.0.0.5")  # what ssh will read, not what we have here
-        t.send("n", "Q quit")
+        t.send("n", "q quit")
         t.send("y", "Save first?")
         t.send("y", "Save these changes?")
         t.send("y", "deploy@10.9.9.9")
@@ -255,7 +255,7 @@ class CopyIdTests(InstallCase):
         self.back(t)
         t.send("y", "Save first?")
         self.assertNotIn("without saving", t.redraw())
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertEqual(self.copies(), [])
 
     def test_not_a_host(self):
@@ -374,7 +374,7 @@ class DirectTests(InstallCase):
         t.send("i", "id_work is on plain now")
         t.send("n", "Use id_work for plain?")
         self.assertIn("other", t.screen())
-        t.send("y", "S saves")
+        t.send("y", "s saves")
         self.assertNotIn("IdentityFile", self.text())
         t.send("s", "+ IdentityFile ~/.ssh/id_work")
 
@@ -392,7 +392,7 @@ class DirectTests(InstallCase):
                 t.send("y", "Install a key")
                 t.send("i", "id_ed25519 is on web1 now")
                 t.send("n", "Use id_ed25519 for web1?")
-                t.send("y", "S saves")
+                t.send("y", "s saves")
                 self.save(t)
                 self.assertEqual([ln for ln in self.text().splitlines() if "none" in ln], [])
                 self.assertIn("IdentityFile ~/.ssh/id_ed25519", self.text())
@@ -404,11 +404,11 @@ class DirectTests(InstallCase):
         t.wait_for("New key")
         t.send("\r", "Only offer the chosen")
         t.send("n", "Esc back")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("y", "Save first?")
         t.send("n", "Install a key")
         t.send("i", "id_work is on web1 now")
-        t.send("n", "is set to use it, S saves that")
+        t.send("n", "is set to use it, s saves that")
 
     def test_through_a_link(self):
         os.mkdir(os.path.join(self.home, "keys"))
@@ -430,15 +430,15 @@ class ConsentTests(InstallCase):
         ours, theirs = os.path.join(self.home, "ours"), os.path.join(self.home, "theirs")
         text = HOSTS + f'\nMatch exec "touch {ours}"\n  Compression yes\n'
         t = self.start(text, "Match exec", SSH_AUTH_SOCK="", SERVER=self.server, COPY_DO="exit 1")
-        t.send("y\r", "Q quit")
+        t.send("y\r", "q quit")
         self.assertTrue(os.path.exists(ours))
         write(self.config, text + f'\nMatch exec "touch {theirs}"\n  Compression yes\n')
         t.send("y", "The config changed on disk")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("y", "Install a key on web1")
         self.assertFalse(os.path.exists(theirs))
         self.assertIn("Match exec", t.redraw())  # ssh will run it, so they have to know
-        t.send("n", "Q quit")
+        t.send("n", "q quit")
         self.assertFalse(os.path.exists(theirs))
 
 
@@ -452,7 +452,7 @@ class PickTests(InstallCase):
         t = self.begin()
         self.pick(t, "plain", "y")
         t.wait_for("Which key?")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertEqual(self.copies(), [])
 
     def test_no_keys(self):
@@ -519,7 +519,7 @@ class PickTests(InstallCase):
             t.resize(*size)
             t.redraw()
             t.send("y", "Install a key on web1")
-            t.wait_for("I install it")
+            t.wait_for("i install it")
             t.send("n", "web1")
             t.redraw()
 

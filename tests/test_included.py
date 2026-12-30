@@ -203,7 +203,7 @@ class CommandTests(IncludedCase):
         t = self.both()
         self.pick(t, "db1", "d")
         t.wait_for("Delete db1?")
-        t.send("y", "Deleted db1. U brings it back.")
+        t.send("y", "Deleted db1. u brings it back.")
         self.assertNotIn("admin", t.redraw())
         t.send("u", "> db1")
         t.send("\x12", "Redid: deleting db1")
@@ -275,7 +275,7 @@ class CommandTests(IncludedCase):
         self.pick(t, "db1 db2", "r")
         t.send("\r", "2 hosts use it")
         t.send("\r", "ssh agrees")
-        t.send("y", "U brings it back")
+        t.send("y", "u brings it back")
         self.assertEqual(self.saved(t).count("User admin"), 2)
 
     def test_copy_of_one_left_out_over_there(self):
@@ -389,7 +389,7 @@ class CommandTests(IncludedCase):
         t.wait_for("2 marked")
         t.send("d", "Delete 2 hosts?")
         self.assertNotIn("stop working", t.redraw())
-        t.send("y", "Deleted 2 hosts: x, y. U brings them back. There's another x on line 3.")
+        t.send("y", "Deleted 2 hosts: x, y. u brings them back. There's another x on line 3.")
         self.assertEqual(self.saved(t), SAME)
         self.assertEqual(self.text(), f"Include {self.work}\n\n{rest}")
 
@@ -415,7 +415,7 @@ class MoveFileTests(IncludedCase):
         t.send("j", "~/work > Move a")
         t.wait_for("From ~/.ssh/config to ~/work")
         t.send("k", "~/.ssh/config > Move a")
-        t.send("jjj\r", "Moved a to ~/work. U puts it back")
+        t.send("jjj\r", "Moved a to ~/work. u puts it back")
         self.assertIn("> a ", t.redraw())
         self.assertEqual((read(self.work), self.text()), (WORK, self.full))
         t.send("h", "~/.ssh/config")
@@ -520,7 +520,7 @@ class MoveFileTests(IncludedCase):
                 if key:
                     t.send(key, says)
                 t.send("d", "Delete 2 hosts?")
-                t.send("n", "Q quit")
+                t.send("n", "q quit")
 
     @no_root
     def test_skips_a_read_only_file(self):
@@ -550,9 +550,9 @@ class MoveFileTests(IncludedCase):
 class ProblemTests(IncludedCase):
     def test_fix_there(self):
         t = self.both("Host db1\n  User a\n  User b\n")
-        t.wait_for("1 problem. Press P")
+        t.wait_for("1 problem. Press p")
         t.send("p", "db1, line 3 of ~/work")
-        t.send("f", "Removed the ignored line. U undoes it.")
+        t.send("f", "Removed the ignored line. u undoes it.")
         t.wait_for("No problems found.")
         t.send(ESC, "Enter connect")
         t.send("sy", "Saved. Backup")
@@ -662,7 +662,7 @@ class DiedTests(IncludedCase):
             t.send("v", "+Host a")
             t.wait_for("-Host a")
             if answer == "n":
-                t.send("b", "N not now")
+                t.send("b", "n not now")
             t.send(answer, "Kept them" if answer == "n" else "Your unsaved edits are back.")
             if answer == "n":
                 t.send("q")
@@ -805,7 +805,7 @@ class OutsideTests(IncludedCase):
         self.change(t, "db2", "Port", "22")
         t.send("sy", "Saved. Backup")
         os.unlink(self.work)
-        t.send("j", "Something deleted ~/work. S creates it again.")
+        t.send("j", "Something deleted ~/work. s creates it again.")
         t.send("s", "~/work is gone")
         t.send("o", "Save these changes?")
         t.send("y", "Saved.")
@@ -1042,7 +1042,7 @@ class CutOffTests(IncludedCase):
             t = self.start(None, "Finish the save, or take it back?")
             t.wait_for("~/work: saved")
             t.wait_for("~/.ssh/config: not saved yet")
-            t.send(answer + "\r", "Q quit")
+            t.send(answer + "\r", "q quit")
             self.assertEqual((read(self.work), self.text()), (work, self.full + more))
             t.close()
 
@@ -1071,7 +1071,7 @@ class CutOffTests(IncludedCase):
         t = self.start(None, "Press Enter")
         self.assertIn(b"can't be used: it isn't private to you", t.out)
         self.assertIn(b"delete ~/state/sshcfg/save-", t.out)
-        t.send("\r", "Q quit")
+        t.send("\r", "q quit")
         self.change(t, "new", "Port", "7")
         self.change(t, "a", "Port", "6")
         t.send("sy", "Can't save: an earlier save isn't finished")

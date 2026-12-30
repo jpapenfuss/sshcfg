@@ -197,7 +197,7 @@ class NarrowTests(FailedCase):
         t.send("x")
         t.pump(1)
         t.resize(24, 80)
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
 
 class IncludeTests(unittest.TestCase):
@@ -319,7 +319,7 @@ class CircleTests(EditCase):
         t.wait_for("Esc back")
         self.pick(t, "Proxy command", "x")
         t.wait_for("unsaved changes")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("\r", "Save first?")
         t.send("n", "This can't connect")
         self.assertEqual(t.connects(), [])

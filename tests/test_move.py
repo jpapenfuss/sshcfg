@@ -376,7 +376,7 @@ class ScreenTests(BulkCase):
     def test_move_with_arrows_and_undo(self):
         t = self.marked("jm", GROUPED)
         t.wait_for("changes nothing")
-        t.send("j\r", "Moved web1. U puts it back")
+        t.send("j\r", "Moved web1. u puts it back")
         self.assertIn("> web1", t.redraw())
         t.send("u", "Undid: moving web1")
         self.assertIn("> web1", t.redraw())
@@ -386,7 +386,7 @@ class ScreenTests(BulkCase):
 
     def test_esc_changes_nothing(self):
         t = self.marked("jmjj", GROUPED)
-        self.back(t, "Q quit")
+        self.back(t, "q quit")
         self.assertNotIn("unsaved", t.redraw())
 
     def test_asks_when_it_matters(self):
@@ -399,7 +399,7 @@ class ScreenTests(BulkCase):
     def test_marked_ones_move_together(self):
         t = self.marked("j j m", GROUPED)
         t.wait_for("the marked hosts together")
-        t.send("G", "Move to a group")
+        t.send("g", "Move to a group")
         t.send("\r\r", "Moved 2 hosts")
         self.assertIn("2 marked", t.redraw())
         t.send("u", "Undid: moving 2 hosts")
@@ -414,14 +414,14 @@ class ScreenTests(BulkCase):
         t.send("mr", "Rename the group work")
         t.send("\x15prod\r", "already a group")
         t.send("\x15office\r", "Renamed the group work to office")
-        self.back(t, "Q quit")
+        self.back(t, "q quit")
         self.assertIn("\n\n#### office ####\n\n# billing", self.saved(t))
 
     def test_new_host_joins_the_group(self):
         t = self.marked("ja", GROUPED)
         t.wait_for("New host in PROD")
         t.send("web9x\r", "Address")
-        self.back(t, "Q quit")
+        self.back(t, "q quit")
         self.assertEqual(self.saved(t), GROUPED.replace("#### LAB", "Host web9x\n\n#### LAB"))
 
     def test_new_host_stays_below_the_end_of_a_group(self):
@@ -430,7 +430,7 @@ class ScreenTests(BulkCase):
         self.pick(t, "loose", "a")
         t.wait_for("New host: alias")  # it's in no group
         t.send("loose2\r", "Address")
-        self.back(t, "Q quit")
+        self.back(t, "q quit")
         self.assertEqual(self.saved(t), text.replace("#### LAB", "Host loose2\n\n#### LAB"))
 
     def test_new_host_above_all_groups(self):
@@ -438,7 +438,7 @@ class ScreenTests(BulkCase):
         t = self.marked("a", text)  # on jump
         t.wait_for("New host: alias")
         t.send("jump2\r", "Address")
-        self.back(t, "Q quit")
+        self.back(t, "q quit")
         self.assertEqual(self.saved(t), text.replace("#### PROD", "Host jump2\n\n#### PROD"))
 
     def test_new_host_that_cant_join_the_group(self):
@@ -448,7 +448,7 @@ class ScreenTests(BulkCase):
         t.wait_for("New host in LAB")
         t.send("w9\r", "Address")
         t.wait_for("w9 isn't in LAB: a wildcard or Match above that group could override its settings.")
-        self.back(t, "Q quit")
+        self.back(t, "q quit")
         self.assertEqual(self.saved(t), text.replace("Host w*", "Host w9\n\nHost w*"))
 
     def test_filter(self):

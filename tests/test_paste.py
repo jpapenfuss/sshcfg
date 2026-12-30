@@ -26,9 +26,9 @@ class PasteCase(EditCase):
     def untouched(self, t: Tui) -> None:
         """Still on the list with nothing opened or changed."""
         screen = t.redraw()
-        for word in ("Delete web1", "unsaved", "U undo", "New host"):
+        for word in ("Delete web1", "unsaved", "u undo", "New host"):
             self.assertNotIn(word, screen)
-        self.assertIn("Q quit", screen)
+        self.assertIn("q quit", screen)
         self.assertIn("web1", screen)
 
 
@@ -71,7 +71,7 @@ class ListPasteTests(PasteCase):
         t.resize(30, 90)
         self.pieces(t, "dy" + END)
         # no key needed for the repaint
-        t.until(lambda: "Q quit" in t.lines()[-1], "not laid out for the new size")
+        t.until(lambda: "q quit" in t.lines()[-1], "not laid out for the new size")
         self.untouched(t)
 
     def test_resize_inside_the_start_marker(self):
@@ -79,7 +79,7 @@ class ListPasteTests(PasteCase):
         self.pieces(t, START[:3])
         t.resize(30, 90)
         self.pieces(t, START[3:] + "dy" + END)
-        t.until(lambda: "Q quit" in t.lines()[-1], "not laid out for the new size")
+        t.until(lambda: "q quit" in t.lines()[-1], "not laid out for the new size")
         self.untouched(t)
 
     def test_stop_and_continue(self):
@@ -155,7 +155,7 @@ class FieldPasteTests(PasteCase):
                 t.send("\r", "Alias for")
                 self.assertIn("host ", t.screen())
                 t.send("\x1b", "New host")
-                t.send("\x1b", "Q quit")
+                t.send("\x1b", "q quit")
 
     def test_other_bad_alias(self):
         t = self.start()
@@ -270,7 +270,7 @@ class OutsideTests(PasteCase):
                 break  # or we were too slow to pass for a paste
         else:
             self.skipTest("machine too busy")
-        t.wait_for("Q quit")
+        t.wait_for("q quit")
         self.assertNotIn("unsaved", t.redraw())
         self.assertNotIn("Delete", t.screen())
 

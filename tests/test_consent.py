@@ -35,7 +35,7 @@ class SessionTests(EditCase):
         return t.redraw()
 
     def back(self, t: Tui) -> None:
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
     def ran(self) -> bool:
         """Whether ssh ran the config's command."""
@@ -81,7 +81,7 @@ class SessionTests(EditCase):
 
     def test_agreed_lasts_the_session(self):
         t = self.start(self.base + self.trap, "[y/N]")
-        t.send("y\r", "Q quit")
+        t.send("y\r", "q quit")
         os.remove(self.marker)
         write(self.inc, self.trap)
         self.assertNotIn(OFF, self.port(t, "2222"))
@@ -116,7 +116,7 @@ class SessionTests(EditCase):
         t = self.start(self.base + self.trap, "[y/N]")
         write(self.config, f'Host sneaky\nMatch exec "touch {other}"\n')
         t.send("y\r", "The config changed on disk")
-        t.send("n", "Q quit")
+        t.send("n", "q quit")
         self.assertIn("bastion", t.redraw())
         self.assertNotIn("sneaky", t.screen())
         self.assertFalse(os.path.exists(other))
@@ -124,7 +124,7 @@ class SessionTests(EditCase):
         self.port(t, "2222")
         self.back(t)
         t.send("s", "changed on disk")
-        t.send("c", "Q quit")
+        t.send("c", "q quit")
         self.assertIn("sneaky", self.text())
 
     def test_include_it_cannot_follow_asks_too(self):

@@ -327,7 +327,7 @@ class ScreenTests(EditCase):
         t.send("h", "Use id_work for")
         t.send("/bare\r")
         t.send("\r", "Only offer this key?")
-        t.send("y", "U undoes both")
+        t.send("y", "u undoes both")
         self.assertIn("web1, web2, bare", t.redraw())
         t.send("u", "Undid")
         t.send("\x12", "Redid")
@@ -339,7 +339,7 @@ class ScreenTests(EditCase):
             t = self.keys(before="jj ")
             t.send("h", "Use id_work for 1 host?")
             t.send("y", "Add or replace?")
-            t.send(answer, "U undoes it")
+            t.send(answer, "u undoes it")
             self.save(t)
             self.assertIn("Host db1\n  IdentityFile ~/.ssh/" + want, self.text())
             t.close()
@@ -592,7 +592,7 @@ class ScreenTests(EditCase):
         shutil.copy(self.ssh_dir + "/id_b.pub", self.ssh_dir + "/id_a.pub")
         t = self.keys(SSH_AUTH_SOCK=sock)
         self.pick(t, "id_a", "a")
-        t.wait_for("id_a isn't. A adds it")
+        t.wait_for("id_a isn't. Press a to add it")
         self.assertIn(b, self.held(sock))
 
     def test_one_key_in_two_formats(self):
@@ -728,7 +728,7 @@ class ScreenTests(EditCase):
             t.send("\r")
             t.until(lambda: "Only offer" in t.screen() or "Add or replace" in t.screen(), name)
             t.send("n" if "Only offer" in t.screen() else "r")
-            t.wait_for("U undoes it")
+            t.wait_for("u undoes it")
             self.assertIn(f"{name} ED25519 256 yes a", t.redraw())
 
     def test_small_screen_and_help(self):

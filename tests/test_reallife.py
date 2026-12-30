@@ -54,7 +54,7 @@ class DiskTests(EditCase):
         t.wait_for("> b")
         write(self.config, "Host b\n  Port 2\n")
         t.send("j", "The config changed on disk")
-        t.send("n", "S shows the change again")
+        t.send("n", "s shows the change again")
         t.send("s", "The config changed on disk")
         t.send("l", "Loaded the new version")
 

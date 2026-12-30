@@ -62,7 +62,7 @@ class UiCase(unittest.TestCase):
         self.addCleanup(tui.close)
         self.running.append(tui)
         if expect:
-            tui.wait_for("A add" if text == "" and expect == "Enter" else expect)  # nothing to press Enter on
+            tui.wait_for("a add" if text == "" and expect == "Enter" else expect)  # nothing to press Enter on
         return tui
 
     def temps(self) -> list[str]:

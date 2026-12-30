@@ -19,7 +19,7 @@ class PickerTests(EditCase):
             t.wait_for("Enter select")
             t.send(name, f"Jump through: {name}")
             t.send("\r", "Enter change")
-            t.send("\x1b", "Q quit")
+            t.send("\x1b", "q quit")
             t.send("s", f"ProxyJump {name}")
 
     def test_a_user_nobody_has_yet(self):
@@ -93,7 +93,7 @@ class FormTests(EditCase):
         t.send("a", "New host")
         t.send("\x1b[200~ssh m\u00fcller@b\u00fcro.example.com\x1b[201~\r", "What it sets")
         t.send("\r", "Added")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("s", "Save these changes?")
         t.send("y", "Saved")
         self.assertIn("User m\u00fcller", self.text())

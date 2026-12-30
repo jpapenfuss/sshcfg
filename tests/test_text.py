@@ -74,7 +74,7 @@ class TextTests(unittest.TestCase):
                         self.assertIsNone(re.search(r"[A-Za-z']{2,} [a-z']{2,}", text.value))
 
     def test_every_key_hint_starts_with_its_key(self) -> None:
-        key = r"(Enter|Esc|Space|Tab|Any|Other|Up/Down|Ctrl-[A-Z]|[A-Z/*?]|\{\w+\})"
+        key = r"(Enter|Esc|Space|Tab|Any|Other|Up/Down|Ctrl-[A-Z]|[a-zK/*?]|\{\w+\})"
         lines = [(n, t) for n, t in self.texts.items() if re.search(r"(^|  )(Enter|Esc) [a-z{].*", t) and re.search(r"\S  \S", t)]
         self.assertGreater(len(lines), 15)
         for name, text in lines:

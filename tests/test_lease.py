@@ -583,7 +583,7 @@ class LostLockTests(EditCase):
         t.wait_for("unsaved changes")
         two = self.start(None, "Another sshcfg of yours is editing the config on")
         self.assertNotIn("Unsaved edits from", two.redraw())
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.save(t)
         self.assertIn("Port 99", self.text())
 
@@ -612,7 +612,7 @@ class ScreenTests(EditCase):
     def back(self, t: Tui) -> None:
         """To the list."""
         for _ in range(5):
-            if "Q quit" in t.redraw():
+            if "q quit" in t.redraw():
                 return
             t.send("\x1b")
 
@@ -651,7 +651,7 @@ class ScreenTests(EditCase):
         os.utime(self.lock, (time.time() - 200,) * 2)
         two = self.start(None, "Take over editing the config?")
         two.send("t", "Unsaved edits from")
-        two.send("n", "Q quit")
+        two.send("n", "q quit")
         two.send("j")
         two.until(lambda: not os.path.exists(self.lock), "still locked")
 

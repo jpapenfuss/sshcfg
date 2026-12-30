@@ -29,7 +29,7 @@ class ReplyTests(UiCase):
             with self.subTest(reply):
                 t.send(reply)
                 screen = t.redraw()
-                self.assertIn("Q quit", screen)
+                self.assertIn("q quit", screen)
                 self.assertNotIn("unsaved", screen)
                 self.assertNotIn("Delete", screen)
 
@@ -283,8 +283,8 @@ class HostileTextTests(UiCase):
         bad = "\x1b]0;pwned\x07\u202egnp.exe\x9b31m"
         t = self.start(f"Host a{bad}\n  HostName h{bad}\n  User u{bad}\n  RemoteCommand r{bad}\nHost b\n")
         t.send("e", "Esc back")
-        t.send("\x1b", "Q quit")
-        t.send("d", "Y delete")
+        t.send("\x1b", "q quit")
+        t.send("d", "y delete")
         t.pump(0.2)
         for raw in (b"\x1b]0;", "\u202e".encode(), "\x9b".encode()):
             self.assertNotIn(raw, t.out)

@@ -216,7 +216,7 @@ class ScreenTests(EditCase):
         t.send("\r", "leads back here")
         t.send("w", "leads back here")
         t.send("\r", "ssh won't take this")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("y", "leads back here")
         self.assertEqual(t.connects(), [])
 
@@ -230,7 +230,7 @@ class ScreenTests(EditCase):
         t = self.edit("a", text)
         self.pick(t, "Proxy command", "x")
         t.wait_for("unsaved changes")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("\r", "Save first?")
         t.send("n", "leads back here")  # ssh would read the file, and that still has it
         self.assertEqual((t.connects(), self.text()), ([], text))
@@ -268,7 +268,7 @@ class FileTests(EditCase):
         self.pick(t, "a", "e")
         self.pick(t, "Port")
         self.type(t, "2")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("s", "write-protected")
         t.send("y", "Saved")
         self.assertEqual(stat.S_IMODE(os.stat(self.config).st_mode), 0o400)

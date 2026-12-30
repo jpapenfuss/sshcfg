@@ -403,7 +403,7 @@ class UnshareTests(SharedCase):
         t = self.marked("", "Host web-1\n  ProxyJump web-gate\n\nHost web-*\n  User x\n\nHost *\n  Compression yes\n")
         self.pick(t, "web-*", "r")
         t.send("\r", "2 hosts use it")
-        t.send("\r", "Can't do that: web-gate has no entry of its own. Add it first, with A in the list.")
+        t.send("\r", "Can't do that: web-gate has no entry of its own. Press a in the list to add it first.")
 
     def test_two_names_in_one_block(self):
         t = self.marked("", "Host web-1 old\n  Port 1\n\nHost web-*\n  User x\n\nHost *\n  Compression yes\n")
@@ -414,7 +414,7 @@ class UnshareTests(SharedCase):
     def test_caption_says_so(self):
         t = self.marked("", self.SHARED)
         self.pick(t, "web-*", "")
-        t.wait_for("R shows who uses it")
+        t.wait_for("r shows who uses it")
 
     def test_new_one(self):
         t = self.marked("r")

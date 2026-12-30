@@ -465,10 +465,10 @@ class ScreenTests(EditCase):
 
     def test_highlighted_host(self):
         t = self.open("Host ok\n\nHost other\n")
-        t.send("T", "1 works.")
+        t.send("t", "1 works.")
         self.assertRegex(t.redraw(), r"> ok +\d\.\d s works")
         self.assertEqual([n for n, _ in self.started()], ["ok"])
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.nothing_left()
         args = self.seen("args.ok")
         for want in ("-N", "-T", "ControlPath=none"):
@@ -480,7 +480,7 @@ class ScreenTests(EditCase):
         t.wait_for("Testing, 1 to go. 1 works, 1 will ask you something, 1 doesn't work")
         t.send("\x1b", "1 not tested")
         t.wait_for("Esc back")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.nothing_left()
 
     def test_esc_stops_at_once(self):
@@ -489,7 +489,7 @@ class ScreenTests(EditCase):
         begun = time.monotonic()
         t.send("\x1b", "Stopped.")
         self.assertLess(time.monotonic() - begun, 2)
-        t.wait_for("Q quit")
+        t.wait_for("q quit")
         self.nothing_left()
 
     def test_ctrl_c_and_hangup_leave_nothing(self):
@@ -524,7 +524,7 @@ class ScreenTests(EditCase):
         time.sleep(0.5)
         # hop itself is the same server
         self.assertEqual(sum(n != "child" for n, _ in self.started()), 3)
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.nothing_left()
 
     def test_unsaved_changes_count(self):
@@ -533,7 +533,7 @@ class ScreenTests(EditCase):
         self.pick(t, "Port")
         self.type(t, "77")
         t.wait_for("> Port 77")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("t", "With your unsaved changes. 1 works.")
         self.assertIn("Port 77", self.seen("conf.ok"))
         self.assertEqual(self.text(), "Host ok\n  Port 1\n")
@@ -570,9 +570,9 @@ class ScreenTests(EditCase):
         marker = os.path.join(self.home, "ran")
         write(self.config, f'Host ok\n\nMatch exec "touch {marker}"\n  Port 1\n')
         t = self.start(None, "Check it?", TMPDIR=self.tmp)
-        t.send("n\r", "Q quit")
+        t.send("n\r", "q quit")
         t.send("t", "The config has Match exec")
-        t.send("n", "Q quit")
+        t.send("n", "q quit")
         self.assertFalse(os.path.exists(marker))
         self.assertEqual(self.started(), [])
         t.send("t", "The config has Match exec")

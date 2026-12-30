@@ -185,7 +185,7 @@ class NoteUiTests(EditCase):
         t.wait_for("# billing server, ask Sam HostName 10.0.0.5")
         t.send("/sam\t", "Filter: sam")
         self.assertNotIn("   b ", "\n".join(t.lines()))
-        t.send("\x1b", "G defaults")
+        t.send("\x1b", "g defaults")
         t.send("ej", "> Note billing server, ask Sam")
         self.assertIn("1 other comment here looks like", t.redraw())
 
@@ -194,7 +194,7 @@ class NoteUiTests(EditCase):
         self.pick(t, "Note")
         t.wait_for("Ctrl-U clear")
         t.send(" first\r", "> Note billing server, ask Sam first")
-        t.send("x", "Note removed. U brings it back.")
+        t.send("x", "Note removed. u brings it back.")
         t.send("x", "There's no note.")
         t.send("u", "Undid: the note on web")
         self.save(t)
@@ -214,7 +214,7 @@ class NoteUiTests(EditCase):
         t = self.edit("web", self.TEXT)
         self.pick(t, "Note")
         t.send("zzz\x1b", "> Note billing server, ask Sam")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertNotIn("unsaved", t.redraw())
 
     def test_copy(self):

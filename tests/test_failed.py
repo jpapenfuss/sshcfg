@@ -543,7 +543,7 @@ class FailedCase(UiCase):
         write(os.path.join(self.home, "says"), says)
         before = 0 if not os.path.exists(os.path.join(self.home, "ssh.log")) else self.read("ssh.log").count("\n")
         t = self.start(text, SSH_ASKPASS="/x", **env)
-        t.send("\r", "W to find out why")
+        t.send("\r", "w to find out why")
         self.assertIn("kaboom", t.screen())
         t.send("w", "Find out why?")
         self.assertEqual(len(t.connects()), before + 1)  # nothing before they said yes
@@ -563,7 +563,7 @@ class ScreenTests(FailedCase):
         t.send("\r", "> Port")
         self.assertIn("The port the remote ssh server listens on", t.redraw())
         t.send("\x1b", "refuses connections")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertEqual(len(t.connects()), 2)
 
     def test_probe_cant_ask_and_leaves_nothing(self):
@@ -584,7 +584,7 @@ class ScreenTests(FailedCase):
         t.send("d", "Delete tunnel?")
         t.send("y", "Deleted tunnel")
         t.send("kkkk\r", "Save first?")
-        t.send("n", "W to find out why")
+        t.send("n", "w to find out why")
         t.send("w", "Find out why?")
         t.send("y", "Can't tell")
         # the copy it probes with still has that host, so it still has to keep ssh from going to the background
@@ -592,15 +592,15 @@ class ScreenTests(FailedCase):
 
     def test_cancel_connects_nowhere(self):
         t = self.start(WEB)
-        t.send("\r", "W to find out why")
+        t.send("\r", "w to find out why")
         t.send("w", "Find out why?")
-        t.send("c", "Q quit")
+        t.send("c", "q quit")
         self.assertEqual(len(t.connects()), 1)
 
     def test_esc_stops_it(self):
         t = self.explain(START, "Asking ssh about web1", PROBE_DO="echo $$ > $HOME/pid; exec sleep 60")
         t.until(lambda: os.path.exists(os.path.join(self.home, "pid")) and self.read("pid"), "never ran")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         with self.assertRaises(ProcessLookupError):
             os.kill(int(self.read("pid")), 0)
 
@@ -608,7 +608,7 @@ class ScreenTests(FailedCase):
         t = self.explain(START, "Asking ssh about web1", PROBE_DO="exec sleep 60")
         t.resize(30, 120)
         t.until(lambda: t.pump(0.1) or t.spot("Asking ssh about web1")[1] > 30, "the box stayed where it was")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
     def test_stops_once_logged_in(self):
         self.explain(START + KEYS + IN.format("web1"), "web1 lets you in now", PROBE_DO="exec sleep 60")
@@ -633,7 +633,7 @@ class ScreenTests(FailedCase):
         t = self.start(WEB)
         t.resize(10, 60)
         write(os.path.join(self.home, "says"), hello() + changed("/h/k"))
-        t.send("\r", "W to find out why")
+        t.send("\r", "w to find out why")
         t.send("w", "Find out why?")
         t.send("y", "What it means")
         t.send("\r", "Harmless")

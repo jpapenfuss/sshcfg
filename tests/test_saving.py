@@ -357,7 +357,7 @@ class ScreenTests(EditCase):
         self.pick(t, "Address")
         self.type(t, "10.9.9.9")
         t.wait_for("10.9.9.9")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.before = self.text()
         os.chmod(self.ssh_dir, 0o500)
         self.addCleanup(os.chmod, self.ssh_dir, 0o700)

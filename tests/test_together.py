@@ -179,7 +179,7 @@ class SmallTests(EditCase):
         t = self.start("Match user git\n  HostName %z\n\nHost a\n  Port 1\n")
         spot = m._spot(doc("Match user git\n").blocks()[1])
         self.assertEqual(spot, "Match user git")
-        t.wait_for("Q quit")
+        t.wait_for("q quit")
 
     def test_already_saved_forgets_the_last_setting(self):
         text = "Host a\n  Port 1\n\nHost b\n"
@@ -189,7 +189,7 @@ class SmallTests(EditCase):
         t.wait_for("> Port 2")
         write(self.config, text.replace("Port 1", "Port 2"))
         t.send("s", "already has these changes")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("j", "> b")
         t.send("e", "Esc back")
         self.assertIn("> Alias", t.redraw())
@@ -333,7 +333,7 @@ class SequenceTests(EditCase):
         self.pick(t, "KeepAlive")
         t.wait_for("( )")
         t.send("j\r", "KeepAlive no")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.save(t)
         self.assertEqual(self.text(), "Host a\n  KeepAlive no\n\nHost b\n  KeepAlive yes\n")
 
@@ -345,7 +345,7 @@ class SequenceTests(EditCase):
         t.wait_for("Add...")
         t.send("k" * 5 + "\r", "Enter accept")
         t.send("\x7f3\r", "level=3")
-        t.send("\x1b\x1b", "Q quit")
+        t.send("\x1b\x1b", "q quit")
         self.save(t)
         self.assertEqual(self.text(), 'Host a\n  SetEnv "OPTS=mode=fast level=3"\n')
 
@@ -370,11 +370,11 @@ class SequenceTests(EditCase):
         t.send("a", "New host")
         self.type(t, "fresh")
         t.wait_for("Esc back")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         for key in "\rw":
             t.send(key, "fresh isn't in there yet")
             self.assertNotIn("anyway", t.redraw())
-            t.send("c", "Q quit")
+            t.send("c", "q quit")
 
     def test_undoing_a_note_selects_its_host(self):
         t = self.start("# hello\n" + self.TEXT)
@@ -382,7 +382,7 @@ class SequenceTests(EditCase):
         self.pick(t, "Note")
         t.wait_for("Enter accept")
         self.type(t, " there")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.pick(t, "c", "")
         t.send("u", "Undid: ")
         self.assertIn("> a ", t.redraw())

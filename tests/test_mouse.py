@@ -49,12 +49,12 @@ class HalfwayTests(MouseCase):
                 t.mouse(y, x, between)
             t.mouse(y, x)
             t.pump(0.3)
-            self.assertIn("Q quit", t.redraw())
+            self.assertIn("q quit", t.redraw())
             self.assertEqual(t.connects(), [])
 
     def test_held_button(self):
         t = self.start(HOSTS)
-        y, x = t.spot("D delete")
+        y, x = t.spot("d delete")
         t.mouse(y, x, "0M")
         t.send("jjj")
         t.mouse(y, x, "0m")
@@ -79,19 +79,19 @@ class HalfwayTests(MouseCase):
         """Both were about the old screen."""
         self.slow()
         t = self.start("".join(f"Host h{i}\n  Port {i + 1}\n" for i in range(9)))
-        t.send("d", "Y delete")
-        t.send("y", "S save")
+        t.send("d", "y delete")
+        t.send("y", "s save")
         t.redraw()
-        row, hint = t.spot("h5"), t.spot("E edit")
+        row, hint = t.spot("h5"), t.spot("e edit")
         self.slow(1)
-        t.send("d", "Y delete")
+        t.send("d", "y delete")
         t.send("y")
         time.sleep(0.3)
         t.mouse(*row)
         time.sleep(0.1)
         t.mouse(*hint)
         t.pump(1.5)
-        self.assertIn("Q quit", t.redraw())
+        self.assertIn("q quit", t.redraw())
 
 
 class TestingTests(MouseCase):
@@ -172,12 +172,12 @@ class ListTests(MouseCase):
     def test_hints(self):
         t = self.start("Host a\n  Port 5\n")
         t.click("? help", "Other keys close")
-        t.click("Other keys close", "Q quit")
-        t.click("E edit", "> Alias")
-        t.click("Esc back", "Q quit")
-        t.click("A add", "New host")
-        t.click("Esc cancel", "Q quit")
-        t.click("Q quit")
+        t.click("Other keys close", "q quit")
+        t.click("e edit", "> Alias")
+        t.click("Esc back", "q quit")
+        t.click("a add", "New host")
+        t.click("Esc cancel", "q quit")
+        t.click("q quit")
         self.assertEqual(t.wait_exit(), 0)
 
     def test_other_buttons_and_places_do_nothing(self):
@@ -206,20 +206,20 @@ class ListTests(MouseCase):
 
     def test_dragging_off_a_hint_takes_it_back(self):
         t = self.start("Host a\n  Port 5\n")
-        y, x = t.spot("E edit")
+        y, x = t.spot("e edit")
         t.mouse(y, x, "0M")
         t.mouse(2, 40, "0m")
-        self.assertIn("Q quit", t.redraw())
+        self.assertIn("q quit", t.redraw())
 
     def test_another_button_let_go_is_not_the_left_one(self):
         t = self.start("Host a\n  Port 5\n")
-        y, x = t.spot("E edit")
+        y, x = t.spot("e edit")
         for code in ("2m", "1m", "4m", "16m"):  # right, middle, left with shift or ctrl held
             with self.subTest(code):
                 t.mouse(y, x, "0M")
                 t.mouse(y, x, code)
                 t.settle()
-                self.assertIn("Q quit", t.screen())
+                self.assertIn("q quit", t.screen())
                 t.send("j")  # forgets the button that's down
         t.mouse(y, x, "0M")
         t.mouse(y, x, "0m")
@@ -234,19 +234,19 @@ class OldListTests(ListTests):
 class PopupTests(MouseCase):
     def test_only_the_top_one_counts(self):
         t = self.start("Host a\n  Port 5\nHost b\n  Port 6\nHost c\n")
-        t.send("d", "Y ")
+        t.send("d", "y delete")
         t.mouse(4, 5)
         t.mouse(23, 2)
-        self.assertIn("Y ", t.redraw())
-        t.click("N ", "Q quit")
+        self.assertIn("y delete", t.redraw())
+        t.click("n cancel", "q quit")
         self.assertEqual(self.selected(t), "a")
 
     def test_two_quick_clicks_dont_go_through_to_what_opens(self):
         t = self.start("Host a\n  Port 5\n")
-        t.click("D delete", times=2)
-        t.wait_for("Y ")
+        t.click("d delete", times=2)
+        t.wait_for("y delete")
         t.redraw()
-        self.assertIn("Y ", t.screen())
+        self.assertIn("y delete", t.screen())
 
     def test_pickers(self):
         t = self.edit("a", "Host a\n  User x\nHost gw1\nHost gw2\n")
@@ -326,7 +326,7 @@ class ModeTests(MouseCase):
         t.send("\x1b[200~we\x1b[<0;5;5Mb\x1b[201~", "Enter accept")
         t.redraw()
         self.assertIn("New host", t.screen())
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
 
 if __name__ == "__main__":
