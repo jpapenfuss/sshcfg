@@ -508,6 +508,20 @@ class MoveFileTests(IncludedCase):
         with open(self.work, "rb") as f:
             self.assertNotIn(b"\n", f.read().replace(b"\r\n", b""))
 
+    def test_marks_with_other_line_endings(self):
+        """The hosts get new Host lines there, and their old ones back with undo."""
+        t = self.both(WORK.replace("\n", "\r\n"), "Host a\n  Port 5\n\nHost b\n  Port 6\n")
+        self.pick(t, "a", "  ")
+        t.wait_for("2 marked")
+        t.send("mj", "~/work > Move 2 hosts")
+        t.send("\r", "Moved 2 hosts to ~/work")
+        for key, says in (("", "Moved"), ("u", "Undid"), ("\x12", "Redid"), ("u", "Undid")):
+            with self.subTest(says):
+                if key:
+                    t.send(key, says)
+                t.send("d", "Delete 2 hosts?")
+                t.send("n", "Q quit")
+
     @no_root
     def test_skips_a_read_only_file(self):
         t = self.both(mode=0o400)

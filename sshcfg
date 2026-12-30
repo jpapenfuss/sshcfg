@@ -16272,6 +16272,7 @@ class App:
 
     def step_back(self, steps: int = 1) -> None:
         """Undo that many edits at once, there have to be enough. The message and the list go by the last one."""
+        marked, old, moved = self.marked(), self.rows, any(c.edit.kind == "move" for c in self.undos[-steps:])
         for n in range(steps):
             change = self.undos.pop()
             with self.editing(change.doc):
@@ -16283,6 +16284,8 @@ class App:
                 if n < steps - 1:
                     continue
                 self.settle(was, change.gone)
+                if moved:
+                    self.mark_again(marked, old)
                 self.follow_move(change)
                 if change.came_from and not self.focus:
                     # took back an added host, so return to where they were
@@ -16300,6 +16303,7 @@ class App:
 
     def step_forward(self, steps: int = 1) -> None:
         """step_back() the other way."""
+        marked, old, moved = self.marked(), self.rows, any(r[0].edit.kind == "move" for r in self.redos[-steps:])
         for n in range(steps):
             change, after, others, self.problems = self.redos.pop()
             with self.editing(change.doc):
@@ -16316,6 +16320,8 @@ class App:
                 if place is not None and len(self.layers) == 1 and not self.touched(was):
                     rows = self.visible()  # it's deleted again, so whatever took its place
                     self.focus = rows[min(place, len(rows) - 1)] if rows else None
+                if moved:
+                    self.mark_again(marked, old)
                 self.follow_move(change)
                 self.message(REDID_U_UNDOES.format(what=change.edit.what, now=self.now(was, change.edit)), good=True)
 
@@ -17626,10 +17632,9 @@ class App:
                 home.doc.lines[:], plan.doc.lines[:] = home.leave(), plan.take(at, title)
             else:
                 self.doc.lines[:] = plan.take(at, title)
-        marked = {r.label for r in self.marked()}
+        marked, old = self.marked(), self.rows
         if self.apply(change, row.alias, Edit(MOVING_WHAT.format(what=what), MOVED_WHAT_DONE.format(what=what), "move"), row, every=True):
-            if marked and len(self.marked()) != len(marked):  # their Host lines got another line ending
-                self.marks = {self.mark_of(r) for r in self.rows if r.alias in marked and r.doc is plan.doc}
+            self.mark_again(marked, old)
             took = {id(ln) for p in plan.moving for ln in p.lines}  # another host there can have the same alias
             self.focus = next((r for r in sorted(self.rows, key=lambda r: id(r.block.header) not in took)
                                if r.label == row.label and r.doc is plan.doc), self.focus)
@@ -18137,6 +18142,15 @@ class App:
                 if same or (len(new) == 1 and gone == {r.label}):
                     self.marks.discard(self.mark_of(r))  # gone already if the alias is there twice
                     self.marks.add(self.mark_of((same or new)[0]))
+
+    def mark_again(self, marked: list[Row], old: list[Row]) -> None:
+        """After a move, or undoing one: hosts got other Host lines if the files have different line endings.
+
+        marked and old are marked() and rows from before.
+        """
+        lost = {r.label for r in marked} - {r.label for r in self.marked()}
+        before = {id(r.block.header) for r in old}  # another file can have the same alias
+        self.marks |= {self.mark_of(r) for r in self.rows if r.alias in lost and id(r.block.header) not in before}
 
     def toggle_mark(self, row: Row) -> bool:
         """False, with the reason on screen, if this row can't be marked."""
