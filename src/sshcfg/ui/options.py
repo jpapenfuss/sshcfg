@@ -1,4 +1,4 @@
-"""Typing and picking values of options that have no row in the form."""
+"""Typing and picking values of options that have no row in the form, and the list of values of those that take several."""
 from __future__ import annotations
 
 import glob
@@ -6,13 +6,16 @@ import os
 import socket
 from typing import Callable, Sequence
 
-from ..check import ssh_complaints
-from ..hosts import WIDGETS, Missing, Widget, _cname, _domain, entries_in, means, same_choice
+from ..check import add_values, ssh_complaints
+from ..hosts import (
+    FORWARD_KEYS, WIDGETS, Missing, Widget, _cname, _domain, entries_in, get_values, means, read_forward, same_choice,
+    tidy_forward, typed_values,
+)
 from ..model import RENAMED, Line, describe, is_concrete, quote_arg, split_args
 from ..screen import cells, clean, pad, tilde
 from ..ssh import NotChecked
 from ..text import *
-from .core import ENTER, ESC, Core, Index, Item, Press, Text
+from .core import ENTER, ESC, REDO, UNDO, Core, Index, Item, Press, Text
 
 
 class OptionsPart(Core):
@@ -271,3 +274,67 @@ class OptionsPart(Core):
                         items[at:at + 1] = entries
                         items = [i for i in items if i not in alone]
                         at = min(at + len(entries), len(items)) if new else at
+
+    def edit_list(self, index: Index, field: Field, alias: str | None) -> None:
+        """Add, change and remove the values of an option that takes several. Each one is its own undo step."""
+        at, floor = 0, len(self.undos)  # only what's done in here, or u would change rows nobody can see
+        ceiling = self.redos, len(self.redos)
+        with self.layer(field.name, field.help):
+            while True:
+                values = get_values(self.block(self.doc, index), field.key)
+                forwards = field.key in FORWARD_KEYS
+                items = self.forward_items(index, field, alias, values) if forwards else \
+                    [Item(v) for v in values] + [Item(ADD_END)]
+                at, key = self.popup(field.label, items, ENTER_EDIT_D_REMOVE_U, at, helps=forwards)
+                if key == ESC:
+                    return
+                if key in UNDO or key == REDO:
+                    if key == REDO:
+                        self.redo(ceiling)
+                    else:
+                        self.undo(floor)
+                    now = get_values(self.block(self.doc, index), field.key)
+                    if now != values:  # go to the entry that came back or changed
+                        at = next((i for i, (a, b) in enumerate(zip(now, values)) if a != b),
+                                  min(len(now), len(values)))
+                elif key in ("d", "x") and at == len(values):
+                    self.message(NOTHING_TO_REMOVE_HERE)
+                elif key in ("d", "x"):
+                    if field.repeat == "lines":
+                        done = self.remove(index, field.key, at, alias)
+                    else:
+                        done = self.set(index, field.key, values[:at] + values[at + 1:], alias)
+                    self.removed(done, values[at])
+                elif forwards and (key in ENTER or key == " ") and at == len(values):
+                    at += self.add_forward(index, field, alias)  # stay on Add...
+                elif forwards and (key in ENTER or key == " ") and read_forward(field.key, values[at]):
+                    forward = read_forward(field.key, values[at])
+                    assert forward
+                    self.edit_forward(index, field, alias, forward, values[at], at)
+                elif key in ENTER or key == " ":
+                    text = values[at] if at < len(values) else ""
+                    own_line = field.repeat == "lines" and at < len(values)
+                    while True:
+                        said = self.prompt(field.label, text, field.name, field.help)
+                        if not said:
+                            if said == "" and at < len(values):
+                                self.message(LEFT_AS_IT_WAS_D)
+                            break
+                        text = tidy_forward(said) if field.key in ("localforward", "remoteforward") else said
+                        new, whole = typed_values(field.key, text), False
+                        if len(new) > 1 and at < len(values):
+                            new, whole = [text], True  # that was one before, so it probably still is
+                        if own_line and len(new) == 1:
+                            done = self.set(index, field.key, new, alias, at)
+                        elif at == len(values):
+                            own = [] if field.key == "userknownhostsfile" and values == ["none"] else values  # only alone
+                            done = self.set(index, field.key, add_values(field.key, own, new), alias)
+                        else:
+                            done = self.set(index, field.key, values[:at] + new + values[at + 1:], alias)
+                        if done and len(new) > 1 and not self.note:
+                            self.message(ADDED_IF_THAT_WAS_MEANT.format(new=len(new)), good=True)
+                        if done and whole and not self.note:
+                            self.message(KEPT_AS_ONE_WITH_SPACE)
+                        if done:
+                            at += (at == len(values)) * len(new)  # stay on Add...
+                            break
