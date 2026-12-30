@@ -204,6 +204,57 @@ class LeaseTests(LeaseCase):
         s.close()
         self.assertFalse(os.path.exists(self.lock))
 
+    def test_drive_goes_away_and_comes_back(self):
+        """The lease on it is one of ours, and so is the old copy."""
+        s, away = self.edited(), self.dir + "-away"
+        os.rename(self.dir, away)
+        try:
+            s.write(doc("Host c\n"))
+            self.assertNotEqual(os.path.dirname(s.copy), self.dir)
+        finally:
+            os.rename(away, self.dir)
+        s.write(doc("Host d\n"))
+        other = self.store()
+        self.assertEqual(self.held(other).state, "here")  # we have it again
+        other.close()
+        os.unlink(s.save(doc("Host d\n")))
+        s.close()
+        self.assertEqual(self.files(), ["config"])
+
+    def test_quit_while_the_drive_is_away(self):
+        """Then nobody can tidy up there, but it mustn't cost the edits or crash."""
+        s, away = self.edited(), self.dir + "-away"
+        os.rename(self.dir, away)
+        try:
+            s.write(doc("Host c\n"))
+            self.assertTrue(s.leave())
+            self.assertEqual(read(s.copy), "Host c\n")
+            s.close()
+        finally:
+            os.rename(away, self.dir)
+
+    def test_somebody_removed_the_copy(self):
+        s = self.edited()
+        os.unlink(s.copy)
+        os.unlink(s.save(doc("Host b\n")))
+        s.rest()
+        self.assertFalse(os.path.exists(self.lock))
+
+    def test_link_moved_and_we_couldnt_follow(self):
+        """The lease has to be for the file a save goes to."""
+        for where in ("one", "two"):
+            write(os.path.join(self.dir, where, "config"), "Host a\n")
+        link = os.path.join(self.dir, "link")
+        os.symlink("one/config", link)
+        s = self.store(link)
+        s.write(doc("Host b\n"))
+        os.unlink(s.copy)  # nothing to take along then
+        os.unlink(link)
+        os.symlink("two/config", link)
+        s.follow()
+        s.reserve()
+        self.assertEqual([os.path.exists(os.path.join(self.dir, where, LOCK)) for where in ("one", "two")], [False, True])
+
     def test_renewing_while_somebody_takes_over(self):
         """It read its own and writes only after theirs is there."""
         for take_over in (lambda: m.Lease.take(self.lock, anyway=m.Lease.holder(self.lock)).said.decode(),
@@ -407,6 +458,12 @@ class WithLocksTests(LeaseTests):
         self.assertIsNone(self.store().editor())
         self.store().write(doc("Host mine\n"))
 
+    def test_rebooted_and_the_drive_has_trouble(self):
+        """Like any other time we can't take it: saving says why."""
+        self.rebooted()
+        with mock.patch.object(m.Lease, "_clear", side_effect=OSError(errno.EIO, "Input/output error")):
+            self.store().reserve()
+
     def test_running_isnt_rebooted(self):
         """Whatever the drive says about its lock."""
         s = self.edited()
@@ -583,6 +640,20 @@ class ScreenTests(EditCase):
             t.send(answer, says)
             self.back(t)
         self.assertNotEqual(json.loads(read(self.lock))["user"], "dana")
+
+    def test_take_over_and_only_look(self):
+        """Nobody has to wait for somebody who isn't editing."""
+        one = self.start(self.TEXT)
+        self.port(one, "99", "unsaved changes")
+        said = json.loads(read(self.lock))
+        one.close()
+        swap(self.lock, json.dumps({**said, "boot": "another"}))
+        os.utime(self.lock, (time.time() - 200,) * 2)
+        two = self.start(None, "Take over editing the config?")
+        two.send("t", "Unsaved edits from")
+        two.send("n", "Q quit")
+        two.send("j")
+        two.until(lambda: not os.path.exists(self.lock), "still locked")
 
     def test_undo_after_saving_is_an_edit_too(self):
         t = self.start(self.TEXT)
