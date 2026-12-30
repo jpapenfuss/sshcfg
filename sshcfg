@@ -13951,9 +13951,8 @@ class Finder:
             for r in self.rows:
                 files.setdefault(r.source, len(files) + 1 if r.source else 0)
             groups: dict[tuple[str | None, str], tuple[int, str]] = {}
-            for r in self.rows:
-                title = "" if r.source else r.group
-                groups.setdefault((r.source, r.group), (len(groups) + 1 if title else 0, ""))
+            for r in self.rows:  # included files have groups too
+                groups.setdefault((r.source, r.group), (len(groups) + 1 if r.group else 0, ""))
 
             def place_in_list(r: Row) -> tuple[int, float, list[str | tuple[int, str]]]:
                 """Sort key: recently used first, then the rest by file, and wildcards last."""

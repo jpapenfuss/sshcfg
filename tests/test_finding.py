@@ -424,6 +424,13 @@ class OrderTests(ListCase):
         self.order(t, "kk", "as in the file")
         self.assertEqual(self.names(t)[:3], ["web10", "web2", "a"])
 
+    def test_by_name_keeps_the_groups_of_an_included_file(self):
+        # or their titles come up again for every host that's out of line
+        inc = write(os.path.join(self.home, "work"), "#### B ####\n\nHost z\n\nHost c\n\n#### A ####\n\nHost y\n\nHost d\n")
+        t = self.start(f"Include {inc}\n\nHost m\n")
+        self.order(t, "j", "Sorted by name.")
+        self.assertEqual(self.names(t), ["m", "From", "c", "z", "From", "d", "y"])
+
     def test_recently_used(self):
         inc = write(os.path.join(self.home, "work"), "Host w1\n\nHost w2\n")
         t = self.start(f"Include {inc}\n\nHost a\n\nHost b\n\nHost a\n  Port 2\n")
