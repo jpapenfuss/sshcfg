@@ -646,8 +646,8 @@ class ArgTests(CliCase):
         self.assertFalse(os.path.exists(self.marker))
         self.assertFalse(self.ssh_ran())
 
-    def test_readme_completion(self):
-        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "README.md")) as f:
+    def test_completion_in_the_docs(self):
+        with open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "command-line.md")) as f:
             line = re.search(r"^complete .* sshcfg$", f.read(), re.M).group(0)
         write(self.config, "Host web1 web2 db\n")
         write(os.path.join(self.home, "argv"), "\0".join(self.argv("--list")))

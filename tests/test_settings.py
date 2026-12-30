@@ -67,8 +67,8 @@ class FileTests(FileCase):
         self.assertEqual(stat.S_IMODE(os.stat(os.path.dirname(self.settings)).st_mode), 0o700)
         self.assertEqual(os.listdir(os.path.dirname(self.settings)), ["settings.json"])
 
-    def test_the_readme_shows_what_there_is(self):
-        with open(os.path.join(os.path.dirname(SCRIPT), "README.md")) as f:
+    def test_the_docs_show_what_there_is(self):
+        with open(os.path.join(os.path.dirname(SCRIPT), "docs", "command-line.md")) as f:
             text = f.read()
         self.assertEqual(json.loads(text.partition("```json\n")[2].partition("```")[0]), DEFAULTS)
         for path in (self.settings, self.state, m.Journal.name("/c"), m.Session("x").path):
