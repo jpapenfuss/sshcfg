@@ -33,6 +33,7 @@ MODULES: tuple[str, ...] = (
     "ui/failure.py", "ui/hostlist.py", "ui/install.py", "ui/testing.py", "ui/ways.py", "cli.py",
 )
 HEADER, CORE, APP = "header.py", "ui/core.py", "ui/app.py"
+BANNER = "# Built from src/sshcfg by build.py. Change it there, a change in here gets lost."
 BUILT = ".sshcfg-built"  # the hash of what we wrote last, to notice if somebody edited that
 HEADING = re.compile(r"# --- .+ ---")
 
@@ -361,6 +362,9 @@ def assemble(source: str) -> tuple[str, list[tuple[str, int]]]:
                 text = text.replace(f"class {top_class(m).name}", "class App", 1)
             out.append(text)
             origin.append((name, i + 1))
+            if name == HEADER and BANNER not in out and not m.lines[i + 1].startswith("#"):  # below the licence
+                out.append(BANNER)
+                origin.append((name, i + 1))
     text = "\n".join(out) + "\n"
     try:
         compile(text, "sshcfg", "exec", dont_inherit=True)

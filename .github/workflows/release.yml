@@ -1,0 +1,35 @@
+name: release
+
+# git tag -a v0.3.0, with the notes as its message, and push the tag
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    uses: ./.github/workflows/tests.yml
+    with:
+      image: all
+
+  # only now, so releases/latest never leads to one without the script
+  release:
+    needs: tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # checkout leaves out the tag's message
+      - run: git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+      - run: python3 build.py
+      - run: test "sshcfg ${TAG#v}" = "$(./sshcfg --version)"
+      - run: gh release create "$TAG" sshcfg --verify-tag --title "sshcfg ${TAG#v}" --notes-from-tag

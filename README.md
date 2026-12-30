@@ -94,6 +94,13 @@ The rest is in [Keyboard and mouse](docs/keyboard.md). While the mouse is on, [s
 
 The source is in `src/sshcfg`, and `python3 build.py` puts it together into the one script. Don't change `sshcfg` itself: git ignores it, and the build stops if somebody did. For a line number from a traceback, `python3 build.py --where 18433` says where that is in the source.
 
+- `text.py` has everything sshcfg says, and the tables of options. Reword things there
+- The other modules in `src/sshcfg` know about configs, keys and ssh, and don't draw anything. `cli.py` has `main()`
+- `ui/` has the interface. It's one class, `App`, in a file for each feature. They all build on `ui/core.py`
+- `build.py` has the order of the files. None may need a later one, and the build says so if one does
+
+To release, set `VERSION` in `src/sshcfg/header.py`, commit that, and push a tag like `v0.3.0` with the notes as its message: `git tag -a v0.3.0`. GitHub runs all the tests, then puts out the release with the script. The [Homebrew formula](https://github.com/jpapenfuss/homebrew-tap) needs the new version and checksum by hand.
+
 ## Tests
 
 ```sh

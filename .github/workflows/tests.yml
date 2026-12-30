@@ -9,6 +9,11 @@ on:
       image:
         description: a Linux from .github/distros.json, or all
         default: all
+  workflow_call:  # from release.yml
+    inputs:
+      image:
+        type: string
+        default: all
 
 permissions:
   contents: read

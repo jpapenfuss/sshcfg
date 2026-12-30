@@ -31,6 +31,7 @@ FILES = {
               'print(App().one(), VERSION)\n',
 }
 BUILT = '''#!/bin/python
+# Built from src/sshcfg by build.py. Change it there, a change in here gets lost.
 """It."""
 from __future__ import annotations
 
@@ -132,13 +133,13 @@ class ScriptTests(BuildCase):
         lines = text.split("\n")
         self.assertEqual(len(origin), len(lines) - 1)
         for line, (name, n) in zip(lines, origin):
-            if line and line != "class App(B):":
+            if line and line not in ("class App(B):", b.BANNER):
                 self.assertEqual(FILES[name].split("\n")[n - 1], line)
         self.assertEqual({name for name, _ in origin}, {"header.py", *MODULES})
 
     def test_command_line(self) -> None:
-        for args, code, said in (([], 0, "built sshcfg\n"), ([], 0, "sshcfg is up to date\n"), (["--where", "9"], 0, "src/sshcfg/text.py:4\n"),
-                                 (["--where", "999"], 1, "sshcfg has 53 lines\n"), (["--what"], 2, b.__doc__.strip() + "\n")):
+        for args, code, said in (([], 0, "built sshcfg\n"), ([], 0, "sshcfg is up to date\n"), (["--where", "10"], 0, "src/sshcfg/text.py:4\n"),
+                                 (["--where", "999"], 1, "sshcfg has 54 lines\n"), (["--what"], 2, b.__doc__.strip() + "\n")):
             out = io.StringIO()
             with self.subTest(args), mock.patch.object(b, "ROOT", self.root), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
                 self.assertEqual((b.main(args), out.getvalue()), (code, said))
@@ -149,7 +150,7 @@ class ScriptTests(BuildCase):
         write(self.script, edited)
         with self.assertRaises(b.BuildError) as said:
             b.build(self.root)
-        self.assertIn("somebody edited it. The first difference is on line 48, from src/sshcfg/ui/x.py:13.", str(said.exception))
+        self.assertIn("somebody edited it. The first difference is on line 49, from src/sshcfg/ui/x.py:13.", str(said.exception))
         self.assertEqual(self.built(), edited)
         self.assertTrue(b.build(self.root, force=True))
         self.assertEqual(self.built(), BUILT)
