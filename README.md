@@ -530,7 +530,6 @@ You can open the same config in two windows, sshcfg just mentions it. When the f
 
 The same goes for included files, each on its own. One without any edits of yours just gets read again. In a form you only get a message. Go back to the list to deal with it.
 
-
 ### If several people share it
 
 Several people or machines can use the same config, on a shared server or a network drive. Only one of them gets to edit at a time, and that goes for two windows of your own too. With your first unsaved edit sshcfg puts `.config.sshcfg.lock` next to the config, with your user name and the machine's, readable for everybody who can read that folder. It's gone as soon as you save, undo everything or quit. It also works on network drives that have no file locks.
