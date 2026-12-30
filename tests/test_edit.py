@@ -359,10 +359,19 @@ class BlockTests(EditCase):
         self.save(t)
         self.assertEqual(self.text(), "# me on nas LAN\nHost nas\n  User x\n")
 
+    def test_a_note_that_starts_with_the_alias(self):
+        t = self.edit("nas", "Host nas\n  User x\n")
+        t.send("\r")
+        self.type(t, "nas in the basement")
+        t.wait_for("Give this host 4 aliases?")
+        t.send("n", "Esc back")
+        self.save(t)
+        self.assertEqual(self.text(), "# nas in the basement\nHost nas\n  User x\n")
+
     def test_several_aliases_on_purpose(self):
         t = self.edit("nas", "# mine\nHost nas\n  User x\n")
         t.send("\r")
-        self.type(t, "nas box")  # behind the one it has, so that's no accident
+        self.type(t, "nas box")  # one more behind the one it has, that's no accident
         t.wait_for("Shared by: nas, box")
         t.send("\r")
         self.type(t, "nas")

@@ -19462,8 +19462,8 @@ class App:
             if any(self.included(n) for n in names if n not in self.block(self.doc, index).patterns):
                 continue
             block = self.block(self.doc, index)
-            # more likely a note that landed here, the form opens on this row. Who wants another alias types it behind the first
-            if len(block.patterns) == 1 and len(names) > 1 and all(map(is_concrete, block.patterns + names)) and block.patterns[0] != names[0]:
+            # more likely a note that landed here, the form opens on this row. Only one more behind the first is no accident
+            if len(block.patterns) == 1 and len(names) > 1 and all(map(is_concrete, block.patterns + names)) and (block.patterns[0] != names[0] or len(names) > 2):
                 note = {} if get_note(self.doc, block) else {"n": MAKE_IT_NOTE}
                 answer = self.confirm(GIVE_IT_ALIASES.format(n=len(names)), [EACH_WORD_IS_ALIAS.format(n=len(names), names=few(names))],
                                       {"y": USE_AS_ALIASES, **note, "c": CANCEL})
