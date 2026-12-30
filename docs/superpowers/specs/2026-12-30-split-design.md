@@ -1,7 +1,7 @@
 # Splitting sshcfg into files
 
-Status: draft of 2026-12-30, not approved yet. The user asked for the split and picked the approach, "A seems good
-overall", and the built script staying out of git. Items marked **[call]** are the designer's.
+Status: approved 2026-12-30. The user asked for the split and picked the approach. Items marked **[call]** are the
+designer's, and the user had them in front of them when they said "Looks good".
 
 ## Intent
 
