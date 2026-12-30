@@ -188,7 +188,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(m.merge(base, mine, theirs), mine.replace(b"Port 3", b"Port 30"))
 
     def test_random(self):
-        """Edits to separate hosts always both land, in whatever order. To the same host they never do."""
+        """Edits to separate hosts always both land, in whatever order."""
         def change(t: str, n: int) -> str:
             return "" if n == 0 else t + f"  User u{n}\n"
 
@@ -357,6 +357,9 @@ class LeftoverTests(SaveCase):
         os.chmod(dead.copy, 0)
         self.assertEqual(self.look()[0].shut, [(dead.copy, "Permission denied")])
         os.chmod(dead.copy, 0o600)
+        os.link(dead.copy, os.path.join(self.dir, "twin"))
+        self.assertEqual(self.look()[0].shut, [(dead.copy, m.HAS_ANOTHER_NAME)])
+        os.unlink(os.path.join(self.dir, "twin"))
         us = os.geteuid()
         with mock.patch.object(m.os, "geteuid", return_value=us + 1), mock.patch.object(m.Store, "_owner_in", return_value=us + 1):
             s.leftovers()

@@ -1,4 +1,4 @@
-"""Random editing over several files, compared with real ssh after every step."""
+"""Random editing over several files, compared with real ssh after a move that warned of nothing and after the save."""
 from __future__ import annotations
 
 import contextlib

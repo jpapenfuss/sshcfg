@@ -478,6 +478,10 @@ class ScreenTests(EditCase):
     def test_marked_hosts_as_they_arrive(self):
         t = self.mark_and_test(["ok", "pw", "no", "stuck"])
         t.wait_for("Testing, 1 to go. 1 works, 1 will ask you something, 1 doesn't work")
+        t.send("S", "Is Caps Lock on?")
+        for _ in range(20):
+            t.pump()
+        self.assertIn("Is Caps Lock on?", t.redraw(), "the clock wiped it")
         t.send("\x1b", "1 not tested")
         t.wait_for("Esc back")
         t.send("\x1b", "q quit")

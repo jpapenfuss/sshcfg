@@ -192,7 +192,7 @@ NAME_LINE_LINENO = "{name}, line {lineno}"
 USE_NAME_FOR_HOSTS = "Use {name} for {hosts}?"
 ADD_IT = "add it"
 ESC_STOP = "Esc stop"
-PRESS_E_TO_EDIT = " Press e to edit it."
+PRESS_E_TO_EDIT = " Press e to open it."
 CANT_CONNECT_IT_ISNT_SINGLE = "{label}: can't connect because it isn't a single host.{hint}"
 ISNT_IN_CONFIG_ANYMORE = "{alias} isn't in the config anymore."
 ENTER_PATH_END = "Enter a path..."
@@ -327,7 +327,7 @@ SPACE = "a space"
 COMMA = "a comma"
 INVISIBLE_CHARACTER = "an invisible character"
 CHARACTER_IT_DOESNT_TAKE = "a character it doesn't take"
-SSH_REFUSES_TO_CONNECT = "ssh refuses to connect to a name {which}. Rename {alias} with e."
+SSH_REFUSES_TO_CONNECT = "ssh refuses to connect to a name {which}. Rename {alias} with e in the host list."
 THAT_STARTS = "that starts with -"
 WITH_IN = "with {name_character} in it"
 HOST = "Host "
@@ -672,7 +672,7 @@ OR_DONT_SHARE_THEM_THEN = "Or don't share them, then the path doesn't matter."
 LETS_YOU_IN_NOW = "{host} lets you in now"
 THIS_TIME_SSH_GOT = "This time ssh got in, and left again. So it was temporary, or the connection broke after logging in."
 TRY_AGAIN = "Try again"
-GO_BACK_WITH_ESC = "Go back with Esc and press Enter on the host."
+GO_BACK_WITH_ESC = "Go back to the list with Esc and press Enter on the host."
 KEEPALIVE_INTERVAL = "Keepalive interval"
 IF_IT_BREAKS_OFF_AFTER = "If it breaks off after a while, something on the way drops quiet connections. 60 seconds or so here prevents that."
 REMOTE_COMMAND = "Remote command"
@@ -746,7 +746,7 @@ SSH_SHOWS_NEW = "ssh shows the new one."
 OLD_KEY = "The old key"
 SSHCFG_CANT_TELL_FOR_SURE = "sshcfg can't tell for sure which one it is. ssh names the file and the line when you connect. Only remove it once you know the new one is right."
 SHOWS_KEY_THAT_WAS_REVOKED = "{host} shows a key that was revoked"
-YOUR_KNOWN_HOSTS_FILES = "Your known hosts files or Revoked host keys say this key must never be trusted again, usually because it was stolen."
+YOUR_KNOWN_HOSTS_FILES = "Your known hosts files or RevokedHostKeys say this key must never be trusted again, usually because it was stolen."
 ASK_ADMIN = "Ask the admin"
 DONT_WORK_AROUND = "Don't work around this one. They have to give the server a new key."
 SSH_CANT_READ_LIST = "ssh can't read the list of revoked keys"
@@ -877,6 +877,7 @@ SSH_LEFT_OUT_RSA_KEY_BECAUSE = "ssh left out an RSA key, because it and this ser
 KEY_SIGNATURES = "Key signatures"
 ENTER_ADDS_SSH_RSA_WHICH = "Enter adds ssh-rsa, which old servers need for RSA keys. It's weaker, so only for this host."
 SSH_LEFT_OUT_KEY = "ssh left out a key of the kind {barred}, because Key signatures doesn't allow it."
+THIS_NEEDS_BUT_LIST = "This needs {add}, but sshcfg can't just add that to what the host has now. Enter opens the setting."
 ENTER_ADDS_SO_SSH = "Enter adds {add}, so ssh can use that key."
 SERVER_TAKES_PASSWORD_TOO = "The server takes a password too, but the config tells ssh not to use one."
 SERVER_ONLY_TAKES_PASSWORD = "The server only takes a password, and the config tells ssh not to use one."
@@ -1077,6 +1078,7 @@ ITS_NAME_IS_TOO_LONG = "its name is too long for the working copy and the backup
 NOT_REGULAR_FILE = "not a regular file"
 BELONGS_TO_ANOTHER_USER_RUN = "belongs to another user, so run sshcfg as them"
 NOT_OURS = "not ours"
+HAS_ANOTHER_NAME = "it has a second name, a hard link"
 TOO_BIG_FOR_CONFIG = "too big for a config"
 
 # saving several files
@@ -1211,7 +1213,7 @@ IS_WRITE_PROTECTED_SAVING = "{call} is write-protected. Saving replaces it anywa
 SAVE_THESE_CHANGES_TO_FILES = "Save these changes to {todo} files?"
 SAVE_THESE_CHANGES = "Save these changes?"
 SAVE = "save"
-CONFIG_CHANGED_AGAIN_WHILE = "The config changed again while you were looking. Nothing got saved. Press s to see it."
+CONFIG_CHANGED_AGAIN_WHILE = "The config changed on disk while you were looking. Nothing got saved. Press s to see it."
 CANT_SAVE = "Can't save: {e}."
 SAVED_BACKUP = "Saved. Backup: {kept}"
 SAVED_FILES_WITH_BACKUP_NEXT = "Saved {todo} files, with a backup next to each."
@@ -1236,7 +1238,7 @@ DISCARD_THEM = "discard them"
 
 # screens: leftovers, and other programs changing the config
 CHANGED_ON_DISK_SINCE = "{call} changed on disk since you opened it. Go back to the list to see how."
-SOMETHING_DELETED_S_CREATES = "Something deleted {call}. s creates it again."
+SOMETHING_DELETED_S_CREATES = "Something deleted {call}. s in the list creates it again."
 LEFT_LEFT = ", {left} left"
 ANOTHER_ONE_HAS_EDITS = "{note} Another sshcfg has unsaved edits to this config. If one saves, the other offers to load that."
 CANT_OPEN_UNSAVED_EDITS = "{path} may hold unsaved edits, but sshcfg can't open it: {why}."
@@ -1393,7 +1395,7 @@ FROM_TO = "From {file_name} to {file_name2}"
 IN_ORDER_OF_FILE = "In the order of the file"
 MARKED_HOSTS_TOGETHER = ", the marked hosts together"
 WHAT_IT_CHANGES = "What it changes"
-NOTHING_HAS_MOVED_YET_ESC = "Nothing has moved yet. Esc goes back and leaves everything as it was."
+NOTHING_HAS_MOVED_YET_ESC = "Nothing has moved yet. Esc goes back and leaves them where they were."
 ONLY_WHAT_YOU_MOVE = "only what you move"
 EMPTY = "empty"
 MOVE_TO_GROUP = "Move to a group"
@@ -1562,10 +1564,11 @@ SHARING_WITH = "sharing {what} with {where}"
 SHARED_WITH_WHERE = "Shared {what} with {where}"
 SHARED_LOOK_FOR_UNDER_SHARED = "Shared {what}. Look for {where} under Shared settings. u undoes it."
 STOPPED_NOTHING_CHANGED_SSH = "Stopped, nothing changed: ssh says {wrong} would get different settings."
+THE_ONE_HOST_GETS_EXACTLY = "Your one host gets exactly what it gets now. "
 ALL_GET_EXACTLY = "All {hosts} get exactly what they get now. "
 SSH_AGREES = "ssh agrees{more}."
 FOR_IT_WAS_ASKED_ABOUT = " for the {asked} it was asked about"
-THATS_BY_SSHCFGS_OWN_COUNT = "That's by sshcfg's own count. ssh wasn't asked{why}."
+THATS_BY_SSHCFGS_OWN_COUNT = "That's by sshcfg's own count. ssh didn't confirm it{why}."
 THERES_NO_SINGLE_HOST = "there's no single host to ask about"
 IT_REJECTS_CONFIG = "it rejects the config for {job}"
 SHARED_SETTINGS = "Shared settings"
@@ -1612,6 +1615,7 @@ SSH_FILLS_IT = "ssh fills it in"
 TO_SSH_NONE_IS_SAME = "To ssh none is the same as not set here, so it still uses {value} from {where}. 0 turns it off."
 NO_HOST_CALLED_HERE = "No host called {hop} here, so ssh will look it up as an address."
 SSH_CANT_CONNECT = "ssh can't connect like that: {where} {what}. u undoes it."
+SSH_CANT_CONNECT_KEPT = "ssh can't connect like that: {where} {what}. In the host list, u takes it back."
 SSH_CANT_CONNECT_NEW_HOST = "ssh can't connect like that: {where} {what}. Change Jump through, or go back and u takes the host out again."
 REMOVED_U_BRINGS_IT_BACK = "Removed {what}. u brings it back."
 UNSET_ALL_LINES_U_BRINGS = "{label} unset, all {lines} lines. u brings it back."
@@ -1722,6 +1726,7 @@ GOES_IN_SSH_UNLESS = "Goes in ~/.ssh, unless you give a folder too. You get two 
 EXISTS_ALREADY_PICK = "{taken} exists already. Pick another name."
 COMMENT = "Comment"
 LABEL_AT_END_OF_PUBLIC = "A label at the end of the public key, so you can tell later whose it is and from which machine. Anyone who sees the public key can read it. Enter makes the key."
+MADE_KEY = "Made {shown}."
 MADE_NEXT_GET_PUB_ONTO = "Made {shown}. Next: get {path}.pub onto the server, y in the host list does that."
 SUGGESTED = "  (suggested)"
 TYPE_OF_KEY = "Type of key"
@@ -1808,9 +1813,9 @@ SSH_DOESNT_KNOW_HERE_USE = "ssh doesn't know ~ here. Use the full path, starting
 THAT_PATH_WONT_WORK = "That path won't work. It needs a / and can't have a colon, quote or backslash."
 THATS_NOT_ADDRESS_ONLY_NAME = "That's not an address. Only a name or IP, like db.internal, 10.0.0.9 or ::1."
 ISNT_PORT_USE_NUMBER = "{port} isn't a port. Use a number from 1 to 65535."
-N_0_ONLY_WORKS = "0 only works for a port on the server, which then picks a free one."
+N_0_ONLY_WORKS = "0 only works for a port that opens on the server, which then picks a free one."
 
-# screens: options we have no widget for
+# screens: options without a row of their own
 LEFT_AS_IT_WAS_X = "Left as it was. x removes it."
 THERES_MORE_ON_THIS_LINE = "There's more on this line than ssh takes here, so edit it as it is."
 LOOPBACK_ONLY_THIS_MACHINE = "loopback, only this machine"
@@ -1819,6 +1824,7 @@ WHAT_IT_SAYS_NOW = "what it says now"
 NOT_IN_THIS_SSH = "not in this ssh"
 HEADS_UP = "Heads up: {e}{e2}."
 THIS_SSH_DOESNT_HAVE_OPTION = "This ssh doesn't have the option, so it can't tell."
+SSH_COULDNT_CHECK_VALUE = "ssh couldn't check it."
 SSH_WOULD_TAKE_IT_THOUGH = "ssh would take it, though."
 USE_IT_ANYWAY = "Use it anyway?"
 FOR_SHELLS = "{name} for shells"
@@ -1851,10 +1857,11 @@ NOT_IN_SSHS_OWN_LIST = " Not in ssh's own list."
 NUMBERS_ARE_ORDER_NEW_TICK = " The numbers are the order. A new tick goes last."
 SPACE_TICK_ENTER_USE_ESC = "Space tick  Enter use  Esc back"
 NOTHING_IS_TICKED_TICK = "Nothing is ticked. Tick one, or Esc and x in the form to unset it."
-THAT_LEAVES_SSH_WITH_NOTHING = "That leaves ssh with nothing to use. Untick one."
+THAT_LEAVES_SSH_WITH_NOTHING = "That leaves ssh with nothing to use. Change what's ticked."
 WHAT_DOES_SERVER_NEED = "What does the server need?"
 PASTE_SSHS_ERROR_MESSAGE = "Paste ssh's error message..."
-ERROR_MESSAGE_SAYS_EXACTLY = "The error message says exactly what the server has. Without it, try these from the top. They're weaker than what ssh uses by itself, so set this only for hosts that need it."
+ERROR_MESSAGE_SAYS_EXACTLY = "The error message says exactly what the server has."
+WITHOUT_IT_TRY_THESE = " Without it, try these from the top. They're weaker than what ssh uses by itself, so set this only for hosts that need it."
 TAKES_SOME_OUT = "takes some out"
 PUTS_SOME_FIRST = "puts some first"
 REPLACE_WHATS_THERE = "Replace what's there?"
@@ -1881,7 +1888,7 @@ CANT_ADD_HERE = "can't add {name} here"
 NEEDS_VALUE_NOTHING_ADDED = "{name} needs a value. Nothing added."
 
 # screens: the note on a host
-OTHER_COMMENT_HERE_LOOK = " {more} other comment{s} here look{s2} like a heading or a switched-off setting, so {it_isn_they_aren}'t shown."
+OTHER_COMMENT_HERE_LOOK = " {more} comment{s} here: {it_isn_they_aren}'t part of the note, so not shown."
 IT_ISN = "it isn"
 THEY_AREN = "they aren"
 NOTE = "Note"
@@ -1957,7 +1964,7 @@ NONE_ISNT_SET = "none, {name} isn't set"
 SSH_FINDS_AGENT = "ssh finds the agent by that variable, and it isn't set in this terminal. "
 FIRST_BUT_ONLY_ONES_BELOW = "first, but only the ones below"
 FIRST_ALL_OF_THEM = "first, all of them"
-KEYS_SSH_AGENT = "Keys ssh-agent or your password manager holds go before the files, the ones listed below ahead of the rest. sshcfg doesn't look at which it has. "
+KEYS_SSH_AGENT = "Keys ssh-agent or your password manager holds go before the files, starting with the ones listed below. sshcfg doesn't look at which it has. "
 NO_AGENT_THERE = "  no agent there"
 CERTIFICATE = "Certificate"
 GOES_TOGETHER_WITH_ITS_KEY = "Goes together with its key, and before plain ones."
@@ -2015,9 +2022,9 @@ HOSTS_WITH = "Hosts with {name}"
 THROUGH_VIA = "  through {via}"
 OTHER_GOT_UNMARKED = " {others} other{s} got unmarked."
 MARKED_HOSTS_WITH_E_CHANGES = "Marked the {ours} hosts with {name}. e changes them all.{before}"
-IS_ONLY = "{name} is the only one with {name2}."
+IS_ONLY = "{name} is the only one in the list with {name2}."
 CANT_BE_INSTALLED_ON_SERVER = "{name} can't be installed on a server. {why}"
-NO_HOSTS_YET_GO_BACK = "No hosts yet. Go back and press a to add one."
+NO_HOSTS_YET_GO_BACK = "No hosts to pick from. Go back and press a to add one."
 INSTALL_ON = "Install {name} on"
 USES_IT = "uses it"
 CANT_BE_USED = "{name} can't be used. {why}"
@@ -2027,7 +2034,7 @@ USE_FOR = "Use {name} for"
 HAS_IT = "has it"
 ALREADY_USES = "{label} already uses {name}{more}."
 THESE_HOSTS_ARE_IN_DIFFERENT = "These hosts are in different files. This only works on hosts from one of them at a time."
-SHARES_SETTINGS_SO_IT_CHANGES = "Shares settings, so it changes too: {extra}"
+SHARES_SETTINGS_SO_IT_CHANGES = "Also changes, through shared settings: {extra}"
 WHO_ALREADY_HAS_HAVE_SAME = "{who} already {has_have} {same}."
 REPLACE = "replace"
 ONLY_OFFER_THIS_KEY = "Only offer this key?"
@@ -2072,7 +2079,7 @@ WHICH_ONE = "Which one?"
 BLOCKS_TEXT_LINE_LINE = "{blocks}  {text}, line {line}"
 
 # screens: why it didn't connect
-SSHCFG_DOESNT_SEE_WHAT_SSH = "sshcfg doesn't see what ssh says, so it has to connect to {alias} once more and listen."
+SSHCFG_DOESNT_SEE_WHAT_SSH = "sshcfg has to connect to {alias} once more and listen to what ssh says."
 IT_CANT_ASK_FOR_PASSWORDS = "It can't ask for passwords or passphrases, and if it gets in, it leaves right away."
 YOUR_PROXY_COMMAND_RUNS_AGAIN = "Your proxy command runs again for that."
 FIND_OUT = "Find out why?"
@@ -2095,7 +2102,7 @@ NOTHING_TO_REMOVE_HAS = "Nothing to remove, {path} has no key for {name} now."
 IF_YOU_DONT_KNOW = "If you don't know why the key changed, cancel. Someone could be in between."
 SERVERS_KEY_NOW = "The server's key now: {fingerprint}"
 WHAT_GOES_FROM_SAVED = "What goes from {path}, saved for {name}:"
-THOSE_LINES_ARE_ALSO = "Those lines are also for {others}, and go too."
+THOSE_LINES_ARE_ALSO = "That's also saved for {others}, and goes too."
 FILE_AS_IT_IS_NOW = "The file as it is now stays as {kept}"
 REPLACING_ONE_THATS_THERE = ", replacing the one that's there."
 FORGET_OLD_KEY_OF = "Forget the old key of {host}?"
@@ -2173,16 +2180,16 @@ NO_HOSTS_YET_ADDS = "No hosts yet. Press a to add one, i to find some in shell h
 NAME_OR_VIA_BASTION = "  A name, or via:bastion  user:root  key:id_work"
 GROUP_PROD = "  group:prod"
 CHANGED_ON_DISK_SO = "{source} changed on disk, so that key did nothing."
-NOTHING_MATCHES_FILTER_ESC = "Nothing matches the filter. Esc shows all hosts."
+NOTHING_MATCHES_FILTER_ESC = "Nothing matches the filter. / starts a new one."
 NO_HOSTS_YET_ADDS_ONE = "No hosts yet. Press a to add one."
-KEYS_ARE_SMALL_LETTERS = "The keys are small letters, except K. Is Caps Lock on?"
+KEYS_ARE_SMALL_LETTERS = "The keys are small letters, except K in the host list. Is Caps Lock on?"
 IS_ONE_YOU_MARKED_FILTER = "{label} is the one you marked, but the filter hides it."
 PRESS_ANY_KEY_TO_GO_BACK = "\nPress any key to go back, or w to find out why."
 SSH_IS_DONE_PRESS_ANY = "\nssh is done. Press any key to go back."
 
 # screens: installing a key
 CANT_INSTALL_KEY_IT_ISNT = "{label}: can't install a key because it isn't a single host."
-SSH_DOESNT_TAKE_AS_NAME = "ssh doesn't take {alias} as a name. Rename it first, e and then Alias."
+SSH_DOESNT_TAKE_AS_NAME = "ssh doesn't take {alias} as a name. Rename it first, with e in the host list and then Alias."
 CONFIG_MAY_HAVE_COMMANDS = "the config may have commands in it (Match exec), and ssh runs those when it connects."
 SSH_CANT_USE = "ssh can't use {alias} like this, so there's no way in: {why}"
 INSTALL_KEY = "Install a key on {alias}"
@@ -2338,7 +2345,7 @@ STARTS_SFTP_TO_LOOK_AROUND = "Starts sftp, to look around on the server and copy
 ONLY_ITS_FORWARDS = "Only its forwards"
 NO_SHELL_ONLY_FORWARDS = "No shell, only the forwards. "
 IN_CONFIG = "In the config: {ports}."
-CONFIG_HAS_NONE = "The config has none for this host, so it asks for a port."
+CONFIG_HAS_NONE = "The config has none for this host, so it takes a port from you."
 WHAT_TO_DO = "What to do"
 NEEDS_TERMINAL = "    [{n}] Needs a terminal"
 NEEDS_TERMINAL_2 = "Needs a terminal"
@@ -3012,7 +3019,7 @@ KEYS = [
     Bind("form", "Where a value comes from", "l", "Go to the line that sets or overrides this one"),
     Bind("form", "Where a value comes from", "v", "What ssh will really do for this host"),
     Bind("edit", "Save and go back", "s", "Show what changed, then save", "save"),
-    Bind("form", "Save and go back", "Esc", "Back to the list", "back"),
+    Bind("form", "Save and go back", "Esc", "Back to where you were", "back"),
     Bind("keys", "The highlighted key", "Enter, Space", "Go to a host that uses it, or mark them all", "hosts", "used"),
     Bind("keys", "The highlighted key", "h", "Use it for a host, or for all the marked ones", "use for a host",
          "unmarked"),
@@ -3034,7 +3041,7 @@ KEYS = [
     Bind("failure", "Why it didn't connect", "u, Ctrl-Z", "Undo what you changed from here", "undo"),
     Bind("failure", "Why it didn't connect", "Ctrl-R", "Redo what you undid here"),
     Bind("failure", "Why it didn't connect", "s", "Show what changed, then save", "save"),
-    Bind("failure", "Why it didn't connect", "Esc", "Back to the list", "back"),
+    Bind("failure", "Why it didn't connect", "Esc", "Back to where you were", "back"),
     Bind("any", "Move around", "Up, Down, k, j", "One row"),
     Bind("any", "Move around", "Ctrl-P, Ctrl-N", "One row, also while typing"),
     Bind("any", "Move around", "PgUp, Ctrl-B", "A page up"),
@@ -3110,7 +3117,7 @@ def option_key(name: str) -> str:
 class Line:
     """One line of the file. indent, keyword, sep, value, trail and eol are raw cut into pieces, in that order.
 
-    Blank lines and comments only fill in indent and eol, and so does an option too mangled to have a keyword.
+    Comments only fill in indent and eol, and so does an option too mangled to have a keyword. Blank lines only eol.
     """
     raw: str  # what gets written back, the rest is only for reading
     kind: str  # blank, comment, option, header
@@ -3741,7 +3748,7 @@ def _rules(key: str) -> tuple[str, str | None]:
 def _decode(line: Line, syntax: str) -> str:
     """A line's value the way the form shows it. syntax is Field.syntax.
 
-    Unquoted if single, and true and false become yes and no.
+    Unquoted if single, and for a yes or no option true and false become yes and no.
     """
     if syntax != "single":
         return line.value
@@ -4811,7 +4818,7 @@ def get_note(doc: Document, block: Block) -> list[str]:
 
 
 def other_comments(doc: Document, block: Block) -> int:
-    """How many comment lines around the Host line aren't in the note."""
+    """How many comment lines around the Host line aren't in the note. Bare ones and lines of dashes don't count."""
     note = note_lines(doc, block)
     return sum(ln not in note and _comment_kind(ln) not in ("rule", "blank")
                for place in _note_places(doc, block) for ln in place)
@@ -5334,7 +5341,7 @@ class MovePlan:
 
 def join_group(doc: Document, aliases: Sequence[str], group: int, closed: bool = False,
                more: Iterable[str] = ()) -> list[str]:
-    """Move hosts that were just added to the end of a group, -1 for above all groups. They keep the order they're in.
+    """Move hosts that were just added to the end of a group, -1 for above all groups. Moved ones go in aliases' order.
 
     closed is for the hosts in no group below that group's "end of" heading instead. more is as for name_lists().
     Returns the ones that had to stay outside, because something above that group would beat them.
@@ -6042,7 +6049,7 @@ class Row(NamedTuple):
 
 
 def host_rows(doc: Document, sources: list[Source]) -> list[Row]:
-    """One row per alias, so a shared block shows up once for each name."""
+    """One row per alias, so Host a b shows up once for each name. One that name_lists() finds gets a single row."""
     rows: list[Row] = []
 
     def add(alias: str | None, label: str, block: Block, source: str | None, d: Document, note: list[str]) -> None:
@@ -6236,7 +6243,7 @@ _LATE_HEADER = re.compile(rb"^-----BEGIN (?!OPENSSH )(?:[A-Z0-9]+ )*PRIVATE KEY-
 
 
 class PublicKey(NamedTuple):
-    """The public half of a key, from a .pub file or the agent."""
+    """The public half of a key, from the key itself, a .pub file or the agent."""
     kind: str  # ED25519 256, or ED25519-CERT 256
     print: str  # SHA256:... like ssh-keygen shows it. A certificate has the one of its key
     comment: str
@@ -8115,7 +8122,7 @@ def effective(path: str, doc: Document, name: str, agreed: bool | None = None, u
 def fill_tokens(path: str, name: str, values: dict[str, list[str]]) -> str | None:
     """A key's path as ssh will open it. None if it has a token we don't know.
 
-    values is what ssh -G says for name, tokens like %h come from there.
+    values is what ssh -G says for name, or the same from the files alone. Tokens like %h come from there.
     """
     known = {"%": "%", "d": "~", "n": name.rpartition("@")[2], "i": str(os.getuid()),
              **{t: values.get(k, [""])[0] for t, k in (("h", "hostname"), ("p", "port"), ("r", "user"))}}
@@ -8266,7 +8273,8 @@ def way_flat(way: Way, got: dict[str, list[str]], usual: dict[str, list[str]], q
              config: str | None) -> list[str]:
     """What the config says about a host as -o options, minus its keys and what way sets itself.
 
-    got is what ssh -G says with way's user and jump host, usual the same without a config. quiet is from way_quiet().
+    got is leave_out()'s start. usual is what ssh -G says for a plain ssh without a config. quiet is
+    from way_quiet().
     """
     skip = {"identityfile", "certificatefile", "identitiesonly", "controlmaster", "controlpath", "controlpersist",
             *CANONICAL, *way_overrides(way, got), *(["user"] if way.user else []),
@@ -8482,7 +8490,7 @@ class Ways:
                   certs: list[str]) -> list[str] | None:
         """Options that do the same as got without a config, so without its keys. None if they wouldn't.
 
-        start is what ssh -G says with only way's user and jump host. certs are the certificates to keep.
+        start is what ssh -G says with only way's user and jump host, or cured()'s. certs are the ones to keep.
         """
         if self.quiet is None:
             return None
@@ -9305,7 +9313,7 @@ def _find_forwards(s: Survey) -> Iterator[Finding]:
 
 
 def _find_includes(s: Survey) -> Iterator[Finding]:
-    """Include lines that bring in nothing."""
+    """Include lines that bring in nothing, or hosts that the Host line above them keeps out."""
     ssh_dir = os.path.join(ssh_home(), ".ssh")
     for line in (ln for b in s.blocks for ln in b.options if ln.key == "include"):
         for arg in split_args(line.value):
@@ -9524,7 +9532,8 @@ def _direct(index: int) -> Callable[[Document], None]:
 
 
 def _find_outdated(s: Survey, outdated: set[str]) -> Iterator[Finding]:
-    """Options this ssh no longer supports and says so, one finding for each. outdated is what outdated() said.
+    """Options this ssh no longer supports and says so, one finding for each. And ProxyJump none, if it's
+    too old for that. outdated is what outdated() said.
 
     Those it only calls deprecated it skips without a word, and so do we.
     """
@@ -9649,7 +9658,7 @@ PROBE_FIRST = ("BatchMode yes", "ConnectionAttempts 1", "ControlMaster no", "Con
                "ForwardAgent no", "ForwardX11 no")
 PROBE_LAST = "ConnectTimeout 15"  # at the bottom, so theirs wins
 PROBE_WAIT = 25  # seconds for each stop on the way
-PROBE_MAX = 1 << 18  # characters, a server can send as much as it likes
+PROBE_MAX = 1 << 18  # bytes, a server can send as much as it likes
 _JUMP = re.compile(r"^debug1: Setting implicit ProxyCommand from ProxyJump: .* -W '?\[%h\]:%p'? (?:-- )?(\S+)$", re.M)
 _OFFER = re.compile(r"debug1: Offering (?:\S+ )?public key: (.*?) ?([A-Z][\w-]*) ((?:SHA256|MD5):\S+) ?(.*)$", re.M)
 
@@ -9746,10 +9755,10 @@ def jump_stops(own: str, around: str) -> list[str]:
         re.split("^(?:.*Remote protocol version|Authenticated to )", text, maxsplit=1, flags=re.M)[0])[::-1]]
 
 
-# ssh's own reasons and nothing else, the name in a certificate can fake a line like this
 # from RevokedHostKeys, without the big warning. And if that can't be read, ssh trusts no server at all
 _REVOKED_BY = r"^Host key \S+ \S+ revoked by file .*$"
 _NO_REVOKED = r"^Error checking host key .* in revoked keys file (.*?):.*$"
+# ssh's own reasons and nothing else, the name in a certificate can fake a line like this
 _BAD_CERT = "^Certificate invalid: (expired|not yet valid|name is not a listed principal|not a host certificate)$"
 # a BindAddress or BindInterface this machine doesn't have
 _NOT_OURS = r"^(?:bind (\S+): Can(?:'t|not) assign |getifaddrs: (\S+): no suitable ).*$"
@@ -10350,10 +10359,10 @@ TEST_FIRST = (
 
 class Verdict(NamedTuple):
     """How a test went."""
-    kind: str  # works, asks (it will once you connect), fails, or none if it never got tested
+    kind: str  # works, asks (it will once you connect), fails, or none if it never got tested or something changed since
     text: str  # for the list
     why: str  # what it means and what to do about it
-    key: str = ""  # the setting to look at if it fails
+    key: str = ""  # the setting to look at if it fails, or changed if its host key did
     said: tuple[str, ...] = ()  # ssh's own words
 
 
@@ -12668,7 +12677,8 @@ class Store:
             theirs = st.st_uid != os.geteuid()
             if stat.S_ISREG(st.st_mode) and not (theirs and shared):
                 self.shut.append((path, IT_BELONGS_TO.format(owner=user_name(st.st_uid)) if theirs else
-                                  OTHERS_HAVE_ACCESS if st.st_mode & 0o077 else str(e.strerror)))
+                                  OTHERS_HAVE_ACCESS if st.st_mode & 0o077 else HAS_ANOTHER_NAME if st.st_nlink > 1 else
+                                  str(e.strerror)))
 
     @staticmethod
     def _slurp(fd: int) -> bytes:
@@ -12769,7 +12779,7 @@ class Leftover(NamedTuple):
     lock: int  # open file, forget() and release() close it
 
 
-SCRATCH = ".made-by-sshcfg"  # in every temp folder of ours, the name alone could be somebody else's
+SCRATCH = ".made-by-sshcfg"  # in every folder scratch_dir() makes, the name alone could be somebody else's
 
 
 def scratch_dir(prefix: str = "sshcfg-", where: str | None = None) -> str:
@@ -13162,7 +13172,8 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
     """Store.save() for several files, in this order. Returns the backups, None for a file that wasn't there yet.
 
     config is the main one's store, whether or not that's among the changes. seen is what the user agreed to replace,
-    file by file. ChangedOnDisk and OSError mean every file is as it was, SaveCutOff that not even that worked.
+    file by file. ChangedOnDisk and OSError mean every file is as it was, SaveCutOff that not even that worked,
+    or that an earlier save isn't finished.
     Killed at any point each file is whole, and Journal.find() knows if there's something to sort out.
     """
     with signals_held():
@@ -13295,7 +13306,7 @@ class Clash(Exception):
     """Can't combine them. The text is what they both changed, for the user, and names has the blocks it's about."""
 
     def __init__(self, text: str, names: Iterable[str] = ()) -> None:
-        """names can be empty, when it's about the lines in between."""
+        """names can be empty: for the lines in between, and for what merge_over() can't settle."""
         super().__init__(text)
         self.names = list(names)
 
@@ -13797,7 +13808,7 @@ def not_as_before(old: Ledger, now: Ledger, name: str) -> list[str]:
 
 # --- finding hosts ---
 #
-# Filtering ranks, and what a host was last used for lives in a small file of its own. Neither ever
+# Filtering ranks, and when a host was last used lives in a small file of its own. Neither ever
 # touches the config.
 
 def fold(text: str) -> str:
@@ -14470,7 +14481,7 @@ class Installing(NamedTuple):
     name: str  # the private key's file name, that's what people know it by
     path: str  # the private key, which may not be there if an agent holds it
     public: KeyToSend
-    saved: bool  # there's a .pub file, and that's where public came from
+    saved: bool  # there's a .pub file with public in it
 
 
 # --- interface ---
@@ -14662,7 +14673,7 @@ class Step(NamedTuple):
     before: list[Line]
     problems: list[Problem]  # App.problems before it
     edit: Edit  # apply()'s name for it
-    gone: Row | None  # the row it deleted
+    gone: Row | None  # the row it deleted or moved
     came_from: Row | None  # the one that was selected before
     doc: Document  # the file it was in
     others: tuple[tuple[Document, list[Line]], ...] = ()  # more files it changed, and what they said before
@@ -14706,7 +14717,7 @@ class App:
     made: frozenset[str] = frozenset()  # full paths of the keys new_key() made, undo says they stay
     config_arg: str | None = None  # the path they gave us, to pass on to ssh. None is ssh's own default
     started = False  # did we look for leftovers yet
-    session: Session | None = None  # which files have unsaved edits, written down once there are any
+    session: Session | None = None  # which files have unsaved edits, written down once it's more than one
     kept = False  # after run(): whether an included file has edits left for the next session
     stamps: dict[str, tuple[int, int, int]] = {}  # of the included files when we last read them, see reread()
     as_read: dict[str, bytes] = {}  # what was in them then, for read_file() only
@@ -14721,7 +14732,8 @@ class App:
     mouse = False  # whether we asked the terminal for clicks
     moused = 0.0  # when it last sent one
     event: tuple[str | int, int, int] | None = None  # down, up or a wheel, and where. key() leaves it for ask()
-    # what's where on the top layer: row, first column, one past the last, and a key to press or the number of a list row
+    # what's where on the top layer: row, first column, one past the last, and a key to press, the number of a list row or
+    # -1 for the text in a prompt
     spots: list[tuple[int, int, int, str | int]] = []
     stale = False  # there may be a click waiting that was about the screen before this one
     clicked: tuple[float, int, int, Layer | None] = (0.0, 0, 0, None)  # the last one, with the layer if it was on a list row
@@ -15191,7 +15203,10 @@ class App:
         return after[min(nth, len(after) - 1)] if after else None
 
     def message(self, text: str, good: bool = False, bad: bool = False) -> None:
-        """Say something at the bottom until the next key. good: it's done. bad: can't save. Neither: a heads-up."""
+        """Say something at the bottom until the next key.
+
+        good: it's done. bad: it failed or won't work. Neither: a heads-up.
+        """
         self.note, self.note_good, self.note_bad = text, good, bad
 
     # widgets
@@ -15842,7 +15857,8 @@ class App:
                 if self.full:  # let the caller lay it out for the new size
                     return selected, curses.KEY_RESIZE
                 continue
-            self.note = ""
+            if key != "":  # nobody pressed anything, so they may still be reading it
+                self.note = ""
             # before acting on a key that was about the old version
             if key != "q" and len(self.layers) == 1 and self.news(typing):
                 return selected, curses.KEY_RESIZE
@@ -15973,6 +15989,8 @@ class App:
             """Whether text looks like the start of that option. An address has to match from its beginning, or
             10.0.0.1 would mean the host at 10.0.0.10."""
             name = option.partition("  ")[0]
+            if re.fullmatch(r"\d+(\.\d+){3}", text) and re.match(r"\d", name[len(text):]):
+                return False
             return name.lower().startswith(text.lower()) or not re.search("[.:@,]", text) and bool(
                 re.search(r"(?<![^\W_])" + re.escape(text), name, re.I))
 
@@ -16189,9 +16207,10 @@ class App:
               every: bool = False, told: bool = False) -> bool:
         """Run an edit, let ssh judge it, and undo it if the user says so. what is its name for undo.
 
-        gone is the row it deletes, undo selects it again. every checks all hosts, not just alias.
+        gone is the row it deletes or moves, undo selects it again. every checks all hosts, not just alias.
         told means they already saw what ssh rejects and went ahead.
-        False if nothing changed: change() raised, the copy can't be written, or they took it back.
+        False if nothing changed: somebody else is editing the file, change() raised, the copy can't be written, or
+        they took it back.
         A ValueError from change() is for the user, its text becomes the message.
         """
         if not self.may_edit(self.doc):
@@ -16381,7 +16400,7 @@ class App:
     def settle(self, was: list[Line], gone: Row | None = None) -> None:
         """Bring the list up to date and select the host that changed.
 
-        was are the lines from before. gone is the row the undone edit had deleted, if any.
+        was are the lines from before. gone is the row the undone edit had deleted or moved, if any.
         """
         self.note_files()
         old = [r.label for r in self.rows]
@@ -16588,7 +16607,8 @@ class App:
         """Have ssh check it, show the diff, then write it if they agree.
 
         True if the file now has everything, also when there was nothing to save. False if they backed out,
-        ssh rejects it or it can't be written, and the edits are still here then.
+        ssh rejects it or it can't be written, and the edits are still here then. Also False in the host list if
+        there are no edits but the file changed on disk, then it brings that up instead.
         """
         if self.follow_links():
             self.refresh_rows()
@@ -16647,6 +16667,7 @@ class App:
                         both = self.combined(live)[0]
                         if both is None or not self.combine(live, both):
                             return False
+                    self.note = ""  # the question that's next has other keys
                     return self.save()
                 if answer == "c":
                     return False
@@ -16835,7 +16856,7 @@ class App:
             return self.recover()
         for store, doc in self.open_files():
             if self.look(store) and store.answered != store.theirs:
-                store.answered = store.theirs
+                store.told = store.answered = store.theirs  # or the next form says it again
                 assert store.theirs is not None  # look() says it's another version
                 with self.editing(doc):
                     self.changed_outside(store.theirs)
@@ -17152,7 +17173,7 @@ class App:
         return False
 
     def home_of_new(self, row: Row | None) -> Document:
-        """The file a new host goes in: the highlighted one's if we can edit it, or else the config itself."""
+        """The file a new host goes in: the highlighted one's, or the config itself if that's read-only or generated."""
         if row and row.source and not self.locked(row.doc) and not _GENERATED.search(row.doc.top_comment()):
             return row.doc
         return self.main
@@ -17566,7 +17587,7 @@ class App:
         here = self.group_here()
 
         def both() -> None:
-            """Add them, then move them together. They stay in the order the file has them in."""
+            """Add them, then move them together. The ones that move go in the order of names."""
             change()
             group, closed = here or (-1, False)
             for name in join_group(self.doc, names, group, closed, self.lone_names()) if here else []:
@@ -18611,7 +18632,7 @@ class App:
     def share_settings(self, targets: Targets) -> None:
         """Let them pick what these hosts have in common, and move it to one block for all of them.
 
-        One undo step. Nothing happens unless every host in the file ends up with exactly what it has now.
+        One undo step. Nothing happens unless every host, in other files too, ends up with exactly what it has now.
         """
         blocks = self.doc.blocks()
         mine = [blocks[i] for i in sorted({i for i, _ in targets})]
@@ -18699,7 +18720,7 @@ class App:
                 best = new, changed
             if not changed:
                 break
-        assert best  # there's always the end of the file
+        assert best  # there's always at least one place
         return best
 
     def share_with(self, before: Ledger, picks: list[Common], names: list[str], everyone: list[str]) -> bool:
@@ -18807,7 +18828,7 @@ class App:
             self.message(STOPPED_NOTHING_CHANGED_SSH.format(wrong=few(wrong)), bad=True)
             return False
         total = sum(1 for r in self.rows if r.alias)
-        said = ALL_GET_EXACTLY.format(hosts=count_hosts(total)) + (
+        said = (THE_ONE_HOST_GETS_EXACTLY if total == 1 else ALL_GET_EXACTLY.format(hosts=count_hosts(total))) + (
             SSH_AGREES.format(more='' if asked >= len(set(touched)) else FOR_IT_WAS_ASKED_ABOUT.format(asked=asked))
             if asked else THATS_BY_SSHCFGS_OWN_COUNT.format(why=why))
         self.message(f"{said}{also and ' ' + also}", good=bool(asked) and not also)
@@ -19025,8 +19046,8 @@ class App:
                 nth: int | None = None) -> bool:
         """Set several options as one undo step, creating Host * if the defaults need it.
 
-        options is the new values by option. alias is the host ssh gets asked about. nth is for set_marked().
-        False if a value is no good or they took it back.
+        options is the new values by option. alias is the host ssh gets asked about. nth is as for set().
+        False if it didn't happen: they backed out, a value is no good, or apply() says so.
         """
         user = (options.get("user") or [""])[0]
         if "%" in user.replace("%%", "") and user_fills_in() and user not in known_users(self.main, self.sources):
@@ -19078,10 +19099,11 @@ class App:
         where = self.where(index, alias)
         return Edit(T_ON_NAMES.format(t=name, names=where), name + AT_TOP_OF_FILE if where == TOP_OF_FILE else "", "setting")
 
-    def check_jump(self, value: str, new: bool = False) -> None:
+    def check_jump(self, value: str, new: bool = False, kept: bool = False) -> None:
         """Mention hops in a ProxyJump value that no block here knows. They can still work, so it's only a heads-up.
 
-        new: it came with a host that was just added, whose form has nothing to undo yet.
+        new: it came with a host that was just added, whose form has nothing to undo yet. kept: from way_keep(), where
+        u isn't a key.
         """
         known = [b.patterns for d in [self.main] + [s.doc for s in self.sources]
                  for b in d.blocks() if b.kind == "host" and b.patterns != ["*"]]
@@ -19100,6 +19122,7 @@ class App:
             ring = next((f for f in _find_jumps(survey) if way & set(f.circle)), None)
             if ring:
                 self.message(SSH_CANT_CONNECT_NEW_HOST.format(where=ring.where, what=ring.what) if new else
+                             SSH_CANT_CONNECT_KEPT.format(where=ring.where, what=ring.what) if kept else
                              SSH_CANT_CONNECT.format(where=ring.where, what=ring.what), bad=True)
 
     def remove(self, index: Index, key: str, nth: int, alias: str | None) -> bool:
@@ -19145,7 +19168,7 @@ class App:
         return next((s.doc for s in self.sources if line in s.doc.lines), self.main)
 
     def line_name(self, line: Line, doc: Document | None = None) -> str:
-        """line 5, or line 5 of ~/.ssh/work if that isn't doc. None is our own config."""
+        """line 5, or line 5 of ~/.ssh/work if that isn't doc. None is the file being edited."""
         there = self.file_of(line)
         path = next((s.path for s in self.sources if s.doc is there), self.config.target)
         return LINE_LINENO.format(lineno=there.lineno(line)) + ("" if there is (doc or self.doc) else OF_PATH.format(path=tilde(path)))
@@ -19153,7 +19176,7 @@ class App:
     def shadow_text(self, line: Line, key: str, doc: Document | None = None) -> str:
         """Why key does nothing here: line comes first. line can also be the rival, ProxyCommand for ProxyJump.
 
-        doc is the file here is in, None for our own config.
+        doc is the file here is in, None for the one being edited.
         """
         first = USES_FIRST_ONE_IT_FINDS if line.key == option_key(key) else \
             TAKES_ONLY_FIRST_OF_PROXYJUMP
@@ -19371,13 +19394,13 @@ class App:
                     held.append(lines)
 
                 def raw_row(line: Line, i: Index, alias: str | None) -> None:
-                    """A single line as is, for options without a widget and those above the first host."""
+                    """A single line as is, for options without a row of their own and those above the first host."""
                     field = FIELD.get(line.key)
                     own = block if i == index else doc.blocks()[0]
                     same = [ln for ln in own.options if ln.key == line.key]
 
                     def edit() -> None:
-                        """Open the option's own widget where it has one, or else the line as text."""
+                        """The option's own widget for the first one at the top of the file, or else edit_line()."""
                         if field and i == 0 and line is same[0]:  # top of file
                             self.edit_field(0, field, None)
                         else:
@@ -19485,7 +19508,7 @@ class App:
                         x = self.put(1, FIND_PART, self.accent, 1)
                         x = self.put(1, cut_start(find, self.scr.getmaxyx()[1] - x - 12), 0, x)
                         self.caret = 1, x
-                        self.put(1, "" if matches() else self.elsewhere(find), self.warn, x)
+                        self.put(1, "" if matches() else self.elsewhere(find, readonly), self.warn, x)
                     return y, 1, height, self.scr.getmaxyx()[1] - 2
 
                 at, key = self.menu(items, paint, at, typing)
@@ -20043,11 +20066,11 @@ class App:
             if tried else ""
         self.message(MADE_AND_PICKED_IT_NEXT.format(path=path, pub=pub, until=until, said=said).strip(), good=not said)
 
-    def new_key(self, name: str = "", comment: str = "") -> str | None:
+    def new_key(self, name: str = "", comment: str = "", installing: bool = False) -> str | None:
         """Ask what key to make and let ssh-keygen make it, which asks for the passphrase itself. Changes no settings.
 
         name is what it's for, an alias say, to suggest a file name from. comment is what to suggest for that,
-        empty for user@machine. Returns the path as the config spells it, ~/.ssh/id_web1. None if there's no new key,
+        empty for user@machine. installing: it goes on a server next, so don't tell them to. Returns the path as the config spells it, ~/.ssh/id_web1. None if there's no new key,
         then the message says why unless they backed out.
         """
         if not shutil.which("ssh-keygen"):
@@ -20085,7 +20108,8 @@ class App:
             return None
         self.made |= {path}
         shown = tilde(path)
-        self.message(MADE_NEXT_GET_PUB_ONTO.format(shown=shown, path=os.path.basename(path)), good=True)
+        self.message(MADE_KEY.format(shown=shown) if installing else
+                     MADE_NEXT_GET_PUB_ONTO.format(shown=shown, path=os.path.basename(path)), good=True)
         return shown
 
     def pick_key_type(self) -> KeyType | None:
@@ -20631,7 +20655,7 @@ class App:
             else:
                 return f._replace(bind=address)
 
-    # options we have no widget for
+    # options without a row of their own
 
     def _same(self, index: Index, line: Line) -> tuple[str, int]:
         """The keyword as they spelled it, and which of the block's lines for that option this is."""
@@ -20639,7 +20663,7 @@ class App:
         return line.keyword.replace('"', ""), lines.index(line)
 
     def edit_line(self, index: Index, line: Line, alias: str | None) -> None:
-        """Rewrite the value of just this line, for options without a widget and repeats."""
+        """Rewrite the value of just this line, for options without a row of their own and repeats."""
         name, n = self._same(index, line)
         text = line.value
         while True:
@@ -20701,7 +20725,6 @@ class App:
         Empty if there's nothing.
         """
         if key == "bindinterface":
-            import socket  # nothing else needs it
             try:
                 return tuple((n, LOOPBACK_ONLY_THIS_MACHINE) if n in ("lo", "lo0") else (n, "")
                              for _, n in socket.if_nameindex())
@@ -20800,12 +20823,12 @@ class App:
                 spelled = ("," if widget.shape == "," else " ").join(self.spelled(part, widget) for part in parts(text))
                 verdict = ssh_complaints([f"{name} {spelled}"], self.store._temp)[0]
             except (OSError, NotChecked):
-                verdict = UNKNOWN
-            if verdict and verdict != UNKNOWN:
+                verdict = SSH_COULDNT_CHECK_VALUE
+            if verdict and verdict not in (UNKNOWN, SSH_COULDNT_CHECK_VALUE):
                 self.message(f"{trouble}.")
                 continue
-            lines: list[Text] = [f"{trouble}.", THIS_SSH_DOESNT_HAVE_OPTION if verdict else
-                                 SSH_WOULD_TAKE_IT_THOUGH]
+            lines: list[Text] = [f"{trouble}.", THIS_SSH_DOESNT_HAVE_OPTION if verdict == UNKNOWN else
+                                 verdict or SSH_WOULD_TAKE_IT_THOUGH]
             if self.confirm(USE_IT_ANYWAY, lines, {"y": USE_IT_2, "n": KEEP_EDITING}) == "y":
                 return text
 
@@ -20874,7 +20897,8 @@ class App:
                         return None if said is None else []
                     if not said:
                         if said == "" and not new:
-                            self.message(LEFT_AS_IT_WAS_D)
+                            self.message(IS_ONLY_ENTRY_TO_UNSET.format(items=items[at], name=name) if had and len(items) == 1 else
+                                         LEFT_AS_IT_WAS_D)
                         continue
                     ask_first = False
                     entries = entries_in(widget, said)
@@ -20989,7 +21013,7 @@ class App:
         while True:
             picked = self.choose(WHAT_DOES_SERVER_NEED, [PASTE_SSHS_ERROR_MESSAGE]
                                  + [f"{pad(n, wide)}  {why}" for n, why in old], None, name,
-                                 ERROR_MESSAGE_SAYS_EXACTLY)
+                                 ERROR_MESSAGE_SAYS_EXACTLY + WITHOUT_IT_TRY_THESE * bool(old))
             if picked is None:
                 return None
             pick = old[picked - 1][0] if picked else self.from_refusal(name, key, used)
@@ -21053,11 +21077,11 @@ class App:
                 pass  # so they get to see a few too many
         return self.not_here
 
-    @staticmethod
-    def elsewhere(find: str) -> str:
-        """What to say behind a search that finds nothing in the form."""
+    def elsewhere(self, find: str, readonly: bool) -> str:
+        """What to say behind a search that finds nothing in the form. A read-only one has no Add an option."""
         want = find.lower()
-        return ADD_OPTION_HAS if any(want in f"{o.name} {o.help}".lower() for o in MORE.values()) else NO_MATCH
+        names = [] if readonly else [o.name.lower() for o in MORE.values() if want in f"{o.name} {o.help}".lower()]
+        return ADD_OPTION_HAS if names and set(names) - set(self.refused_options()) else NO_MATCH
 
     def pick_option(self, find: str, used: Names) -> str | None:
         """Every option there is, to look through or find by what it does. None if they back out.
@@ -21153,7 +21177,7 @@ class App:
         if cells(clean(text)) > wide - LABEL - 4:  # the row cuts it off, so read it down here
             help = text if cells(clean(text)) <= 4 * wide else fit(text, 4 * wide - 10) + "..."
         elif more:
-            help += OTHER_COMMENT_HERE_LOOK.format(more=more, s='s' * (more > 1), s2='s' * (more == 1), it_isn_they_aren=IT_ISN if more == 1 else THEY_AREN)
+            help += OTHER_COMMENT_HERE_LOOK.format(more=more, s='s' * (more > 1), it_isn_they_aren=IT_ISN if more == 1 else THEY_AREN)
         return (NOTE, text, NOTE_COMMENT_IN_FILE, help, lambda: self.edit_note(index, alias),
                 lambda: self.clear_note(index, alias))
 
@@ -21988,9 +22012,9 @@ class App:
     # problems
 
     def mistakes(self) -> list[Finding]:
-        """What p lists. Runs ssh only when a file has an option we haven't asked about.
+        """What p lists. Asks ssh about options only when a file has one we haven't asked about.
 
-        Leaves out files that are read-only here, somebody else has to fix those.
+        Leaves out files that are read-only here, somebody else has to fix those. What ssh rejects is always in.
         """
         docs = {id(d): d for d in [self.main] + [s.doc for s in self.sources if s.listed and not self.locked(s.doc)]}
         other = {ln.key: ln for d in docs.values() for ln in d.lines if ln.kind == "option" and ln.key not in FIELD}
@@ -22303,6 +22327,9 @@ class App:
                 self.floor = floor  # forms move it
                 row = next((r for r in self.rows if r.alias == f.host), None)
                 title, why, tries = advise(f, lambda key: self.setting_of(row, key), algorithm)
+                # follow_advice() only opens the form for these
+                tries = [t._replace(help=THIS_NEEDS_BUT_LIST.format(add=t.add)) if t.add and row and (
+                    self.locked(row.doc) or not allow_too(self.setting_of(row, t.key), t.add)) else t for t in tries]
                 h, w = self.scr.getmaxyx()
                 text = [part for line in why for part in wrap(line, max(20, w - 5))]
                 rows = max(len(wrap(t.help, max(20, w - 3))) for t in tries)
@@ -22716,16 +22743,16 @@ class App:
             finder, heads = self.finder(), self.heads(rows)
             words = finder.words(self.filter)
             widths, lines = finder.layout(names, self.scr.getmaxyx()[1] - 6)
+            marked, items = self.marked(), []
             # looked up now, an edit can replace the lines while we're still painted under a popup
             docs = [self.main] + [s.doc for s in self.sources]
             linenos = {id(ln): n for d in docs for n, ln in enumerate(d.lines, 1)}
             captions = [NAME_LINE_LINENO.format(name=r.label, lineno=linenos[id(r.block.header)]) +
                         (OF_PATH.format(path=tilde(r.source)) + READ_ONLY_PART * bool(self.locked(r.doc)) if r.source and head != self.section(r) else "") +
-                        (R_SHOWS_WHO_USES if not r.alias and r.block.kind == "host" else "")
+                        (R_SHOWS_WHO_USES if not r.alias and r.block.kind == "host" and not marked else "")
                         for r, head in zip(rows, heads)]
             # underlined, bold alone hardly shows on some terminals
             mark = self.accent | curses.A_UNDERLINE
-            marked, items = self.marked(), []
             for row, head in zip(rows, heads):
                 text, on = finder.marked(row, lines[id(row)], widths, words, mark), self.is_marked(row)
                 if on:
@@ -22882,18 +22909,21 @@ class App:
             self.connect_ways(row)
         return False
 
-    def connect(self, row: Row) -> None:
-        """Hand the terminal to ssh and come back when it's done. Offers to save first, ssh only sees the file."""
+    def connect(self, row: Row) -> bool:
+        """Hand the terminal to ssh and come back when it's done. Offers to save first, ssh only sees the file.
+
+        False if ssh never ran.
+        """
         if not row.alias:
             hint = "" if row.block.kind == "match" else PRESS_E_TO_EDIT
             self.message(CANT_CONNECT_IT_ISNT_SINGLE.format(label=row.label, hint=hint))
-            return
+            return False
         ready = self.saved_for_ssh(row, "connect")
         if not ready or not ready.alias:
-            return
+            return False
         row = ready
         if self.bad_name(row) or self.in_a_circle(row):
-            return
+            return False
         assert self.recent and row.alias
         self.recent.used(row.alias)  # now, a session can last for days
         explain, patience = False, self.may_flash(row.alias)
@@ -22909,8 +22939,10 @@ class App:
                     self.any_key(SSH_IS_DONE_PRESS_ANY)
         except OSError as e:
             self.message(CANT_RUN_SSH.format(strerror=e.strerror))
+            return False
         if explain:
             self.explain_failure(row)
+        return True
 
     def as_run(self, alias: str, *keys: str) -> dict[str, list[str]]:
         """The first word of each of these settings, as the ssh that connects to alias has them.
@@ -23035,9 +23067,9 @@ class App:
             return False
         values = found.values if found else {}
         own = self.keys_for(ready, found)
-        path = key or (own[0] if len(own) == 1 else None)
+        path, other = key or (own[0] if len(own) == 1 else None), False
         while True:
-            path = path or self.pick_install(alias, own)
+            path = path or self.pick_install(alias, own, other)
             pick = path and self.public_half(path)
             if not pick:
                 return False
@@ -23049,7 +23081,7 @@ class App:
                 return False
             if answer == "i":
                 break
-            path = None
+            path, other = None, True
         there = self.run_install(alias, pick, command, send)
         if there is None:
             return False
@@ -23105,11 +23137,11 @@ class App:
         full = [p[:-4] if p.endswith(".pub") else p for p in full]
         return [p for p in dict.fromkeys(full) if os.path.isfile(p) or os.path.isfile(p + ".pub")]
 
-    def pick_install(self, alias: str, own: list[str]) -> str | None:
+    def pick_install(self, alias: str, own: list[str], other: bool = False) -> str | None:
         """Ask which key, the host's own first, or a path, or to make a new one. Doesn't ask if the only key there is
-        isn't the host's. None if they back out."""
+        isn't the host's, unless they want another one. None if they back out."""
         found = [k for k in find_keys(os.path.expanduser("~/.ssh")) if k.path not in own]
-        if not own and len(found) == 1:
+        if not own and len(found) == 1 and not other:
             return found[0].path
         rows = [(tilde(p), _key_info(p), USED_FOR.format(alias=alias)) for p in own]
         rows += [(k.name, k.info, "") for k in found]
@@ -23127,7 +23159,7 @@ class App:
         if n < len(rows):
             return own[n] if n < len(own) else found[n - len(own)].path
         if n > len(rows):
-            made = self.new_key(alias)
+            made = self.new_key(alias, installing=True)
             return os.path.expanduser(made) if made else None
         path = self.prompt(PATH_TO_KEY, "~/.ssh/", INSTALL_KEY_2, PRIVATE_KEY_OR_ITS_PUB)
         return re.sub(r"^~/\.ssh/(?=[~/])", "", path) if path else None  # typed after the prefill
@@ -23460,13 +23492,10 @@ class App:
                                        item.caption if item else "", item.help if item else "", 3)
                 return y, 1, height, self.scr.getmaxyx()[1] - 2
 
-            said = self.note, self.note_good, self.note_bad
             at, key = self.menu(items, paint, at, same=key == "")
             t = tests[at]
             v = t.verdict
-            if key == "":
-                self.message(*said)  # nobody pressed anything, so they may still be reading it
-            elif key == ESC:
+            if key == ESC:
                 if not tester.left():
                     return
                 tester.cancel()
@@ -23512,8 +23541,8 @@ class App:
         tester.pause()
         try:
             if v.kind != "fails":
-                self.connect(row)
-                t.verdict = Verdict("none", CONNECTED_SINCE, IT_WAS_T_TESTS.format(text=v.text))
+                if self.connect(row):
+                    t.verdict = Verdict("none", CONNECTED_SINCE, IT_WAS_T_TESTS.format(text=v.text))
                 return
             if v.key == "changed":
                 self.explain_failure(row)
@@ -23924,8 +23953,11 @@ class App:
         if others:
             lines += ["", THESE_SETTINGS_AND_CHANGES_TOO.format(others=few(others), share_shares='share' if len(others) > 1 else 'shares')]
         answer = self.confirm(PUT_THIS_IN_CONFIG.format(alias=row.alias), lines, {"y": PUT_IT, "n": CANCEL})
-        if answer == "y" and self.set_on(row, options) and not self.note:
-            self.message(ITS_IN_CONFIG_NOW, good=True)
+        if answer == "y" and self.set_on(row, options):
+            if self.note and options.get("proxyjump"):
+                self.check_jump(options["proxyjump"][0], kept=True)
+            if not self.note:
+                self.message(ITS_IN_CONFIG_NOW, good=True)
 
 
 # --- startup ---

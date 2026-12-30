@@ -1,13 +1,15 @@
 """Every option has a description, and a way to find it without knowing its name."""
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import textwrap
 import unittest
 
-from helpers import Tui, load
+from helpers import Tui, load, write
 from test_edit import EditCase
+from test_saving import no_root
 
 m = load()
 
@@ -122,6 +124,11 @@ class AddTests(EditCase):
     def test_find_in_the_form_points_to_the_list(self):
         t = self.edit("a", "Host a\n")
         t.send("/visualhost", "Add an option has it")
+
+    @no_root
+    def test_a_read_only_form_has_no_such_list(self):
+        t = self.edit("a", f"Include {write(os.path.join(self.home, 'inc'), 'Host a', 0o400)}\n")
+        t.send("/visualhost", "no match")
 
 
 if __name__ == "__main__":

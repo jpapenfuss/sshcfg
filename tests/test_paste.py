@@ -179,7 +179,7 @@ class EscTests(PasteCase):
         t = self.start()
         t.send("/bas\t", "Filter: bas")
         t.send("\x1b")
-        t.until(lambda: "Filter:" not in t.screen(), "still filtered")  # any sooner and it's Alt-A
+        t.until(lambda: "Filter:" not in t.screen(), "still filtered")  # any sooner and it's Alt-a
         t.send("a", "New host")
 
     def test_alt_key_on_the_list(self):

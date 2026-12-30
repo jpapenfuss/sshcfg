@@ -767,6 +767,16 @@ class OutsideTests(IncludedCase):
         t.send("s", "~/work changed on disk")
         t.send("o", "- Port 7")
 
+    def test_a_form_doesnt_say_it_again(self):
+        t = self.both()
+        self.change(t, "db2", "Port", "22")
+        write(self.work, WORK.replace("Port 1", "Port 7"))
+        t.send("j", "Can't be combined with your unsaved edits")
+        t.send("c", "changed on disk")
+        t.send("e", "Esc back")
+        t.send("j")
+        self.assertNotIn("since you opened it", t.redraw())
+
     def test_load_it(self):
         t = self.both()
         self.change(t, "db2", "Port", "22")
@@ -805,7 +815,7 @@ class OutsideTests(IncludedCase):
         self.change(t, "db2", "Port", "22")
         t.send("sy", "Saved. Backup")
         os.unlink(self.work)
-        t.send("j", "Something deleted ~/work. s creates it again.")
+        t.send("j", "Something deleted ~/work. s in the list creates it again.")
         t.send("s", "~/work is gone")
         t.send("o", "Save these changes?")
         t.send("y", "Saved.")

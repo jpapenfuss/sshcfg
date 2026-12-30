@@ -369,7 +369,7 @@ class ShareTests(SharedCase):
         t.send("n\r", "web-1")
         t.send("j" * 9 + "k" * 9 + "  r", "The same on all of them")
         t.send("\r", "web-*")
-        t.send("\r", "ssh wasn't asked")
+        t.send("\r", "ssh didn't confirm it")
         t.send("n", "web-*")
 
 
@@ -415,6 +415,11 @@ class UnshareTests(SharedCase):
         t = self.marked("", self.SHARED)
         self.pick(t, "web-*", "")
         t.wait_for("r shows who uses it")
+
+    def test_with_marks_r_is_for_those(self):
+        t = self.marked(" ", self.SHARED)
+        self.pick(t, "web-*", "")
+        self.assertNotIn("r shows who uses it", t.redraw())
 
     def test_new_one(self):
         t = self.marked("r")

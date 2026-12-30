@@ -43,7 +43,7 @@ Capitals and small letters are different keys. `k` moves up, `K` shows your keys
 type.
 
 `K` in the host list is the only capital that does something. Any other one, and `K` on another screen, gets you
-`The keys are small letters, except K. Is Caps Lock on?` and does nothing else. Where you type text or
+`The keys are small letters, except K in the host list. Is Caps Lock on?` and does nothing else. Where you type text or
 search, capitals are text like any other. Searches don't care about case.
 
 ## One key, several meanings
@@ -203,7 +203,7 @@ the wheel. A page or `Home` never leaves the file.
 | Save and go back | |
 |---|---|
 | `s` | Show what changed, then save |
-| `Esc` | Back to the list. Your changes stay, unsaved |
+| `Esc` | Back to where you were, mostly the list. Your changes stay, unsaved |
 
 In a read-only form you can look around, find, and use `l`, `v`, `?` and `Esc`. The others say why they don't work.
 
@@ -258,7 +258,7 @@ find out why. `Esc` stops it while it's looking. The screen with the answer has 
 | `u`, `Ctrl-Z` | Undo what you changed from here |
 | `Ctrl-R` | Redo what you undid here |
 | `s` | Show what changed, then save |
-| `Esc` | Back to the list |
+| `Esc` | Back to where you were, the list or the tests |
 
 [Connecting](connecting.md) has the rest.
 

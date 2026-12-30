@@ -96,7 +96,7 @@ class TextTests(unittest.TestCase):
         looks = {"startswith", "endswith", "find", "index", "count", "split", "partition", "rpartition", "replace", "removeprefix",
                  "removesuffix"}
         fine = {("CONFIG", "replace"),  # puts it into ssh's text
-                ("HELP", "endswith")}  # the same constant on both sides, to underline it
+                ("HELP", "endswith")}  # the same constant on both sides, to put it in the title row
         for node in ast.walk(self.tree):
             found = []
             if isinstance(node, ast.Compare) and any(isinstance(op, (ast.In, ast.NotIn)) for op in node.ops):

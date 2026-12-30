@@ -139,7 +139,10 @@ class FailingTests(SaveCase):
 
 class SignalTests(SaveCase):
     def signalled(self, n: int, *sigs: int) -> int:
-        """Open, save and close in a child that gets sigs at the nth line. Returns its status, 98 if it was done before they all came."""
+        """Open, save and close in a child that gets sigs at the nth line.
+
+        Returns its status, 98 if it was done before they all came.
+        """
         pid = os.fork()
         if not pid:
             status = 99
@@ -306,7 +309,7 @@ class AppSaveTests(AppCase):
             return out
         with mock.patch.object(m.Store, "_backup", backup):
             self.assertFalse(app.save())
-        self.assertIn("changed again", app.note)
+        self.assertIn("while you were looking", app.note)
         self.assertEqual(read(app.path), THEIRS)
         self.assertTrue(app.save())
         self.assertEqual(read(app.path), NEW)
@@ -315,7 +318,7 @@ class AppSaveTests(AppCase):
     def test_write_while_looking_at_the_diff(self):
         app = self.edited(lambda: write(app.path, THEIRS) and "y")
         self.assertFalse(app.save())
-        self.assertIn("changed again", app.note)
+        self.assertIn("while you were looking", app.note)
         self.assertEqual((read(app.path), self.backups()), (THEIRS, []))
 
     def test_deleted_on_disk(self):

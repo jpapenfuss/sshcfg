@@ -75,7 +75,7 @@ checked](#not-checked-by-ssh). More in [Saving and safety](saving.md).
 | `needs a terminal` | Its input or output is a pipe, a file or a script | Run it right in a terminal. Over ssh use `ssh -t HOST sshcfg`. For scripts there's `--list` and `--check` |
 | `can't use this terminal: it can't move the cursor (TERM=dumb)` | `TERM` names a terminal that only prints lines. Editors' shell windows do that | Use a real terminal window |
 | `can't use this terminal: setupterm: could not find terminal` | This machine doesn't know the terminal in `TERM`. Common on servers you reach from a newer terminal | `TERM=xterm-256color sshcfg`, or install the terminal's terminfo there |
-| `Terminal too small, needs 60x10` | The window has less than 60 columns or 10 rows | Make it bigger or the font smaller. Keys do nothing until then |
+| `Terminal too small, needs 60x10` | The window has less than 60 columns or 10 rows | Make it bigger or the font smaller. Only `Ctrl-C` works until then |
 | `ssh not found` | There's no `ssh` in your `PATH` | Install OpenSSH. The package is often called `openssh-client` or `openssh-clients` |
 | `this Python's curses has no wide character support, try another Python 3` | The `python3` that comes first in your `PATH` was built without it | Put another one first, or run `/path/to/python3 /path/to/sshcfg` |
 | `SyntaxError` or another Python error before anything shows | `python3` is older than 3.9 | See `python3 --version`, and install 3.9 or newer |
@@ -221,8 +221,8 @@ only check you get. sshcfg says so before it removes anything.
 
 The file from before stays as `known_hosts.old`, next to `known_hosts`, until the next time you remove a key. `u` in
 sshcfg doesn't bring the old key back. Copy its line from that file, not the whole file, or you lose what ssh added
-since. If sshcfg says `Forgotten there, but FILE has a key for HOST too`, there's another known hosts
-file with an old key, and `w` leads to that one next.
+since. If sshcfg says `Forgotten there, but FILE has a key for HOST too`, there's another known hosts file with a key.
+Connect, and if ssh still complains, `w` leads to that one next.
 
 Setting `StrictHostKeyChecking no` isn't a fix. It turns off the check for good.
 
@@ -473,8 +473,8 @@ Nothing is lost yet.
 | `Can't be combined with your unsaved edits: ...` | You both changed the same host, or ssh rejects the result. Carry on, and `s` asks before it overwrites. The backup then keeps the other version |
 | `FILE changed on disk since you opened it. Go back to the list to see how.` | You're in a form. Press `Esc` until you're in the host list |
 | `FILE changed on disk, so that key did nothing.` | The host you pressed it for isn't there anymore. Look at the list and press it again |
-| `The config is gone`, or `Something deleted the config. s creates it again.` | What you have is still in sshcfg. `s` writes the file again |
-| `The config changed again while you were looking. Nothing got saved.` | Press `s` again |
+| `The config is gone`, or `Something deleted the config. s in the list creates it again.` | What you have is still in sshcfg. `s` writes the file again |
+| `The config changed on disk while you were looking. Nothing got saved.` | Press `s` again |
 | `This is still the old version. s shows the change again.` | You said not now. Press `s` in the host list when you're ready |
 
 ### Other messages about saving and editing
@@ -530,7 +530,7 @@ diff ~/.ssh/config ~/.ssh/.config.sshcfg-ab12cd34
 | `other users have access to it` | If everything in the diff is yours, run `chmod 600` on the copy and start sshcfg again. It then asks about the edits as usual |
 | `it belongs to USER` | Another user edited this config with sshcfg. They get asked about these edits when they open it, so leave it to them. If the edits are yours all the same, copy what you need from the diff. It may take `sudo` to read that file |
 | `Permission denied` | The copy is yours, but you can't read or write it. `chmod 600` on it, then start again |
-| `not ours` | The file has a second name, a hard link. sshcfg never makes those. Copy what you need by hand |
+| `it has a second name, a hard link` | sshcfg never makes those. Copy what you need by hand |
 | Anything else | That's the system's reason, a drive that has gone away for example |
 
 If they're yours and you don't need them, delete the copy, and the one called `.config.sshcfg.base-` with the same
@@ -577,9 +577,9 @@ neither touches it. If you're not sure, look at the files in another window firs
 
 ### Nothing happens when I press a key
 
-- `The keys are small letters, except K. Is Caps Lock on?` Keys are case-sensitive: `k` moves up, `K` shows your keys.
+- `The keys are small letters, except K in the host list. Is Caps Lock on?` Keys are case-sensitive: `k` moves up, `K` shows your keys.
   Turn Caps Lock off, or type exactly what the screen shows.
-- `Terminal too small, needs 60x10`: keys do nothing until the window is bigger.
+- `Terminal too small, needs 60x10`: only `Ctrl-C` works until the window is bigger.
 - You're typing a filter. Letters go into it then. `Tab` keeps the filter and gives you the keys back, `Esc` clears it.
 - Another box is open. The bottom of the screen says which keys work now, and `Esc` goes back.
 - `This is a Match block, and sshcfg doesn't change those.` or `This file is read-only here.`: see [This file is
@@ -606,7 +606,7 @@ To turn the mouse off, press `,` in the host list and `Enter` on `Mouse`. `sshcf
 | What happens | Why, and what to do |
 |---|---|
 | A paste does nothing | Pasted text only goes into a text field. Press `a`, or `Enter` on a setting, then paste |
-| Only the first line arrives | No field takes more than one line |
+| Only the first line arrives | No field takes more than one line. A command split with `\` at the end of its lines counts as one |
 | Pasted text runs as keys | The terminal doesn't mark pastes (bracketed paste). Most do, so check its settings. Until then only paste into a field, and look at `h` for what changed. `u` undoes it |
 | `c` under `w` copied nothing | sshcfg sends the command to the terminal's clipboard and can't tell if that worked. Some terminals ignore it or have to be told to allow it. Select the command by hand |
 | `This terminal has no clipboard. Select the command above to copy it.` | The Linux console, for example. There's nothing to turn on |

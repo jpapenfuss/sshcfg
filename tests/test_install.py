@@ -473,6 +473,12 @@ class PickTests(InstallCase):
         """The public key as ssh-keygen gets it from the private one. An old one leaves out the comment."""
         return subprocess.run(["ssh-keygen", "-y", "-f", self.key], capture_output=True, text=True, check=True).stdout
 
+    def test_other_key_asks_even_if_theres_just_one(self):
+        t = self.begin("Host plain\n  HostName 10.0.0.5\n")
+        t.send("y", "Install a key on plain")
+        t.send("o", "Which key?")
+        self.assertIn("New key", t.redraw())
+
     def test_missing_pub_is_only_written_after_asking(self):
         os.unlink(self.key + ".pub")
         t = self.begin()

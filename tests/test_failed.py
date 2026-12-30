@@ -687,7 +687,7 @@ class HostKeyTests(FailedCase):
     def test_forget(self):
         t = self.open()
         t.wait_for("Forget the old key of web1?")
-        for part in ("line 2: ED25519 SHA256:", "also for friend", "my known.old", PRINT[:30]):
+        for part in ("line 2: ED25519 SHA256:", "also saved for friend", "my known.old", PRINT[:30]):
             self.assertIn(part, t.redraw())
         self.assertEqual(self.read("my known"), self.before)
         t.send("f", "Forgotten")

@@ -95,9 +95,9 @@ class IgnoredTests(Case):
         self.assertEqual(m.odd_character("a-b"), "")
 
     def test_what_it_says_about_such_a_name(self):
-        self.assertEqual(m.name_refused("a,b"), "ssh refuses to connect to a name with a comma in it. Rename a,b with e.")
-        self.assertEqual(m.name_refused("-a"), "ssh refuses to connect to a name that starts with -. Rename -a with e.")
-        self.assertEqual(m.name_refused("a b"), "ssh refuses to connect to a name with a space in it. Rename a b with e.")
+        self.assertEqual(m.name_refused("a,b"), "ssh refuses to connect to a name with a comma in it. Rename a,b with e in the host list.")
+        self.assertEqual(m.name_refused("-a"), "ssh refuses to connect to a name that starts with -. Rename -a with e in the host list.")
+        self.assertEqual(m.name_refused("a b"), "ssh refuses to connect to a name with a space in it. Rename a b with e in the host list.")
         self.assertEqual(self.one("Host -a\n  Port 5\n").what, "has - at the start of its alias")
         self.none("Host a-b\n  Port 5\n")
 
@@ -865,7 +865,7 @@ class ScreenTests(EditCase):
     @since(9, 6)
     def test_nor_to_one_that_starts_with_a_dash(self):
         t = self.start("Host -web1\n  HostName 10.0.0.2\n")
-        t.send("\r", "ssh refuses to connect to a name that starts with -. Rename -web1 with e.")
+        t.send("\r", "ssh refuses to connect to a name that starts with -. Rename -web1 with e in the host list.")
 
     def test_jumping_through_itself(self):
         t = self.edit("a", "Host a\n  User x\n")
