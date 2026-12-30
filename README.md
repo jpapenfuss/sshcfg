@@ -536,6 +536,8 @@ Several people or machines can use the same config, on a shared server or a netw
 
 While it's there, others can look around and connect, and sshcfg tells them who is editing. It renews the file every 30 seconds. After about two minutes without that, it asks the next one who wants to edit whether to take over. If your machine was only asleep, your edits are still there when it wakes up, but you can't save them until the other one is done.
 
+Some network drives give every file to one user, like NFS with `all_squash`. ssh then refuses `~/.ssh/config` and included files there with `Bad owner or permissions`, because they aren't yours. It takes a config like that only with `-F`, and so does sshcfg.
+
 Other editors don't know about this file. If one of those changes the config, [sshcfg notices that too](#if-something-else-edits-the-config).
 
 ### Match exec
