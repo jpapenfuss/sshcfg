@@ -72,9 +72,9 @@ class PlaceTests(unittest.TestCase):
     def test_and_that_in_no_time(self):
         d = doc("".join(f"Host h{n}\n  Port 1\n\n" for n in range(20000)))
         plan = m.MovePlan(d, {1})
-        start = time.monotonic()
+        start = time.process_time()
         self.assertEqual(plan.end_of(-1), 19999)
-        self.assertLess(time.monotonic() - start, 1)
+        self.assertLess(time.process_time() - start, 1)
 
 
 class HeadingTests(unittest.TestCase):

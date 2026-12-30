@@ -318,9 +318,9 @@ class HistoryTests(unittest.TestCase):
         lines = "".join(f"ls -l /tmp/{i}\nssh u@h{i}\n" for i in range(20000))
         for first in ("ls", "echo 'open", "cat <<X"):
             self.put(".bash_history", f"#1700000000\n{first}\n{lines}")
-            start = time.monotonic()
+            start = time.process_time()
             self.assertGreater(len(self.texts()), 19900)
-            self.assertLess(time.monotonic() - start, 20)  # hours, when every ssh line looked at all before it
+            self.assertLess(time.process_time() - start, 20)  # hours, when every ssh line looked at all before it
 
     def test_bash_commands_with_ssh_inside(self):
         for text in ("cat <<X\nssh a@no\nX", "echo 'one\nssh a@no\n'", "for i in 1 2; do\nssh a@no\ndone", "go() {\nssh a@no\n}",

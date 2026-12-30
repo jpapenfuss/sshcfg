@@ -531,11 +531,11 @@ class FormTests(EditCase):
         app = m.App.__new__(m.App)
         app.doc, app.sources = d, []
         block = d.blocks()[-1]
-        start = time.perf_counter()
+        start = time.process_time()
         s = app.forward_scene(block.index, "a")
         for value in m.get_values(block, "localforward"):
             m.forward_trouble(m.read_forward("localforward", value), s)
-        self.assertLess(time.perf_counter() - start, 0.25)  # about 20 ms, but others may keep the machine busy
+        self.assertLess(time.process_time() - start, 0.25)  # about 20 ms
         self.assertEqual(len(s.uses), 1010)
 
 

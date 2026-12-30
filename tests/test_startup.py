@@ -3,8 +3,8 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
-import time
 import unittest
+from itertools import accumulate
 from typing import Any
 from unittest import mock
 
@@ -28,6 +28,8 @@ done
 exec {real} "$@"
 """
 
+OVERLAP = 'echo + >> "$0.calls"\nsleep 0.2\necho - >> "$0.calls"\n'  # see at_once()
+
 
 class StartupCase(unittest.TestCase):
     def setUp(self):
@@ -43,9 +45,13 @@ class StartupCase(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def calls(self) -> list[str]:
-        with open(os.path.join(self.bin, "ssh.calls")) as f:
+    def calls(self, program: str = "ssh") -> list[str]:
+        with open(os.path.join(self.bin, program + ".calls")) as f:
             return f.read().splitlines()
+
+    def at_once(self, program: str = "ssh") -> int:
+        """The most of them that ran side by side. For a script that's OVERLAP."""
+        return max(accumulate(1 if c == "+" else -1 for c in self.calls(program)))
 
 
 class HarnessTests(StartupCase):
@@ -90,10 +96,9 @@ class UnsupportedTests(StartupCase):
 
     def test_hung_ssh_costs_one_timeout(self):
         self.ssh("exec sleep 5\n")
-        start = time.monotonic()
-        with mock.patch.object(m, "SSH_TIMEOUT", 0.3):
+        with mock.patch.object(m, "SSH_TIMEOUT", 0.3), mock.patch.object(m, "_ssh_g", wraps=m._ssh_g) as asked:
             self.assertEqual(m.unsupported(m.FIELDS), set())
-        self.assertLess(time.monotonic() - start, 2)
+        self.assertEqual(len(asked.call_args_list), 1)
 
 
 class CheckConfigTests(StartupCase):
@@ -124,10 +129,9 @@ class CheckConfigTests(StartupCase):
         self.assertEqual(hosts(same + "Match user x\n  Port 1\n"), 20)
 
     def test_hosts_overlap(self):
-        self.ssh("sleep 0.2\n")
-        start = time.monotonic()
+        self.ssh(OVERLAP)
         self.assertEqual(self.check(), [])
-        self.assertLess(time.monotonic() - start, 3)  # 5s one by one
+        self.assertGreater(self.at_once(), 1)
 
     def test_errors_come_in_file_order(self):
         # h3 fails last but comes first
@@ -145,10 +149,10 @@ class CheckConfigTests(StartupCase):
 
     def test_all_hung_costs_one_timeout(self):
         self.ssh('case "$*" in *sshcfg-check) exit 0;; esac\nexec sleep 5\n')
-        start = time.monotonic()
-        with mock.patch.object(m, "SSH_TIMEOUT", 0.5), self.assertRaises(m.NotChecked):
+        with mock.patch.object(m, "SSH_TIMEOUT", 0.5), mock.patch.object(m, "_judge", wraps=m._judge) as asked, \
+                self.assertRaises(m.NotChecked):
             self.check()
-        self.assertLess(time.monotonic() - start, 2)
+        self.assertLessEqual(len(asked.call_args_list), 1 + m.AT_ONCE)  # the first look, then one batch
 
 
 class BigConfigTests(AppCase):
@@ -206,14 +210,13 @@ class ManyKeysTests(StartupCase):
     def test_fingerprints_overlap_and_stay_with_their_key(self):
         self.ssh("")
         os.symlink(STUB, os.path.join(self.bin, "ssh-keygen"))
-        write(os.path.join(self.bin, "ssh-keygen.sh"), 'sleep 0.2\necho "256 $(cat "$2") me (ED25519)"\n')
+        write(os.path.join(self.bin, "ssh-keygen.sh"), OVERLAP + 'echo "256 $(cat "$2") me (ED25519)"\n')
         names = [f"k{i:02}" for i in range(16)]
         for name in names:
             write(os.path.join(self.dir, "keys", name), "-----BEGIN OPENSSH PRIVATE KEY-----\n")
             write(os.path.join(self.dir, "keys", name + ".pub"), f"print-{name}")
-        start = time.monotonic()
         keys = m.find_keys(os.path.join(self.dir, "keys"))
-        self.assertLess(time.monotonic() - start, 2.5)  # 3.2s one by one
+        self.assertGreater(self.at_once("ssh-keygen"), 1)
         self.assertEqual([(k.name, k.info) for k in keys], [(n, f"ED25519 print-{n}") for n in names])
 
 

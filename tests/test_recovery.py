@@ -158,10 +158,10 @@ class MergeTests(unittest.TestCase):
 
     def test_many_hosts_and_wildcards_stay_quick(self):
         base = "".join(f"Host h{n}\n  Port 1\n" for n in range(1500)) + "".join(f"Host *.d{n}\n  Port 2\n" for n in range(80))
-        start = time.monotonic()
+        start = time.process_time()
         self.both(base, base.replace("Host h5\n  Port 1", "Host h5\n  Port 3"), base + "Host z\n",
                   base.replace("Host h5\n  Port 1", "Host h5\n  Port 3") + "Host z\n")
-        self.assertLess(time.monotonic() - start, 5)
+        self.assertLess(time.process_time() - start, 5)
 
     def test_same_heading_twice(self):
         base = "Host z\n\n#### WEB ####\nHost a\n"

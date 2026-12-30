@@ -166,10 +166,10 @@ class QuotingTests(unittest.TestCase):
     def test_diff_of_many_changes_is_quick(self):
         d = doc("".join(f"Host h{n}\n  Port 1\n\n" for n in range(3000)))
         new = [m.parse_line("  Port 2\n") if ln.key == "port" else ln for ln in d.lines]
-        start = time.monotonic()
+        start = time.process_time()
         went, came = m.line_diff(d.lines, new)
         self.assertEqual((len(went), len(came)), (3000, 3000))
-        self.assertLess(time.monotonic() - start, 1)
+        self.assertLess(time.process_time() - start, 1)
 
     def test_diff_of_a_move(self):
         d = doc("Host a\n  Port 1\nHost b\n  Port 2\n")
