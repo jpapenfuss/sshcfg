@@ -128,9 +128,12 @@ class MergeTests(unittest.TestCase):
         def config(skip: int = 0) -> str:
             return "".join(f"Host h{n}\n  Port 1\n\n" for n in range(3000) if n < 10 or n % 3 >= skip) + "Host *\n  User x\n"
         mine = config().replace("Host h5\n  Port 1", "Host h5\n  ProxyCommand ssh -W %h:%p h7")
-        start = time.process_time()
-        self.both(config(), mine, config(1), config(1).replace("Host h5\n  Port 1", "Host h5\n  ProxyCommand ssh -W %h:%p h7"))
-        self.assertLess(time.process_time() - start, 3)
+        took = []
+        for theirs in (config().replace("Host h2000\n  Port 1\n\n", ""), config(1)):  # one gone, then a thousand
+            start = time.process_time()
+            self.both(config(), mine, theirs, theirs.replace("Host h5\n  Port 1", "Host h5\n  ProxyCommand ssh -W %h:%p h7"))
+            took.append(time.process_time() - start)
+        self.assertLess(took[1], took[0] * 10)  # really about 3, and 25 the old way. In seconds a slow machine looks like the bug
         self.clash(config(), mine.replace("h7\n", "h12\n"), config(1), "h12")
 
     def test_deleted_and_moved(self):
