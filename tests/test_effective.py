@@ -310,7 +310,7 @@ class ViewTests(EditCase):
     def open(self, text: str = BASE, host: str = "web1", **env: str) -> Tui:
         """On the screen with what ssh will do for host."""
         t = self.start(text, **env)
-        self.pick(t, host, "V")
+        self.pick(t, host, "v")
         return t
 
     def row(self, t: Tui, label: str) -> str | None:
@@ -322,7 +322,7 @@ class ViewTests(EditCase):
         write(os.path.join(self.ssh_dir, "id_work"), "x")
         t = self.start(BASE, SSH_AUTH_SOCK="")
         t.resize(40, 110)
-        t.send("V", self.SEEN)
+        t.send("v", self.SEEN)
         self.assertRegex(self.row(t, "Command"), rf"^>? ?Command ssh -F {re.escape(self.config[:20])}")
         self.assertEqual(self.row(t, "Address"), "Address 10.0.0.5 from Host web1, line 2")
         self.assertEqual(self.row(t, "User"), "User deploy from Host web1, line 3")
@@ -341,13 +341,13 @@ class ViewTests(EditCase):
                  "sed 's/^compression yes$/compression UNKNOWN/' \"$HOME/said\"; exit $got\n")
         t = self.start(BASE)
         t.resize(40, 110)
-        t.send("V", self.SEEN)
+        t.send("v", self.SEEN)
         self.assertEqual(self.row(t, "Compress"), "Compress traffic yes from Defaults, line 16")
 
     def test_whole_command(self):
         t = self.open()
         t.wait_for(self.SEEN)
-        t.send("\r", "C close")
+        t.send("\r", "c close")
         inside = "".join(ln.strip()[1:-1].strip() for ln in t.lines() if ln.strip()[:1] in "│|" and ln.strip())
         self.assertIn(f"-F{self.config}--web1", inside.replace(" ", ""))
         t.send("\x1b", "Tab section")
@@ -355,7 +355,7 @@ class ViewTests(EditCase):
     def test_back_to_the_same_row(self):
         t = self.open(host="bastion")
         t.wait_for(self.SEEN)
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertIn("> bastion", t.redraw())
         t.send("e", "Esc back")
         self.pick(t, "Compress traffic")  # sets it, so there's something unsaved
@@ -364,7 +364,7 @@ class ViewTests(EditCase):
         self.assertIn("unsaved changes. Connecting uses the saved file", t.screen())
         self.assertIn("from Host bastion, line 11", self.row(t, "Compress") or t.screen())
         t.send("\x1b", "Enter change")
-        self.assertEqual(t.redraw().replace(" U brings it back.", ""), before)
+        self.assertEqual(t.redraw().replace(" u brings it back.", ""), before)
         self.assertEqual(self.text(), BASE)
         self.assertEqual(len(self.temps()), 1)
 
@@ -373,7 +373,7 @@ class ViewTests(EditCase):
         t = self.open(f"Include {inc}\n" + BASE, "db1")
         t.wait_for(self.SEEN)
         self.assertEqual(self.row(t, "Address"), "Address 10.0.0.9 from ~/work, line 2")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("e", "~/work > db1")
         t.send("v", self.SEEN)
 
@@ -386,15 +386,15 @@ class ViewTests(EditCase):
         t.wait_for("> foo.x, " + self.SEEN)
         self.assertEqual(self.row(t, "User"), "User u from Host *.x, line 13")
         self.assertEqual(self.row(t, "Address"), "Address foo.x the name itself, no address is set")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("v\r", "> foo.x, " + self.SEEN)  # remembers it
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("v", "What would ssh")
         self.type(t, "foo.y")
         t.wait_for("foo.y doesn't match *.x")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("v", "What would ssh")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertIn("> *.x", t.redraw())
 
     def test_empty_config(self):
@@ -420,7 +420,7 @@ class ViewTests(EditCase):
     def test_unchecked(self):
         marker = os.path.join(self.home, "marker")
         t = self.start(BASE + f'Match exec "touch {marker}"\n', "[y/N]")
-        t.send("n\r", "Q quit")
+        t.send("n\r", "q quit")
         t.send("v", "Can't show what ssh would do")
         self.assertIn("checking is off", t.redraw())
         self.assertFalse(os.path.exists(marker))
@@ -439,7 +439,7 @@ class ViewTests(EditCase):
         t.wait_for(self.SEEN)
         t.send("/loglev\r", "> loglevel")
         t.send("/zzz", "no match")
-        t.send("\r\x1b", "Q quit")
+        t.send("\r\x1b", "q quit")
 
     def test_keys_off(self):
         t = self.open("Host web1\n  PubkeyAuthentication no\n")
@@ -459,7 +459,7 @@ class ViewTests(EditCase):
         for env in ({}, {"TERM": "xterm-256color"}, {"TERM": "xterm-256color", "NO_COLOR": "1"}):
             t = self.start("Host web1\n  IdentityFile ~/.ssh/id_gone\n  IdentityFile ~/.ssh/id_half\n", **env)
             t.resize(40, 110)
-            t.send("V", self.SEEN)
+            t.send("v", self.SEEN)
             self.pick(t, "Key 1", "")
             self.assertEqual(self.row(t, "Key 1"), "Key 1 ~/.ssh/id_gone not found from Host web1, line 2")
             self.assertIn("ssh skips it because the file isn't there.", t.screen(), env)
@@ -474,7 +474,7 @@ class ViewTests(EditCase):
         t = self.start('Host web1\n  "Compression" yes\n  "TCPKeepAlive" no\n\nHost web2\n  HostName x\n')
         t.resize(60, 110)
         for host, lines in (("web1", ("line 2", "line 3")), ("web2", ("", ""))):
-            self.pick(t, host, "V")
+            self.pick(t, host, "v")
             t.wait_for(f"{host}, {self.SEEN}")
             self.pick(t, "Compress traffic", "")
             self.assertIn(m.FIELD["compression"].help[:40], t.screen())
@@ -484,7 +484,7 @@ class ViewTests(EditCase):
             self.assertIn("── TCPKeepAlive ──", t.screen())
             self.assertNotIn("sshcfg doesn't know", t.screen())
             self.assertIn(lines[1], self.row(t, "TCPKeepAlive"))
-            t.send("\x1b", "Q quit")
+            t.send("\x1b", "q quit")
 
     def test_lookup_set_in_a_match_block(self):
         t = self.open("Host web1\n  HostName 10.0.0.5\n\nMatch all\n  CanonicalizeHostname yes\n")

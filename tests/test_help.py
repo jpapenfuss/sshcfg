@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import signal
+import string
 import subprocess
 import sys
 import tempfile
@@ -161,6 +162,7 @@ NAMES = {"Enter": m.ENTER, "Esc": ("\x1b",), "Space": (" ",), "Tab": ("\t",), "S
          "Up": (curses.KEY_UP,), "Down": (curses.KEY_DOWN,), "PgUp": (curses.KEY_PPAGE,),
          "PgDn": (curses.KEY_NPAGE,), "Home": (curses.KEY_HOME,), "End": (curses.KEY_END,),
          "Backspace": m.BACKSPACE}
+CAPITALS: set[str | int] = set(string.ascii_uppercase)
 EVERY_KEY = [chr(n) for n in range(1, 128)] + sorted(
     {v for k, v in vars(curses).items() if k.startswith("KEY_")} - {curses.KEY_RESIZE, curses.KEY_MOUSE})
 
@@ -172,12 +174,34 @@ def codes(name: str) -> set[str | int]:
     if name.startswith("Ctrl-"):
         return {chr(ord(name[5]) & 31)}
     assert len(name) == 1, f"no idea what key {name!r} is"
-    return {name, name.lower()}  # a capital means either case
+    return {name}
 
 
 def listed(*screens: str) -> set[str | int]:
     """What the terminal sends for every key KEYS has for these screens."""
     return {c for b in m.KEYS if b.screen in screens for name in b.keys.split(", ") for c in codes(name)}
+
+
+class CaseTests(EditCase):
+    """What's on screen is what to press, and a capital is another key."""
+
+    def test_k_and_shift_k(self):
+        t = self.start("Host a\nHost b\n")
+        t.send("j", "> b")
+        t.send("k", "> a")
+        t.send("K", "Keys")
+
+    def test_capitals_do_nothing(self):
+        t = self.start("Host a\nHost b\n")
+        for key in "DQS":
+            t.send(key, "Is Caps Lock on?")
+            t.send("j")
+            t.wait_for("q quit")
+        t.send("d", "y delete")
+        t.send("YN")
+        self.assertIn("y delete", t.redraw())
+        t.send("n", "q quit")
+        self.assertIn("> b", t.redraw())
 
 
 class TableTests(KeyCase):
@@ -193,7 +217,9 @@ class TableTests(KeyCase):
         self.assertEqual(sorted(map(repr, table - works)), [], "these are in KEYS but do nothing")
 
     def test_list(self):
-        self.same(self.working(self.MIDDLE, "/h\t" + self.MIDDLE), listed("any", "list"))
+        works = self.working(self.MIDDLE, "/h\t" + self.MIDDLE)
+        self.same(works - CAPITALS, listed("any", "list") - CAPITALS)
+        self.assertLessEqual(CAPITALS, works, "K, and a word about Caps Lock for the others")
 
     def test_form(self):
         self.same(self.working(self.FORM, self.MIDDLE + "e/key\r"), listed("any", "form", "edit"))
@@ -236,7 +262,7 @@ class TableTests(KeyCase):
 
 
 class FooterTests(KeyCase):
-    LIST = "Enter connect  E edit  A add  C copy  D delete  G defaults  / filter  Q quit"
+    LIST = "Enter connect  e edit  a add  c copy  d delete  g defaults  / filter  q quit"
 
     def foot(self, keys: Iterable[str | int], rows: int = 1, **kwargs: Any) -> str:
         """The bottom rows of the screen after these keys."""
@@ -247,11 +273,11 @@ class FooterTests(KeyCase):
         for keys, want in (
                 ("", self.LIST),
                 ("/h", "Enter connect  Tab keep filter  Esc clear"),
-                ("/h\t", "Enter connect  E edit  A add  C copy  D delete  / filter  Esc show all  Q quit"),
-                ("cn\r\x1b", "Enter connect  E edit  A add  D delete  / filter  U undo  S save  Q quit"),
-                ("e", "Enter change  X unset  U undo  / find  Tab section  S save  Esc back"),
+                ("/h\t", "Enter connect  e edit  a add  c copy  d delete  / filter  Esc show all  q quit"),
+                ("cn\r\x1b", "Enter connect  e edit  a add  d delete  / filter  u undo  s save  q quit"),
+                ("e", "Enter change  x unset  u undo  / find  Tab section  s save  Esc back"),
                 ("e/x", "Enter done  Ctrl-U clear"),
-                ("e/x\r", "Enter change  X unset  U undo  / find  N next  Tab section  S save  Esc back")):
+                ("e/x\r", "Enter change  x unset  u undo  / find  n next  Tab section  s save  Esc back")):
             with self.subTest(keys):
                 rows = 1 if len(want) <= 77 else 2
                 self.assertEqual(self.foot(keys, rows), want)
@@ -259,7 +285,7 @@ class FooterTests(KeyCase):
     def test_nothing_goes_missing_when_it_wraps(self):
         self.assertEqual(self.foot("", 2, size=(24, 60)), self.LIST)
         self.assertEqual(self.foot("cn\r\x1b", 2, size=(24, 60)),
-                         self.LIST.replace("Q quit", "U undo  S save  Q quit"))
+                         self.LIST.replace("q quit", "u undo  s save  q quit"))
 
     def test_read_only(self):
         text = f"Include {write(os.path.join(self.dir, 'inc'), MANY, 0o400)}\n"
@@ -316,7 +342,7 @@ class HelpTests(EditCase):
     def test_typable_everywhere(self):
         t = self.start()
         t.send("/?", "Filter: ?")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("e", "Esc back")
         t.send("/?", "Find: ?")
         t.send("\x1b", "Esc back")
@@ -326,7 +352,7 @@ class HelpTests(EditCase):
         self.pick(t, "Alias")
         self.type(t, "web1 w?")
         t.wait_for("> Alias web1 w?")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
     def test_typable_in_a_picker(self):
         t = self.start("".join(f"Host h{n}\n" for n in range(12)))

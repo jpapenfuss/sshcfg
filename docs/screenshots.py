@@ -255,7 +255,7 @@ def once(s: Stage) -> None:
 
 def why(s: Stage) -> None:
     t = s.start(21, WHY="1", SSH_ASKPASS="/x")
-    s.go("web1", "\r", "W to find out why")
+    s.go("web1", "\r", "w to find out why")
     t.send("w", "Find out why?")
     t.send("y", "What to try")
 

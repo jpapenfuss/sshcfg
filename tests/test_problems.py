@@ -95,9 +95,9 @@ class IgnoredTests(Case):
         self.assertEqual(m.odd_character("a-b"), "")
 
     def test_what_it_says_about_such_a_name(self):
-        self.assertEqual(m.name_refused("a,b"), "ssh refuses to connect to a name with a comma in it. Rename a,b with E.")
-        self.assertEqual(m.name_refused("-a"), "ssh refuses to connect to a name that starts with -. Rename -a with E.")
-        self.assertEqual(m.name_refused("a b"), "ssh refuses to connect to a name with a space in it. Rename a b with E.")
+        self.assertEqual(m.name_refused("a,b"), "ssh refuses to connect to a name with a comma in it. Rename a,b with e.")
+        self.assertEqual(m.name_refused("-a"), "ssh refuses to connect to a name that starts with -. Rename -a with e.")
+        self.assertEqual(m.name_refused("a b"), "ssh refuses to connect to a name with a space in it. Rename a b with e.")
         self.assertEqual(self.one("Host -a\n  Port 5\n").what, "has - at the start of its alias")
         self.none("Host a-b\n  Port 5\n")
 
@@ -618,7 +618,7 @@ class LookTests(Case):
                 app.show_problems()
             return look.call_count
         self.assertEqual(looks(), 1)
-        self.assertEqual(looks("x", "?", m.curses.KEY_RESIZE, "f", "j"), 1)  # that one has no fix, so F only says so
+        self.assertEqual(looks("x", "?", m.curses.KEY_RESIZE, "f", "j"), 1)  # that one has no fix, so f only says so
         for key in ("s", "u", m.REDO, "\r", " "):
             self.assertEqual(looks("x", key, "x"), 2, key)
 
@@ -762,17 +762,17 @@ Host web2
 class ScreenTests(EditCase):
     def test_count_open_fix_undo(self):
         t = self.start(CONFIG)
-        t.wait_for("2 problems, 1 thing worth a look. Press P")
+        t.wait_for("2 problems, 1 thing worth a look. Press p")
         t.send("p", "Doesn't work")
         t.wait_for("Worth a look")
         self.pick(t, "web2 Address bob@", "f")
-        t.wait_for("U undoes it")
+        t.wait_for("u undoes it")
         self.assertNotIn("Address bob@", t.redraw())
         t.send("u", "Undid:")
         t.wait_for("web2 Address bob@")
         self.pick(t, "web1 User deploy is ignored", "f")
-        t.wait_for("U undoes it")
-        t.send("\x1b", "Q quit")
+        t.wait_for("u undoes it")
+        t.send("\x1b", "q quit")
         self.save(t)
         self.assertEqual(self.text(), CONFIG.replace("Host *\n  User top\n\n", "") + "\nHost *\n  User top\n")
 
@@ -785,13 +785,13 @@ class ScreenTests(EditCase):
 
     def test_enter_goes_to_the_setting(self):
         t = self.start(CONFIG)
-        t.send("P", "Doesn't work")
+        t.send("p", "Doesn't work")
         self.pick(t, "web2 jumps through nope")
         t.wait_for("> Jump through nope")
-        t.send("x", "U brings it back")
+        t.send("x", "u brings it back")
         t.send("\x1b", "Enter go to it")
         self.assertNotIn("nope", t.redraw())
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
     def test_choose_between_several(self):
         t = self.start("Port 5\nHost a\n  Port 6\nHost b\n  Port 7\n")
@@ -816,10 +816,10 @@ class ScreenTests(EditCase):
 
     def test_nothing_wrong(self):
         t = self.start("Host a\n  Port 5\n")
-        self.assertNotIn("Press P", t.redraw())
+        self.assertNotIn("Press p", t.redraw())
         t.send("p", "No problems found.")
         t.send("\rf")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
     def test_what_ssh_rejects_comes_first(self):
         t = self.edit("web1", CONFIG)
@@ -827,7 +827,7 @@ class ScreenTests(EditCase):
         self.type(t, "bad")
         t.wait_for("ssh doesn't accept this")
         t.send("a")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("p", "ssh rejects this")
         self.assertRegex(t.redraw(), r"> web1 .*Port bad")
         t.send("\r", "> Port bad")
@@ -835,22 +835,22 @@ class ScreenTests(EditCase):
     def test_name_ssh_would_refuse(self):
         t = self.start("Host a,b\n  Port 5\n")
         t.send("p", "has a comma in its alias")
-        t.send("f", "Replaced the commas. U undoes it.")
-        t.send("\x1b", "Q quit")
+        t.send("f", "Replaced the commas. u undoes it.")
+        t.send("\x1b", "q quit")
         self.save(t)
         self.assertEqual(self.text(), "Host a b\n  Port 5\n")
 
     def test_a_name_ssh_refuses(self):
         t = self.start("Host web1\n  HostName 10.0.0.1\nHost R&D\n  HostName 10.0.0.2\n")
         t.send("p", "has & in its alias")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("je", "> Alias")
         self.pick(t, "Address")
         t.wait_for("Enter accept")
         self.type(t, "10.0.0.23")
         t.wait_for("Address 10.0.0.23")
         self.assertNotIn("doesn't accept", t.screen())
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.save(t)
         self.assertIn("10.0.0.23", self.text())
 
@@ -859,12 +859,12 @@ class ScreenTests(EditCase):
         t = self.start("Host R&D\n  HostName 10.0.0.2\n")
         for key in "\rwv":
             t.send(key, "ssh refuses to connect to a name with & in it. Rename R&D")
-            t.send("\x1b", "Q quit")
+            t.send("\x1b", "q quit")
 
     @since(9, 6)
     def test_nor_to_one_that_starts_with_a_dash(self):
         t = self.start("Host -web1\n  HostName 10.0.0.2\n")
-        t.send("\r", "ssh refuses to connect to a name that starts with -. Rename -web1 with E.")
+        t.send("\r", "ssh refuses to connect to a name that starts with -. Rename -web1 with e.")
 
     def test_jumping_through_itself(self):
         t = self.edit("a", "Host a\n  User x\n")
@@ -873,13 +873,13 @@ class ScreenTests(EditCase):
         t.send("\r", "Enter accept")
         self.type(t, "a")
         t.wait_for("ssh can't connect like that: a jumps through itself")
-        t.send("\x1b", "1 problem. Press P")
+        t.send("\x1b", "1 problem. Press p")
         t.send("s", "Save these changes?")  # only that host is out of reach, that's no reason to block the rest
-        t.send("n", "Q quit")
+        t.send("n", "q quit")
         t.send("p", "a jumps through itself")
         self.pick(t, "a jumps through itself")
         t.wait_for("> Jump through a")
-        t.send("x", "U brings it back")
+        t.send("x", "u brings it back")
         t.send("\x1b", "No problems found.")
 
     def test_small_and_ascii(self):
@@ -888,7 +888,7 @@ class ScreenTests(EditCase):
         t.send("p", "Doesn't work")
         for line in t.lines():
             self.assertLess(len(line), 60)
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
 
 class MoveDefaultsTests(unittest.TestCase):

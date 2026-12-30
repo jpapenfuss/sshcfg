@@ -52,13 +52,13 @@ Developed on macOS with OpenSSH 10.2, and tested on Ubuntu 24.04 with real login
 
 ## Your first server
 
-1. Press `A` and make up a short name, the alias. `web1`, say.
+1. Press `a` and make up a short name, the alias. `web1`, say.
 2. Press `Enter` on `Address` and type or paste what you give ssh now, like `deploy@10.0.0.5` or `ssh -p 2222 deploy@10.0.0.5`. It offers to split that into address, user and port.
 3. If you log in with a key, press `Enter` on `Private keys` and pick it. Keys in `~/.ssh` are listed, for others enter the path. `New key...` makes one.
-4. `Esc` goes back to the list. `S` shows what will change and `Y` saves it. `Enter` connects, and you're back in the list when you log out. A session that ends by itself right away, like GitHub's hello, stays on screen until you press a key. If it doesn't connect, `W` finds out why.
-5. With a new key, press `Y` to put it on the server. After that it won't ask for your password anymore.
+4. `Esc` goes back to the list. `s` shows what will change and `y` saves it. `Enter` connects, and you're back in the list when you log out. A session that ends by itself right away, like GitHub's hello, stays on screen until you press a key. If it doesn't connect, `w` finds out why.
+5. With a new key, press `y` to put it on the server. After that it won't ask for your password anymore.
 
-Already have a command that works? Press `A` and [paste all of it](#hosts-from-commands-you-already-use).
+Already have a command that works? Press `a` and [paste all of it](#hosts-from-commands-you-already-use).
 
 To reach a server through another one, add both, then set `Jump through` on the one you can't reach directly.
 
@@ -66,52 +66,52 @@ If a server says `Too many authentication failures`, ssh tried too many wrong ke
 
 ## Keyboard
 
-The footer shows the main ones, `?` shows all of them and what the marks mean. Letters work in either case, except `K`, and arrows or `j`/`k` move.
+The footer shows the main ones, `?` shows all of them and what the marks mean. Capitals and small letters are different keys: `k` moves up, `K` shows your keys. Arrows or `j`/`k` move.
 
 | Host list | |
 |---|---|
 | `Enter` | Connect |
-| `E` | Edit |
-| `A` | Add a host |
-| `I` | Find hosts in your shell history |
-| `C` | Copy a host under a new alias |
-| `D` | Delete |
+| `e` | Edit |
+| `a` | Add a host |
+| `i` | Find hosts in your shell history |
+| `c` | Copy a host under a new alias |
+| `d` | Delete |
 | `Space` | Mark or unmark the host and move down |
 | `*` | Mark every host the filter shows, or unmark them if they all are |
-| `E`, `D` with hosts marked | Change a setting on all of them, delete them |
+| `e`, `d` with hosts marked | Change a setting on all of them, delete them |
 | `Esc` | Unmark everything, then clear the filter |
-| `G` | Edit the defaults (`Host *`) |
-| `V` | See what ssh will really do for this host |
-| `T` | Test if you can log in, on the marked hosts if there are any |
-| `W` | Connect another way: other user or key, one command, sftp, a forward |
-| `K` | Your keys: who uses them, and what's in your agent. Capital only, `k` moves up |
-| `Y` | Install your public key on the server, to log in without a password |
-| `M` | Move it, or the marked ones, up or down in the file, to a group or to another file |
-| `R` | Share settings between the marked hosts, or see who uses shared ones |
-| `P` | Problems: what doesn't work or may not be what you meant |
+| `g` | Edit the defaults (`Host *`) |
+| `v` | See what ssh will really do for this host |
+| `t` | Test if you can log in, on the marked hosts if there are any |
+| `w` | Connect another way: other user or key, one command, sftp, a forward |
+| `K` | Your keys: who uses them, and what's in your agent |
+| `y` | Install your public key on the server, to log in without a password |
+| `m` | Move it, or the marked ones, up or down in the file, to a group or to another file |
+| `r` | Share settings between the marked hosts, or see who uses shared ones |
+| `p` | Problems: what doesn't work or may not be what you meant |
 | `/` | [Filter](#finding-a-host) |
-| `O` | Order: as in the file, by name or recently used first |
-| `B` | Look through the backups |
-| `U`, `Ctrl-Z` | Undo |
+| `o` | Order: as in the file, by name or recently used first |
+| `b` | Look through the backups |
+| `u`, `Ctrl-Z` | Undo |
 | `Ctrl-R` | Redo |
-| `H` | Changes since the last save |
-| `S` | Save |
+| `h` | Changes since the last save |
+| `s` | Save |
 | `,` | Settings of sshcfg itself: the mouse, the order, recent hosts |
 | `?` | Help |
-| `Q` | Quit |
+| `q` | Quit |
 
 | Form | |
 |---|---|
 | `Enter` | Change the setting |
 | `Space` | Same, handy for checkboxes |
-| `X` | Unset it |
-| `/`, then `N` | Find a setting by name or description, next match |
+| `x` | Unset it |
+| `/`, then `n` | Find a setting by name or description, next match |
 | `Tab` | Next section |
-| `V` | See what ssh will really do for this host |
-| `U`, `Ctrl-Z` | Undo, back to when you opened the form |
+| `v` | See what ssh will really do for this host |
+| `u`, `Ctrl-Z` | Undo, back to when you opened the form |
 | `Ctrl-R` | Redo what you undid in this form |
-| `L` | Go to the line that wins, or where the value comes from |
-| `S` | Save |
+| `l` | Go to the line that wins, or where the value comes from |
+| `s` | Save |
 | `?` | Help |
 | `Esc` | Back to the list |
 
@@ -121,7 +121,7 @@ Until you save, the next host you edit opens at the setting you changed last. Ha
 
 ## Mouse
 
-Click a row to select it, double-click it for what `Enter` does, and scroll with the wheel. The hints at the bottom work too: click `E edit` instead of pressing `E`. In a text field a click puts the cursor there. A single click on a row never connects or changes anything.
+Click a row to select it, double-click it for what `Enter` does, and scroll with the wheel. The hints at the bottom work too: click `e edit` instead of pressing `e`. In a text field a click puts the cursor there. A single click on a row never connects or changes anything.
 
 > [!IMPORTANT]
 > **Selecting text works differently while the mouse is on.** The terminal hands clicks to sshcfg, so dragging doesn't select. Hold a key while you drag:
@@ -145,12 +145,12 @@ Click a row to select it, double-click it for what `Enter` does, and scroll with
 - `[*]` is yes, `[ ]` is no and `[-]` isn't set here. Not set isn't the same as no: ssh falls back to your defaults, then to its own.
 - `yes, from Defaults` means this host inherits the value.
 - `ignored, see line 2` means an earlier line already sets this. ssh uses the first value it finds, so yours does nothing. `ProxyJump` and `ProxyCommand` count as one setting here. The preview under the host list marks these too.
-- `L` on an ignored or inherited setting opens the block it's about, at that line. `Esc` brings you back to the same row. If several blocks add values, it asks which one.
+- `l` on an ignored or inherited setting opens the block it's about, at that line. `Esc` brings you back to the same row. If several blocks add values, it asks which one.
 - `ssh rejects this` has to be fixed before you can save.
 
 ## Hosts from commands you already use
 
-Press `A` and paste a whole command in place of an alias:
+Press `a` and paste a whole command in place of an alias:
 
 ```
 ssh -i ~/.ssh/work.pem -p 2222 -J bastion -L 8080:localhost:80 ubuntu@ec2-1-2-3-4.compute.amazonaws.com
@@ -160,7 +160,7 @@ sshcfg shows what each part becomes, suggests an alias and opens the new host. `
 
 A key without a folder, like `-i work.pem`, is looked for in the current folder and in `~/.ssh`. If it isn't there it's left out.
 
-Press `I` to find hosts in your shell history (zsh, bash, fish) that aren't in the config yet. It names the files and asks before reading them. Recent and often used ones come first. `Enter` adds one, `Space` picks several, which get the suggested aliases. Only lines that start with one of those commands count. Lines that may have a password in them are skipped, and so are ones with variables or wildcards, since only your shell knows what those meant. Nothing from your history is stored or sent, except the hosts you add.
+Press `i` to find hosts in your shell history (zsh, bash, fish) that aren't in the config yet. It names the files and asks before reading them. Recent and often used ones come first. `Enter` adds one, `Space` picks several, which get the suggested aliases. Only lines that start with one of those commands count. Lines that may have a password in them are skipped, and so are ones with variables or wildcards, since only your shell knows what those meant. Nothing from your history is stored or sent, except the hosts you add.
 
 ## Finding a host
 
@@ -174,13 +174,13 @@ With several words all of them have to match, and the first one decides the orde
 
 ### Recently used
 
-sshcfg remembers which hosts you connect to from its list, so `O` can put those on top and the preview can say when you last used one. It's in `~/.local/state/sshcfg/state.json`, and only you can read it: the alias, last use and number of uses per config. Nothing goes in your ssh config.
+sshcfg remembers which hosts you connect to from its list, so `o` can put those on top and the preview can say when you last used one. It's in `~/.local/state/sshcfg/state.json`, and only you can read it: the alias, last use and number of uses per config. Nothing goes in your ssh config.
 
-`O` also has `Forget recent hosts` and `Turn history off`, which forgets them too. Both also delete what's left of a [damaged history file](#where-sshcfg-keeps-its-files). The switch is under `,` as well.
+`o` also has `Forget recent hosts` and `Turn history off`, which forgets them too. Both also delete what's left of a [damaged history file](#where-sshcfg-keeps-its-files). The switch is under `,` as well.
 
 ## Order and groups
 
-`M` moves the highlighted host, or the marked ones, to another place in the file. The arrows move it through the list so you see where it lands, `Enter` keeps it there and `Esc` puts it back. Its note, switched-off settings and blank lines go with it. `U` undoes the whole move.
+`m` moves the highlighted host, or the marked ones, to another place in the file. The arrows move it through the list so you see where it lands, `Enter` keeps it there and `Esc` puts it back. Its note, switched-off settings and blank lines go with it. `u` undoes the whole move.
 
 For ssh the first value it finds wins, so the order can matter. The bottom of the screen says what the new place changes, like `web1: User www, was deploy`, and `Enter` asks before it makes a move like that. If a `Match` block sets the same thing, or looks at something the host sets, only ssh knows whether it applies, and sshcfg says that instead.
 
@@ -193,21 +193,21 @@ Host web1
   HostName 10.0.0.1
 ```
 
-The host list shows groups as sections, and `Tab` jumps between them. Sorted by name, hosts are sorted within their group. With recently used first, those are on top and the rest stays in its groups. `A` adds a new host to the group you're in.
+The host list shows groups as sections, and `Tab` jumps between them. Sorted by name, hosts are sorted within their group. With recently used first, those are on top and the rest stays in its groups. `a` adds a new host to the group you're in.
 
-While moving, `G` puts the hosts in another group or a new one, and `R` renames the group they're in. A new heading looks like the last one in your file, or like the one above if there's none.
+While moving, `g` puts the hosts in another group or a new one, and `r` renames the group they're in. A new heading looks like the last one in your file, or like the one above if there's none.
 
 Lines of four or more `#`, titles between dashes like `# --- work ---` and boxed titles count. A plain `# work` is a note. A heading that only repeats the alias below it belongs to that host. Long ones, and boxes with several lines of text, are left alone. `#### end of work ####` ends a group.
 
 ## Included files
 
-Hosts from `Include`d files are in the list too, below the name of their file. You edit them like the others: changes go to the file the host is in, and one `S` saves everything, with a diff for each file. `U` and `H` cover all files.
+Hosts from `Include`d files are in the list too, below the name of their file. You edit them like the others: changes go to the file the host is in, and one `s` saves everything, with a diff for each file. `u` and `h` cover all files.
 
-- `A` adds to the file of the highlighted host. If that's one another program writes, or one you can't edit, the new host goes in the config itself. `I` and `G` are always for the config itself. `C` puts the copy next to the original, in the same file.
-- `M` takes a host into another file: go past the end of the list, or press `F` to pick one. The bottom of the screen says what that changes for ssh.
+- `a` adds to the file of the highlighted host. If that's one another program writes, or one you can't edit, the new host goes in the config itself. `i` and `g` are always for the config itself. `c` puts the copy next to the original, in the same file.
+- `m` takes a host into another file: go past the end of the list, or press `f` to pick one. The bottom of the screen says what that changes for ssh.
 - Renaming a host offers to update the hosts that jump through it, in any file. Deleting one warns about them.
 - A `!bastion` on a `Host` line follows when you rename or copy `bastion`, in any file you can edit.
-- Each file has its own backups, next to it. If several have some, `B` asks which ones you want to see.
+- Each file has its own backups, next to it. If several have some, `b` asks which ones you want to see.
 
 If the first lines of a file say that a program writes it, sshcfg asks before the first edit: that program may undo your changes.
 
@@ -230,18 +230,18 @@ Switched-off settings like `#Port 2222`, headings like `#### PROD ####` and edit
 ## Changing several hosts
 
 1. Mark them with `Space`, or filter with `/`, press `Tab`, then `*`. Marked hosts have a `*` in front, and the count is above the list. Marks stay when the filter changes, so you can collect hosts from several searches.
-2. Press `E`. It's the normal form, on `User` to start with. Where the hosts differ it says how many have what, like `deploy on 7, admin on 3`, and the help at the bottom names them.
+2. Press `e`. It's the normal form, on `User` to start with. Where the hosts differ it says how many have what, like `deploy on 7, admin on 3`, and the help at the bottom names them.
 3. Change what you want. Each change goes to all the marked hosts and is one step to undo.
 
 If they have different keys, forwards or variables, it asks whether to add yours or replace theirs. A jump host is left out when you send the others through it.
 
-It asks before you start if a marked host shares its settings with one you didn't mark, since that one changes too, or if the filter hides some of them. `D` asks once, with every line that goes.
+It asks before you start if a marked host shares its settings with one you didn't mark, since that one changes too, or if the filter hides some of them. `d` asks once, with every line that goes.
 
-Marks stay until `Esc`, so you can change something else next. `Enter` still connects to the highlighted host only. With one host marked, `E` and `D` work on that one. Wildcards, the defaults and hosts in read-only files can't be marked. You can mark hosts in several files, but only `T` takes them all at once: changing, deleting, moving and sharing want them in one file.
+Marks stay until `Esc`, so you can change something else next. `Enter` still connects to the highlighted host only. With one host marked, `e` and `d` work on that one. Wildcards, the defaults and hosts in read-only files can't be marked. You can mark hosts in several files, but only `t` takes them all at once: changing, deleting, moving and sharing want them in one file.
 
 ## Settings several hosts share
 
-When five hosts have the same user and key, that can be in the file once. Mark them with `Space` and press `R`. sshcfg lists what they have in common:
+When five hosts have the same user and key, that can be in the file once. Mark them with `Space` and press `r`. sshcfg lists what they have in common:
 
 <img src="docs/screenshots/share.png" width="706" alt="What three marked hosts have in common, ticked to be shared">
 
@@ -255,11 +255,11 @@ A setting can't be shared if a host without it would get it that way, like `web3
 
 What's shared moves to one block behind the hosts and before `Defaults`. ssh takes the first value it finds, so a host's own setting still wins.
 
-**No host changes.** Before anything moves, sshcfg compares what every host in the file gets before and after, and has `ssh -G` print both versions for the hosts involved, up to 64. If anything would differ, it says for which host and doesn't do it. Otherwise you see the diff, and `U` undoes it in one step. Keys and forwards add up in order, so only the ones a host has last can be shared. If a `Match` block or an `Include` it can't follow could make a difference, that counts as a change.
+**No host changes.** Before anything moves, sshcfg compares what every host in the file gets before and after, and has `ssh -G` print both versions for the hosts involved, up to 64. If anything would differ, it says for which host and doesn't do it. Otherwise you see the diff, and `u` undoes it in one step. Keys and forwards add up in order, so only the ones a host has last can be shared. If a `Match` block or an `Include` it can't follow could make a difference, that counts as a change.
 
-`R` on a row under `Shared settings` does the reverse. Pick `Who uses ...` to see which hosts get what from there, and `Enter` writes it into those hosts and removes the block, with the same check. For a wildcard, names that aren't in your list lose the settings.
+`r` on a row under `Shared settings` does the reverse. Pick `Who uses ...` to see which hosts get what from there, and `Enter` writes it into those hosts and removes the block, with the same check. For a wildcard, names that aren't in your list lose the settings.
 
-To start with empty shared settings, press `R` with nothing marked. While you type a name or wildcard you see which hosts match. `*` is any text, also none, and `?` is exactly one character.
+To start with empty shared settings, press `r` with nothing marked. While you type a name or wildcard you see which hosts match. `*` is any text, also none, and `?` is exactly one character.
 
 If `CanonicalizeHostname` is on, ssh also goes by full names it looks up. sshcfg can't know those, so it doesn't suggest a wildcard and warns if you type one.
 
@@ -294,11 +294,11 @@ Nothing changes until you pick the last row, and a line you only looked at stays
 
 ## Problems
 
-ssh accepts a lot that can't work. When sshcfg finds some, a line above the host list says how many, and `P` lists them:
+ssh accepts a lot that can't work. When sshcfg finds some, a line above the host list says how many, and `p` lists them:
 
 <img src="docs/screenshots/problems.png" width="706" alt="The list of problems, sorted into what doesn't work and what's worth a look">
 
-The bottom of the screen says why and what to do. `Enter` goes to the setting, or asks which one if there are several. Where one fix is clearly right, `F` makes it, and for a key file that others can read that's its permissions. `U` undoes and `S` saves, as everywhere.
+The bottom of the screen says why and what to do. `Enter` goes to the setting, or asks which one if there are several. Where one fix is clearly right, `f` makes it, and for a key file that others can read that's its permissions. `u` undoes and `s` saves, as everywhere.
 
 **Doesn't work**
 
@@ -326,17 +326,17 @@ It covers the config and the included files you can edit. For files another prog
 
 ## Your keys
 
-`K` in the host list (with Shift, a small `k` moves up) shows the private keys in `~/.ssh`, plus every other key file the config names:
+`K` in the host list shows the private keys in `~/.ssh`, plus every other key file the config names:
 
 <img src="docs/screenshots/keys.png" width="706" alt="The keys screen: type, whether the agent has it, and who uses it">
 
 The bottom of the screen has the fingerprint, comment, whether there's a passphrase, and who uses the key, also through your defaults, wildcards and included files. It also says if ssh can't use a file, for example because copying it changed the line ends.
 
-- `Enter` lists the hosts that use it. Pick one to go there, or mark them all and press `E` to change them together.
-- `H` uses the key for the marked hosts, or for one you pick. If they have other keys, it asks whether to add or replace.
-- `A` adds it to your ssh-agent, or takes it out again. `ssh-add` asks for the passphrase itself, in the plain terminal.
-- `Y` installs it on a server, and `N` makes a new one.
-- `F` fixes the permissions of a key that others can read, which ssh refuses to use. `U` doesn't undo that.
+- `Enter` lists the hosts that use it. Pick one to go there, or mark them all and press `e` to change them together.
+- `h` uses the key for the marked hosts, or for one you pick. If they have other keys, it asks whether to add or replace.
+- `a` adds it to your ssh-agent, or takes it out again. `ssh-add` asks for the passphrase itself, in the plain terminal.
+- `y` installs it on a server, and `n` makes a new one.
+- `f` fixes the permissions of a key that others can read, which ssh refuses to use. `u` doesn't undo that.
 
 sshcfg never deletes, moves or renames key files. "Not used by any host" is only about this config, something else like git may still need the key.
 
@@ -354,33 +354,33 @@ No key yet, or want a separate one for this server? Press `Enter` on `Private ke
 
 Then `ssh-keygen` takes over the terminal and asks for a passphrase itself, sshcfg never sees it. `Ctrl-C` cancels.
 
-Back in the form the new key is added to the ones the host has. `U` takes it out of the config again, but the key files stay. If you marked several hosts, they all get the same key, as one step.
+Back in the form the new key is added to the ones the host has. `u` takes it out of the config again, but the key files stay. If you marked several hosts, they all get the same key, as one step.
 
-The server doesn't know the new key yet. `Y` in the host list [puts it there](#logging-in-without-a-password). Until then keep the old way in: if the host had no key set, ssh now only tries your standard ones like `id_rsa` there if your agent has them, and sshcfg says so.
+The server doesn't know the new key yet. `y` in the host list [puts it there](#logging-in-without-a-password). Until then keep the old way in: if the host had no key set, ssh now only tries your standard ones like `id_rsa` there if your agent has them, and sshcfg says so.
 
 If `~/.ssh` doesn't exist, sshcfg makes it. If you can't write to the folder, or others can, it offers to fix that first.
 
 ## Logging in without a password
 
-Press `Y` on a host to install your public key there. After that ssh logs in with the key and the server doesn't ask for your password anymore.
+Press `y` on a host to install your public key there. After that ssh logs in with the key and the server doesn't ask for your password anymore.
 
 <img src="docs/screenshots/install.png" width="706" alt="What installing a key on web1 will do, before it happens">
 
-It takes the key the host is set to use, or the only one you have, and asks if there are several. Nothing connects before you press `I`. Then `ssh-copy-id` runs in the plain terminal and asks for the password itself. Port, user, jump hosts and `-F` all count, since it reads the same config.
+It takes the key the host is set to use, or the only one you have, and asks if there are several. Nothing connects before you press `i`. Then `ssh-copy-id` runs in the plain terminal and asks for the password itself. Port, user, jump hosts and `-F` all count, since it reads the same config.
 
 If `ssh-copy-id` is missing or too old, plain ssh does the same job. It also does when the host uses other keys too: `ssh-copy-id` would log in with one of those and think the new one is there already.
 
-Afterwards you can have it log in once to check the key, and set the key for the host if it isn't yet. That last part is a normal edit, so `S` saves it.
+Afterwards you can have it log in once to check the key, and set the key for the host if it isn't yet. That last part is a normal edit, so `s` saves it.
 
 Only a file that really is a public key gets sent. If a key has no `.pub`, `ssh-keygen` can work it out, and sshcfg asks whether to write the file or only use it this once.
 
 ## Testing hosts
 
-`T` checks if the highlighted host lets you in, or all marked ones, without opening a session:
+`t` checks if the highlighted host lets you in, or all marked ones, without opening a session:
 
 <img src="docs/screenshots/testing.png" width="706" alt="Test results for seven hosts">
 
-The bottom of the screen says what a result means. `Enter` connects if that can work and opens the host's settings if it can't. `Space` shows what ssh said, `T` tests that one again. `Esc` stops the tests, and once they're done it goes back.
+The bottom of the screen says what a result means. `Enter` connects if that can work and opens the host's settings if it can't. `Space` shows what ssh said, `t` tests that one again. `Esc` stops the tests, and once they're done it goes back.
 
 - It's a real login with your own ssh, so jump hosts, `Match` and included files count. It stops as soon as the server lets you in: no shell, no command, no forwards, no shared connection.
 - Unsaved changes count too, so you can test before you save.
@@ -391,11 +391,11 @@ The bottom of the screen says what a result means. `Enter` connects if that can 
 
 ## Connecting another way
 
-`W` connects to the highlighted host differently, just this once. The config stays as it is.
+`w` connects to the highlighted host differently, just this once. The config stays as it is.
 
 <img src="docs/screenshots/once.png" width="706" alt="The choices for connecting another way, with the command at the bottom">
 
-Pick what you need, together if you like, then `Enter` on `Connect`. `Space` changes a row and stays on it, `X` goes back to what the config says. `Browse files` uses sftp. `Only its forwards` opens no shell and lasts until `Ctrl-C`.
+Pick what you need, together if you like, then `Enter` on `Connect`. `Space` changes a row and stays on it, `x` goes back to what the config says. `Browse files` uses sftp. `Only its forwards` opens no shell and lasts until `Ctrl-C`.
 
 The command at the bottom is exactly what runs. Before it's shown, `ssh -G` gets asked what it makes of it, and if something won't be the way you picked it, a line below the command says so.
 
@@ -403,15 +403,15 @@ The command at the bottom is exactly what runs. Before it's shown, `ssh -G` gets
 - User, key, jump host, forwards and debugging output always get a new connection, not a shared one that's already open.
 - The jump host logs in with its own settings.
 
-`C` copies the command through your terminal. Not every terminal allows that, and sshcfg can't tell if yours did. If pasting gives you something else, select the command by hand. tmux needs `set -g set-clipboard on`.
+`c` copies the command through your terminal. Not every terminal allows that, and sshcfg can't tell if yours did. If pasting gives you something else, select the command by hand. tmux needs `set -g set-clipboard on`.
 
-`P` puts the user, key, jump host or port in the config after all. That's an edit like any other: `U` undoes it, `S` saves it.
+`p` puts the user, key, jump host or port in the config after all. That's an edit like any other: `u` undoes it, `s` saves it.
 
 If you turned down the check for `Match exec`, ssh isn't asked and the screen says the config may have a say in it.
 
 ## When it doesn't connect
 
-If ssh gives up, its message stays on screen until you press a key. Press `W` there and sshcfg finds out why:
+If ssh gives up, its message stays on screen until you press a key. Press `w` there and sshcfg finds out why:
 
 <img src="docs/screenshots/why.png" width="706" alt="Why web1 didn't let deploy in, and what to try">
 
@@ -427,31 +427,31 @@ Your real session isn't touched by any of this. ssh has the terminal to itself, 
 
 ## What ssh will really do
 
-`V` shows what ssh ends up with for a host, unsaved changes included. It asks ssh itself, so it counts everything: defaults, included files, `Match` blocks and, unless you use `-F`, the system-wide `/etc/ssh/ssh_config`.
+`v` shows what ssh ends up with for a host, unsaved changes included. It asks ssh itself, so it counts everything: defaults, included files, `Match` blocks and, unless you use `-F`, the system-wide `/etc/ssh/ssh_config`.
 
 <img src="docs/screenshots/really.png" width="706" alt="What ssh ends up with for web1, and where each value comes from">
 
 - On `Defaults` or a wildcard like `*.example.com` it asks for a name to try. That works for any name, also one that isn't in the config.
-- `from` names the line a value comes from, and `L` opens it. If a `Match` block could have set it, or one setting changes another, there's no `from`.
+- `from` names the line a value comes from, and `l` opens it. If a `Match` block could have set it, or one setting changes another, there's no `from`.
 - Nothing connects and nothing gets looked up. If `CanonicalizeHostname` is on, ssh asks DNS for the full name first, and the view says so.
 - It needs a config ssh accepts, and permission to check it if there's a `Match exec`.
 
 ## Undo and changes
 
-`U` undoes one step at a time, `Ctrl-R` redoes it. On the list, undo and redo select the host they changed. A new change clears what you could redo.
+`u` undoes one step at a time, `Ctrl-R` redoes it. On the list, undo and redo select the host they changed. A new change clears what you could redo.
 
-`H` lists every change since the last save with its diff, newest first. `B` goes back to before the selected one, after asking, and that undoes the newer ones too. Undone changes stay in the list until you change something else.
+`h` lists every change since the last save with its diff, newest first. `b` goes back to before the selected one, after asking, and that undoes the newer ones too. Undone changes stay in the list until you change something else.
 
 ## Backups
 
-`B` in the host list shows the version from before each save, newest first, with what changed next. The bottom shows what restoring the highlighted one would do to what you have now, unsaved edits included.
+`b` in the host list shows the version from before each save, newest first, with what changed next. The bottom shows what restoring the highlighted one would do to what you have now, unsaved edits included.
 
 - `Enter` restores all of it, after showing the whole diff.
-- `H` brings back a single host and leaves the rest alone. Deleted `web3` last week? Go to the line that says `removed web3`, press `H` and pick it. If one of its names is in use by another host by now, it takes the name back. It returns to its group and to the settings it shared with others. If something it got from elsewhere, like the defaults, was different then, sshcfg says so.
+- `h` brings back a single host and leaves the rest alone. Deleted `web3` last week? Go to the line that says `removed web3`, press `h` and pick it. If one of its names is in use by another host by now, it takes the name back. It returns to its group and to the settings it shared with others. If something it got from elsewhere, like the defaults, was different then, sshcfg says so.
 - `/` finds the backups where a host changed next.
-- `D` deletes the highlighted one, or all but the newest few. It lists what goes and asks first. There's no undo for this.
+- `d` deletes the highlighted one, or all but the newest few. It lists what goes and asks first. There's no undo for this.
 
-Restoring is an edit like any other: `U` undoes it, and the real file stays as it is until you save.
+Restoring is an edit like any other: `u` undoes it, and the real file stays as it is until you save.
 
 Dates come from the file names. If your clock was wrong when you saved, so is the order.
 
@@ -459,7 +459,7 @@ Dates come from the file names. If your clock was wrong when you saved, so is th
 
 - **Edits in place.** Only the lines you change are touched. Comments, order, indentation and options it doesn't know stay as they are.
 - **Nothing is written until you save.** Edits go to a temp copy, and saving shows a diff first.
-- **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `B` lists them, see [Backups](#backups). They're never cleaned up on their own.
+- **Every save backs up the old file** next to the config, like `~/.ssh/.config.bak-20261224-133000`. `b` lists them, see [Backups](#backups). They're never cleaned up on their own.
 - **Saves are atomic.** The new file is swapped in whole. With several files that's one swap each, see [If it gets killed](#if-it-gets-killed). If the config is a symlink, its target gets replaced and the link stays. A hard link doesn't: the other name keeps the old version. The file keeps its permissions, except that nobody else gets to write. Access lists and extended attributes are lost.
 - **ssh has the last word.** Each edit is checked with `ssh -G`, and a config ssh rejects can't be saved. sshcfg won't open a broken config either: it prints ssh's error and the line, offers to open `$VISUAL`, `$EDITOR` or vi there, and checks again after.
 - **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads only the beginning and the end, to recognize them and to see if one got cut off.
@@ -469,11 +469,11 @@ Dates come from the file names. If your clock was wrong when you saved, so is th
 Besides the config and its backups:
 
 - **Programs it runs:** `ssh`, `ssh-keygen`, `ssh-add`, `ssh-copy-id` and `sftp`, whichever come first in your `PATH`, and your editor for a config that's broken. Commands in the config, like a `ProxyCommand` or `Match exec`, run when ssh runs them.
-- **The network:** never by itself. ssh connects when you press `Enter`, test with `T`, install a key with `Y`, or use `W`. A few options, like `CanonicalizeHostname`, make ssh look up names, and `V` says so.
+- **The network:** never by itself. ssh connects when you press `Enter`, test with `t`, install a key with `y`, or use `w`. A few options, like `CanonicalizeHostname`, make ssh look up names, and `v` says so.
 - **Your keys:** `K` lists `~/.ssh` and asks your ssh-agent what it holds. It makes, installs, loads or unloads a key and closes its permissions only when you say so.
 - **Your known hosts:** `Forget the old key` takes entries out, after showing them.
-- **Your shell history:** only for `I`, and it asks first.
-- **Your clipboard:** `C` under `W` sends the command to your terminal, which may put it there.
+- **Your shell history:** only for `i`, and it asks first.
+- **Your clipboard:** `c` under `w` sends the command to your terminal, which may put it there.
 - **Two folders of its own:** its settings and what it remembers, see below.
 
 ### Where sshcfg keeps its files
@@ -514,7 +514,7 @@ Better not, but some configs are root's own. sshcfg is stricter then:
 
 ### If it gets killed
 
-Close the window, lose the connection or crash with unsaved edits, and the temp copy stays, as `.config.sshcfg-*` and `.config.sshcfg.base-*` next to the config (in the system's temp folder if `~/.ssh` isn't writable). The next time you open that config, sshcfg asks what to do with them: continue, view the changes, throw them away, or not now. Continuing is one step, so `U` takes it all back.
+Close the window, lose the connection or crash with unsaved edits, and the temp copy stays, as `.config.sshcfg-*` and `.config.sshcfg.base-*` next to the config (in the system's temp folder if `~/.ssh` isn't writable). The next time you open that config, sshcfg asks what to do with them: continue, view the changes, throw them away, or not now. Continuing is one step, so `u` takes it all back.
 
 If the config changed in the meantime, your edits go on top of the new version. If both changed the same host, it warns that continuing undoes the other change to that host, and the rest stays. If they can't be told apart, for example because the host is gone, it lists everything that continuing would undo. Quitting normally leaves nothing behind. Edits to several files come back together.
 
@@ -525,8 +525,8 @@ If it dies in the middle of saving several files, some are new and some old. Eac
 You can open the same config in two windows, sshcfg just mentions it. When the file changes on disk, it says so at your next key or when you come back from ssh:
 
 - Without unsaved edits you can load the new version. Undo starts over from there. If other files have unsaved edits, those stay and become one step to undo.
-- With unsaved edits to other hosts you can keep both. `S` still shows the result before saving it.
-- If both changed the same host, or ssh rejects the result, they can't be combined. You can carry on, and `S` asks before it overwrites. The backup keeps the other version.
+- With unsaved edits to other hosts you can keep both. `s` still shows the result before saving it.
+- If both changed the same host, or ssh rejects the result, they can't be combined. You can carry on, and `s` asks before it overwrites. The backup keeps the other version.
 
 The same goes for included files, each on its own. One without any edits of yours just gets read again. In a form you only get a message. Go back to the list to deal with it.
 
@@ -556,7 +556,7 @@ Checking a config with `Match exec` runs the commands in it, so sshcfg asks firs
 
 `--list` doesn't need a terminal or run ssh, so it also works on a broken config. It leaves out aliases ssh wouldn't take on its command line. If an included file can't be read, you get the rest and exit status 1.
 
-`--check` exits with 0 if ssh accepts the config, 1 if it doesn't and 2 if it couldn't be checked. That last one includes `Match exec` when there's no terminal to ask in: nothing gets run then. A host that's set up twice is fine with ssh, so that's only a note on stderr. `P` in the program finds a lot more. For dotfiles in git, put this in `.git/hooks/pre-commit` and make it executable:
+`--check` exits with 0 if ssh accepts the config, 1 if it doesn't and 2 if it couldn't be checked. That last one includes `Match exec` when there's no terminal to ask in: nothing gets run then. A host that's set up twice is fine with ssh, so that's only a note on stderr. `p` in the program finds a lot more. For dotfiles in git, put this in `.git/hooks/pre-commit` and make it executable:
 
 ```sh
 #!/bin/sh
@@ -587,9 +587,9 @@ compdef _sshcfg sshcfg
 ## Limits
 
 - `Match` blocks are read-only, and so are [some included files](#included-files).
-- The "from" and "ignored" notes in the form, and the filter, don't take `Match` blocks into account. `V` does.
+- The "from" and "ignored" notes in the form, and the filter, don't take `Match` blocks into account. `v` does.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which most do. Without it, text pasted outside a field acts as keypresses.
-- `B` can delete backups over 1 MB, but not show or restore them.
+- `b` can delete backups over 1 MB, but not show or restore them.
 - The smallest usable terminal is 60x10. The help text needs a few more rows than that.
 
 `NO_COLOR` turns colors off. Yellow turns magenta on a light background if the terminal announces it in `COLORFGBG`. Many don't.

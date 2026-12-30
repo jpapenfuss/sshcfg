@@ -30,7 +30,7 @@ class EditCase(UiCase):
     def save(self, t: Tui) -> None:
         """Back out to the list and save."""
         for _ in range(5):
-            if "Q quit" in t.redraw():
+            if "q quit" in t.redraw():
                 break
             t.send("\x1b")
         t.send("s", "Save these changes?")
@@ -497,7 +497,7 @@ class BlockTests(EditCase):
     def test_looking_at_globals_changes_nothing(self):
         t = self.start("Host a\n")
         t.send("g", "Connection")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertNotIn("unsaved changes", t.redraw())
 
 
@@ -541,7 +541,7 @@ class OtherTests(EditCase):
         self.add_other(t, "Ciphers", "nope")
         t.wait_for("ssh doesn't accept this")
         t.send("a", "Ciphers nope")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("s", "Can't save")
         self.assertEqual(self.text(), CONFIG)
 
@@ -552,7 +552,7 @@ class SaveTests(EditCase):
         self.pick(t, "Port")
         self.type(t, "2222")
         t.wait_for("2222")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.wait_for("unsaved changes")
 
     def test_changed_underneath(self):
@@ -560,7 +560,7 @@ class SaveTests(EditCase):
         self.change(t)
         write(self.config, "Host theirs\n")
         t.send("s", "changed on disk")
-        t.send("c", "Q quit")
+        t.send("c", "q quit")
         self.assertEqual(self.text(), "Host theirs\n")
         t.send("s", "changed on disk")
         t.send("o", "Save these changes?")
@@ -574,7 +574,7 @@ class SaveTests(EditCase):
         self.change(t)
         for no in ("c", "\x1b"):
             t.send("q", "Unsaved changes")
-            t.send(no, "Q quit")
+            t.send(no, "q quit")
             self.assertIn("unsaved changes", t.redraw())
         t.send("q", "Unsaved changes")
         t.send("d")
@@ -594,7 +594,7 @@ class SaveTests(EditCase):
         for keys in ("s", "qs"):  # the second one must not quit either
             for no in ("n", "\x1b"):
                 t.send(keys, "Save these changes?")
-                t.send(no, "Q quit")
+                t.send(no, "q quit")
                 self.assertIn("unsaved changes", t.redraw())
                 self.assertEqual(self.text(), CONFIG)
         self.assertEqual(self.backups(), [])
@@ -623,7 +623,7 @@ class SaveTests(EditCase):
         t.send("\r", "Save first?")
         t.send("n")
         t.until(lambda: len(t.connects()) == 1, "no connect")
-        t.wait_for("Q quit")
+        t.wait_for("q quit")
         self.assertEqual(self.text(), CONFIG)
         t.send("\r", "Save first?")
         t.send("y", "Save these changes?")

@@ -308,7 +308,7 @@ class ScreenTests(EditCase):
     def test_none_yet(self):
         t = self.start(NOW)
         t.send("b", "No backups yet")
-        t.wait_for("Q quit")
+        t.wait_for("q quit")
 
     def test_list_and_diff(self):
         self.three()
@@ -320,7 +320,7 @@ class ScreenTests(EditCase):
         self.assertIn("Same as what you have now", t.screen())
         t.send("j", "+Host web3")
         t.send("j", "- Port 2200")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertNotIn("unsaved", t.redraw())
 
     def test_diff_counts_unsaved_edits(self):
@@ -455,7 +455,7 @@ class ScreenTests(EditCase):
         t = self.open()
         t.send("d", "Delete this backup?")
         t.send("y", "Deleted 1 backup, none left")
-        t.wait_for("Q quit")
+        t.wait_for("q quit")
 
     def test_new_one_from_elsewhere_keeps_the_place(self):
         self.three()
@@ -495,7 +495,7 @@ class ScreenTests(EditCase):
         t.send("/\x15nope\r", "Nothing matches")
         t.send("\rhd")
         t.send("\x1b", "2026-01-01")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
     def test_hundreds_on_a_small_screen(self):
         for n in range(300):
@@ -506,4 +506,4 @@ class ScreenTests(EditCase):
         t.send("\x06" * 100)
         self.assertRegex(t.redraw(), r"> 2025-01-01 10:00 +\d+ (months|years) +removed h0; added h1")
         t.send("\r", "Go back to")
-        self.assertIn("Y restore", t.redraw())
+        self.assertIn("y restore", t.redraw())

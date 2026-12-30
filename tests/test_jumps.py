@@ -100,7 +100,7 @@ class RenameTests(EditCase):
 
     def test_esc_goes_back_to_the_prompt(self):
         t = self.rename(GATE + DB, expect="Rename gate?")
-        t.wait_for("C cancel")
+        t.wait_for("c cancel")
         t.send("\x1b", "Enter accept")
         self.assertIn("bast", t.redraw())
         t.send("ion\r", "Rename gate?")
@@ -116,30 +116,30 @@ class RenameTests(EditCase):
 
     def test_update_is_confirmed(self):
         t = self.rename(GATE + DB, expect="Rename gate?")
-        t.send("y", "Renamed gate to bast and updated 1 host. U undoes it.")
+        t.send("y", "Renamed gate to bast and updated 1 host. u undoes it.")
         t.send("u", "Undid: renaming gate")
         self.assertIn("> Alias gate", t.redraw())
         self.assertNotIn("unsaved changes", t.screen())
 
     def test_plural(self):
         t = self.rename(GATE + DB + "Host web\n  ProxyJump u@gate:22\n", expect="Rename gate?")
-        t.send("y", "Renamed gate to bast and updated 2 hosts. U undoes it.")
+        t.send("y", "Renamed gate to bast and updated 2 hosts. u undoes it.")
 
     def test_top_of_file_is_updated(self):
         text = "ProxyJump gate\n\n" + GATE
         t = self.rename(text, expect="top of file jumps through gate. Point it to bast too?")
-        t.send("y", "Renamed gate to bast and updated the top of the file. U undoes it.")
+        t.send("y", "Renamed gate to bast and updated the top of the file. u undoes it.")
         self.save(t)
         self.assertEqual(self.text(), text.replace("gate", "bast"))
 
     def test_top_of_file_is_not_a_host(self):
         t = self.rename("ProxyJump gate\n\n" + GATE + DB, expect="Rename gate?")
-        t.send("y", "Renamed gate to bast and updated the top of the file and 1 host. U undoes it.")
+        t.send("y", "Renamed gate to bast and updated the top of the file and 1 host. u undoes it.")
 
     def test_match_is_left_alone(self):
         t = self.rename(GATE + DB + MATCH, expect="db jumps through gate. Point it to bast too?")
         t.wait_for("Match user git won't be updated, Match blocks are read-only")
-        t.send("y", "updated 1 host. U undoes it.")
+        t.send("y", "updated 1 host. u undoes it.")
         t.wait_for("Match user git jumps through gate, which is gone now")
         self.assertIn(NOT_UPDATED, t.redraw())
         self.save(t)

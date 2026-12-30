@@ -182,7 +182,7 @@ OTHERWISE_SSH_ALSO_TRIES_ANY = "Otherwise ssh also tries any others in your ssh-
 LEAVE_IT = "leave it"
 ADD_END = "Add..."
 NOTHING_TO_REMOVE_HERE = "Nothing to remove here."
-LEFT_AS_IT_WAS_D = "Left as it was. D removes it."
+LEFT_AS_IT_WAS_D = "Left as it was. d removes it."
 YES = "[*] yes"
 NO = "[ ] no"
 ENTER_CHANGE_ESC_BACK = "Enter change  Esc back"
@@ -192,7 +192,7 @@ NAME_LINE_LINENO = "{name}, line {lineno}"
 USE_NAME_FOR_HOSTS = "Use {name} for {hosts}?"
 ADD_IT = "add it"
 ESC_STOP = "Esc stop"
-PRESS_E_TO_EDIT = " Press E to edit it."
+PRESS_E_TO_EDIT = " Press e to edit it."
 CANT_CONNECT_IT_ISNT_SINGLE = "{label}: can't connect because it isn't a single host.{hint}"
 ISNT_IN_CONFIG_ANYMORE = "{alias} isn't in the config anymore."
 ENTER_PATH_END = "Enter a path..."
@@ -327,7 +327,7 @@ SPACE = "a space"
 COMMA = "a comma"
 INVISIBLE_CHARACTER = "an invisible character"
 CHARACTER_IT_DOESNT_TAKE = "a character it doesn't take"
-SSH_REFUSES_TO_CONNECT = "ssh refuses to connect to a name {which}. Rename {alias} with E."
+SSH_REFUSES_TO_CONNECT = "ssh refuses to connect to a name {which}. Rename {alias} with e."
 THAT_STARTS = "that starts with -"
 WITH_IN = "with {name_character} in it"
 HOST = "Host "
@@ -422,8 +422,8 @@ YOU_HAVE_NO_ACCESS = "You have no access to the folder it's in."
 PRIVATE_HALF_ISNT_HERE = "The private half isn't here. That only works while your agent holds it."
 FILE_ISNT_THERE_SO_SSH = "The file isn't there, so ssh skips it."
 SSH_NEEDS_KEY_FILE_ITSELF = "ssh needs the key file itself."
-OTHER_USERS_ON_THIS_MACHINE = "Other users on this machine have access to it, so ssh refuses to use it. F fixes that."
-YOU_ARENT_ALLOWED_TO_READ = "You aren't allowed to read it yourself, so ssh can't either. F fixes that."
+OTHER_USERS_ON_THIS_MACHINE = "Other users on this machine have access to it, so ssh refuses to use it. f fixes that."
+YOU_ARENT_ALLOWED_TO_READ = "You aren't allowed to read it yourself, so ssh can't either. f fixes that."
 IT_BELONGS_TO_ANOTHER_USER = "It belongs to another user, so ssh skips it."
 ITS_IN_PUTTYS_OWN_FORMAT = "It's in PuTTY's own format, which ssh can't read. PuTTYgen can export it as an OpenSSH key."
 IT_DOESNT_LOOK_LIKE_PRIVATE = "It doesn't look like a private key, so ssh can't use it."
@@ -566,7 +566,7 @@ SSH_NEEDS_KEY_FILE_ITSELF_PRESS = "ssh needs the key file itself. Press Enter to
 KEY_IS_PUBLIC_HALF = "key {value} is the public half"
 THIS_ONLY_WORKS_WHILE = "This only works while your agent holds the key. ssh wants the private one, without .pub."
 KEY_IS_OPEN_TO_OTHERS = "key {value} is open to others"
-OTHER_USERS_ON_THIS_MACHINE_HAVE = "Other users on this machine have access to the file, so ssh refuses to use it. F does the same as: chmod 600 {value}"
+OTHER_USERS_ON_THIS_MACHINE_HAVE = "Other users on this machine have access to the file, so ssh refuses to use it. f does the same as: chmod 600 {value}"
 FILES_PERMISSIONS_DONT_LET = "The file's permissions don't let you. Run: chmod 600 {value}"
 FILE_BELONGS_TO_SOMEONE_ELSE = "The file belongs to someone else, so ssh skips it."
 KEY_CANT_BE_READ = "key {value} can't be read"
@@ -684,7 +684,7 @@ SSH_GIVES_UP_IF = "ssh gives up if it can't set up a forward, for example becaus
 SSH_REJECTS_SAVED_CONFIG = "ssh rejects the saved config"
 IT_HAS_TO_BE_FIXED = "It has to be fixed before ssh connects to anything."
 LOOK_AT_PROBLEMS = "Look at the problems"
-GO_BACK_WITH_ESC_AND = "Go back with Esc and press P in the list."
+GO_BACK_WITH_ESC_AND = "Go back with Esc and press p in the list."
 HAS_NO_ADDRESS = "{host} has no address"
 NONE_IS_SET_SO_SSH = "None is set, so ssh looked for a machine that's really called {host}, and found none."
 FILL_IN_SERVERS_NAME = "Fill in the server's name or IP address."
@@ -723,7 +723,7 @@ THEY_CAN_ALLOW = "They can allow it with AllowTcpForwarding in the server's sett
 YOUR_KEY_FILE_IS_OPEN = "Your key file is open to others"
 OTHER_USERS_ON_THIS_MACHINE_HAVE_ACCESS = "Other users on this machine have access to {it}, so ssh refuses to use it."
 CLOSE_IT = "Close it"
-K_IN_LIST_SHOWS = "K in the list shows your keys, and F there takes it away."
+K_IN_LIST_SHOWS = "K in the list shows your keys, and f there takes it away."
 OR_RUN_CHMOD_600 = " Or run: chmod 600 {path}"
 OR_PICK_ANOTHER_KEY = "Or pick another key."
 TOO_MANY_WRONG_KEYS = "Too many wrong keys for {host}"
@@ -870,7 +870,7 @@ SSH_CANT_READ_IT_ISNT = "ssh can't read {unusable}. It isn't a private key, or i
 SSH_DOESNT_USE_THAT_RSA = "ssh doesn't use {short}. That RSA key is too short. {short_rsa}"
 ALLOW_SHORTER_KEYS_HERE = "Allow shorter keys here, or better make a new one."
 NEW_KEY_2 = "A new key"
-N_UNDER_K_IN_LIST = "N under K in the list makes one."
+N_UNDER_K_IN_LIST = "n under K in the list makes one."
 THERES_CERTIFICATE_BUT_SSH_HAS = "There's a certificate, {lonely}, but ssh has no key that goes with it. The key itself is missing, or your agent should have it."
 SSH_LEFT_OUT_RSA_KEY = "ssh left out an RSA key, because this server takes none of those. It needs another kind, like Ed25519."
 SSH_LEFT_OUT_RSA_KEY_BECAUSE = "ssh left out an RSA key, because it and this server agree on no signature for it."
@@ -1037,14 +1037,14 @@ CANT_WRITE = "Can't write to {dir}: {strerror}."
 CANT_RUN_SSH_WHY = "Can't run ssh: {why}."
 SSH_CRASHED_WHEN_IT_SHOULD = "ssh crashed when it should read the config."
 SSH_TOOK_TOO_LONG_TO = "ssh took too long to read the config."
-CONFIG_RUNS_COMMANDS_NOW = "The config runs commands now, with Match exec. T tests it again and asks about that first."
+CONFIG_RUNS_COMMANDS_NOW = "The config runs commands now, with Match exec. t tests it again and asks about that first."
 SSH_WONT_CONNECT = "ssh won't connect like that. Set Jump through to none on the last one in the circle."
 SSH_REFUSES_NAME = "ssh refuses the name"
 THERES_CHARACTER_IN_ALIAS = "There's a character in the alias that ssh doesn't take. Rename it."
 STARTS_WITH_DASH = "It starts with -, and ssh doesn't take that. Rename it."
 NO_REASON_GIVEN = "no reason given"
 SSH_REJECTS_CONFIG = "ssh rejects the config"
-YOU_STOPPED_BEFORE = "You stopped before this one was done. T tests it."
+YOU_STOPPED_BEFORE = "You stopped before this one was done. t tests it."
 
 # sharing settings between hosts
 MATCH_BLOCK_COULD_DECIDE = "A Match block could decide differently for {name}."
@@ -1065,10 +1065,10 @@ EVERY_NAME_2 = "every name"
 EVERY_NAME_THAT_LOOKS = "every name that looks like {pattern}"
 ONLY_LEAVES_HOSTS_OUT_SAY = "! only leaves hosts out. Say who's in, too."
 TYPE_AT_LEAST_ONE_NAME = "Type at least one name or wildcard."
-ALONE_IS_EVERY_HOST = "* alone is every host. That's what Defaults are for, G in the list opens them."
+ALONE_IS_EVERY_HOST = "* alone is every host. That's what Defaults are for, g in the list opens them."
 PUT_SPACES_BETWEEN_NAMES = "Put spaces between the names, not commas."
-ISNT_IN_YOUR_LIST_ADD = "{lost} isn't in your list. Add it first, with A."
-THATS_ONLY_TO_CHANGE = "That's only {patterns}. To change one host, press E on it."
+ISNT_IN_YOUR_LIST_ADD = "{lost} isn't in your list. Press a to add it first."
+THATS_ONLY_TO_CHANGE = "That's only {patterns}. To change one host, press e on it."
 
 # saving
 IS_SYMLINK_AND_SSHCFG_DOESNT = "{at} is a symlink, and sshcfg doesn't follow those as root"
@@ -1172,36 +1172,36 @@ UNDID_CTRL_R_REDOES = "Undid: {what}{now}. Ctrl-R redoes it.{still_there}"
 KEY_FILE_STILL_ON_DISK = " The key file{s_are_is} still on disk."
 S_ARE = "s are"
 IS = " is"
-REDID_U_UNDOES = "Redid: {what}{now}. U undoes it."
+REDID_U_UNDOES = "Redid: {what}{now}. u undoes it."
 NOW_WITH = ", now with {came}"
 NOW_WITHOUT = ", now without {went}"
 NOW_OPTIONS = ", now {options}"
-U_STILL_UNDOES_OLDER_CHANGES = " U still undoes older changes."
+U_STILL_UNDOES_OLDER_CHANGES = " u still undoes older changes."
 NOTHING_CHANGED_SINCE_LAST = "Nothing changed since the last save.{older}"
 UNDONE_CTRL_R_REDOES_THEM = "Undone, Ctrl-R redoes them"
 NOT_SAVED_YET = "Not saved yet"
 WHAT_IT_CHANGED = "What it changed"
-YOU_ALSO_UNDID_SAVED_CHANGES = "You also undid saved changes. S shows all a save will change."
+YOU_ALSO_UNDID_SAVED_CHANGES = "You also undid saved changes. s shows all a save will change."
 NEWEST_FIRST = "Newest first."
 MORE_LINES_PRESS_ENTER = "... {help} more lines. Press Enter to see them"
-ENTER_SHOW_IT_ALL_B = "Enter show it all  B {which}  U undo  Ctrl-R redo  Esc back"
+ENTER_SHOW_IT_ALL_B = "Enter show it all  b {which}  u undo  Ctrl-R redo  Esc back"
 GO_BACK_TO_BEFORE = "go back to before it"
 BRING_IT_BACK = "bring it back"
 TARGET_CHANGES = "{target} > Changes"
 STEPS_CHANGE = "{steps} change{s}"
 CTRL_R_BRINGS_THEM_BACK = "Ctrl-R brings them back one by one, until you change something else."
-U_UNDOES_THEM_AGAIN = "U undoes them again one by one."
+U_UNDOES_THEM_AGAIN = "u undoes them again one by one."
 UNDO_WORD = "Undo"
 REDO_WORD = "Redo"
 UNDO_2 = "undo"
 REDO_2 = "redo"
 UNDID_BACK_TO_BEFORE_CTRL = "Undid {count}, back to before: {what}. Ctrl-R redoes."
-REDID_UP_TO_U_UNDOES = "Redid {count}, up to: {what}. U undoes."
+REDID_UP_TO_U_UNDOES = "Redid {count}, up to: {what}. u undoes."
 IN_DEFAULTS = " in Defaults"
 IN_MATCH = " in Match {value}"
 LINE_N = " (line {n})"
 NOTHING_TO_SAVE = "Nothing to save."
-FILE_CHANGED_ON_DISK_THOUGH = " The file changed on disk though, S in the list shows how."
+FILE_CHANGED_ON_DISK_THOUGH = " The file changed on disk though, s in the list shows how."
 CANT_SAVE_TWO_LINKS_LEAD = "Can't save: two links lead to {twice} now, and there are edits for both. Undo the ones through one of them first."
 CANT_SAVE_SSH_REJECTS = "Can't save: ssh rejects {text}"
 IT_REJECTED_THIS_BEFORE_MAKE = "It rejected this before, make sure it's fixed: "
@@ -1211,7 +1211,7 @@ IS_WRITE_PROTECTED_SAVING = "{call} is write-protected. Saving replaces it anywa
 SAVE_THESE_CHANGES_TO_FILES = "Save these changes to {todo} files?"
 SAVE_THESE_CHANGES = "Save these changes?"
 SAVE = "save"
-CONFIG_CHANGED_AGAIN_WHILE = "The config changed again while you were looking. Nothing got saved. Press S to see it."
+CONFIG_CHANGED_AGAIN_WHILE = "The config changed again while you were looking. Nothing got saved. Press s to see it."
 CANT_SAVE = "Can't save: {e}."
 SAVED_BACKUP = "Saved. Backup: {kept}"
 SAVED_FILES_WITH_BACKUP_NEXT = "Saved {todo} files, with a backup next to each."
@@ -1236,7 +1236,7 @@ DISCARD_THEM = "discard them"
 
 # screens: leftovers, and other programs changing the config
 CHANGED_ON_DISK_SINCE = "{call} changed on disk since you opened it. Go back to the list to see how."
-SOMETHING_DELETED_S_CREATES = "Something deleted {call}. S creates it again."
+SOMETHING_DELETED_S_CREATES = "Something deleted {call}. s creates it again."
 LEFT_LEFT = ", {left} left"
 ANOTHER_ONE_HAS_EDITS = "{note} Another sshcfg has unsaved edits to this config. If one saves, the other offers to load that."
 MAY_HOLD_UNSAVED_EDITS = "{unsure} may hold unsaved edits, or another sshcfg is using it. Can't tell here."
@@ -1262,7 +1262,7 @@ CONTINUE = "continue"
 THROW_AWAY = "throw away"
 NOT_NOW = "not now"
 BRINGING_BACK_UNSAVED_EDITS = "bringing back unsaved edits"
-YOUR_UNSAVED_EDITS_ARE_BACK = "Your unsaved edits are back. S saves them, U takes them out."
+YOUR_UNSAVED_EDITS_ARE_BACK = "Your unsaved edits are back. s saves them, u takes them out."
 THROW_THEM_AWAY = "Throw them away?"
 THIS_CANT_BE_UNDONE = "This can't be undone."
 KEEP = "keep"
@@ -1283,19 +1283,19 @@ YOU_HAVE_NO_UNSAVED_EDITS = "You have no unsaved edits"
 IN_IT = " in it"
 SO_NOTHING_GETS_LOST = ", so nothing gets lost if you load it."
 LOAD_IT = "load it"
-THIS_IS_STILL_OLD_VERSION = "This is still the old version. S shows the change again."
+THIS_IS_STILL_OLD_VERSION = "This is still the old version. s shows the change again."
 CANT_BE_COMBINED = "Can't be combined with your unsaved edits: {why}."
-YOU_CAN_CARRY = "You can carry on. S asks before it overwrites the other version, and the backup keeps it."
+YOU_CAN_CARRY = "You can carry on. s asks before it overwrites the other version, and the backup keeps it."
 CARRY_ON = "carry on"
 YOUR_UNSAVED_EDITS = "Your unsaved edits are to other hosts, so you can have both."
 LOADED_NEW_VERSION = "Loaded the new version."
 YOUR_UNSAVED_EDITS_2 = "your unsaved edits"
-BOTH_ARE_IN_NOW = "Both are in now. S saves, U takes your edits out."
+BOTH_ARE_IN_NOW = "Both are in now. s saves, u takes your edits out."
 NEW_VERSION_ALREADY_HAS = "The new version already has your edits."
 IS_ALREADY = "{name} is already in {source}"
 NEW_HOST_ALIAS_SHORT_NAME = "New host{where}: alias, a short name you make up"
 SHORT_NAME_YOU_MAKE_UP = "A short name you make up for this host, not the address or the user. With the alias web1 you connect with: ssh web1. You set the address, user and key next. "
-IT_GOES_IN_M_MOVES = "It goes in {file_name}, M moves it. "
+IT_GOES_IN_M_MOVES = "It goes in {file_name}, m moves it. "
 OR_PASTE_SSH_COMMAND = "Or paste the ssh command you use now, and sshcfg takes it apart."
 
 # screens: hosts from ssh commands
@@ -1311,14 +1311,14 @@ YOU_ALREADY_HAVE = "You already have this one"
 ALIAS_FOR = "Alias for {text}"
 WHAT_IT_SETS = "What it sets"
 ADDED_BECAUSE_OF_ITS_NAME = "Added {name}. Because of its name it doesn't get the same from the config as {name2}: {values}."
-ADDED_CHANGE = "Added {name}. Change what you like, S saves it."
+ADDED_CHANGE = "Added {name}. Change what you like, s saves it."
 ALSO_GETS = "{a} also gets {k} {v}"
-THESE_ARE_ALIASES_THEY_GET = "These are the aliases they get. To change one, press E on it later."
+THESE_ARE_ALIASES_THEY_GET = "These are the aliases they get. To change one, press e on it later."
 ADD_HOSTS = "Add {named} hosts?"
 ADD = "add"
 ADDING_HOSTS = "adding {named} hosts"
 ADDED_HOSTS = "Added {named} hosts"
-ADDED_HOSTS_S_SAVES_THEM = "Added {named} hosts. S saves them, U takes them back."
+ADDED_HOSTS_S_SAVES_THEM = "Added {named} hosts. s saves them, u takes them back."
 NO_SHELL_HISTORY_FOUND_SSHCFG = "No shell history found. sshcfg can read what zsh, bash and fish keep."
 ONLY_COMMANDS_STARTING = "Only commands starting with ssh, scp, sftp or ssh-copy-id are used, never ones with a password. Nothing is kept or sent anywhere."
 READ_TO_FIND_HOSTS = "Read {these_this} to find hosts?"
@@ -1346,7 +1346,7 @@ COPIED_TO = "Copied {alias} to {name}"
 NOTE_CAME_ALONG_CHANGE = "The note came along. Change it if it isn't true for {name}."
 BLOCK_NAMES_JUMP_S_THROUGH = "{block_names} jump{s} through"
 IT_AND_STOP_WORKING = "{who_jumps} it and {will} stop working."
-DELETED_U_BRINGS_IT_BACK = "Deleted {label}. U brings it back."
+DELETED_U_BRINGS_IT_BACK = "Deleted {label}. u brings it back."
 REMOVE_ALIAS = "Remove {alias}?"
 ITS_SETTINGS_STAY_FOR = "Its settings stay for: {rest}"
 REMOVE = "remove"
@@ -1380,8 +1380,8 @@ IN = " in "
 MOVING_WHAT = "moving {what}"
 MOVED_WHAT_DONE = "Moved {what}"
 BY_LAST_USE = "by last use"
-LIST_IS_SORTED_O_SHOWS = " The list is sorted {sorted_by}, O shows it as in the file."
-MOVED_U_PUTS_BACK = "Moved {what}. U puts {them} back.{hint}"
+LIST_IS_SORTED_O_SHOWS = " The list is sorted {sorted_by}, o shows it as in the file."
+MOVED_U_PUTS_BACK = "Moved {what}. u puts {them} back.{hint}"
 ORDER_ONLY_MATTERS_TO_SSH = "The order only matters to ssh where two entries set the same thing for a host. This changes nothing for any of them."
 DOWN_GOES = "Down goes on in {file_name}."
 UP_GOES = "Up goes on in {file_name}."
@@ -1400,12 +1400,12 @@ GROUP_IS_HEADING_IN_CONFIG = "A group is a heading in the config, a comment like
 NEW_GROUP_2 = "New group"
 NAME = "Name"
 LIKE_WORK_OR_PRODUCTION = "Like work or production. It becomes a heading in the config, a comment that ssh ignores."
-IT_ISNT_IN_GROUP_HERE = "It isn't in a group here. G picks one."
+IT_ISNT_IN_GROUP_HERE = "It isn't in a group here. g picks one."
 RENAME_GROUP = "Rename the group {old}"
 CHANGES_HEADING_IN_CONFIG = "Changes the heading in the config. Its hosts stay in it."
 RENAMING_GROUP = "renaming the group {old} to {new}"
 RENAMED_GROUP_TO = "Renamed the group {old} to {new}"
-RENAMED_GROUP_TO_U = "Renamed the group {old} to {new}. U in the host list undoes it."
+RENAMED_GROUP_TO_U = "Renamed the group {old} to {new}. u in the host list undoes it."
 
 # screens: backups
 BACKUPS_OF_WHICH_FILE = "Backups of which file?"
@@ -1425,7 +1425,7 @@ SAME_AS_WHAT_YOU_HAVE = "Same as what you have now."
 CANT_READ_IT = "Can't read it: {strerror}"
 LINES_PRESS_ENTER_TO_SEE = "... {count} {more}lines. Press Enter to see them"
 MORE_PART = "more "
-ENTER_RESTORE_H_ONE_HOST = "Enter restore  H one host  D delete  / find  Esc "
+ENTER_RESTORE_H_ONE_HOST = "Enter restore  h one host  d delete  / find  Esc "
 FIND_CHANGES_TO_WHICH_HOST = "Find changes to which host?"
 FIND_WORD = "Find"
 SHOWS_BACKUPS_WHERE_HOST = "Shows the backups where a host with this in its name changed next. To get back a deleted one, restore it from there."
@@ -1435,9 +1435,9 @@ RESTORED_WHEN = "Restored {when}."
 THATS_WHAT_YOU_HAVE_NOW = "That's what you have now. Nothing to restore."
 SSH_REJECTS_THIS_YOUD_HAVE = "ssh rejects this. You'd have to fix it before you can save:"
 RESTORE = "restore"
-FIX_WHAT_SSH_REJECTS_THEN = "Fix what ssh rejects, then S saves it."
-S_SAVES = "S saves it."
-U_UNDOES = "{done} {then} U undoes it."
+FIX_WHAT_SSH_REJECTS_THEN = "Fix what ssh rejects, then s saves it."
+S_SAVES = "s saves it."
+U_UNDOES = "{done} {then} u undoes it."
 EVERY_HOST = "Every host in it is the same as now."
 BRING_BACK_WHICH_HOST = "Bring back which host?"
 NOT_THERE_NOW = "not there now"
@@ -1508,21 +1508,21 @@ UNSET_K = "unset {k}"
 SET_AND = "Set {most} and {last}"
 SET_LAST = "Set {last}"
 AND_ON_WHICH_SHARE_THEIR = ", and on {with_them}, which share{s} their settings"
-U_UNDOES_IT = " U undoes it."
+U_UNDOES_IT = " u undoes it."
 ALREADY_HAD_IT_THAT_WAY = " {todo} already had it that way."
 LEFT_OUT_LEFT_OUT = " Left out {left_out}, "
 IT_CANT_JUMP_THROUGH_ITSELF = "it can't jump through itself."
 THEY_CANT_JUMP_THROUGH = "they can't jump through themselves."
 ON_SSH_IGNORES_EARLIER_LINE = " On {which} ssh ignores {it}. An earlier line already sets it."
-CHANGED_AND_TURNED = "Changed {what} and turned on Only offer these keys. U undoes both."
+CHANGED_AND_TURNED = "Changed {what} and turned on Only offer these keys. u undoes both."
 MARKED_HOSTS_ARE_IN_FILES = "The marked hosts are in {docs} files, {docs2}. This only works on hosts from one of them at a time."
 AND_STOP_WORKING = "{who_jumps} {alias} and {will} stop working."
 SETTINGS_OF_STAY = "The settings of {doomed} stay for {rest}."
 THESE_LINES_GO = "These lines go:"
-DELETED_U_BRINGS_THEM_BACK = "Deleted {them}: {names}. U brings them back."
+DELETED_U_BRINGS_THEM_BACK = "Deleted {them}: {names}. u brings them back."
 
 # screens: settings several hosts share
-SHARING_TAKES_AT_LEAST_TWO = "Sharing takes at least two hosts. Mark another one with Space, then press R."
+SHARING_TAKES_AT_LEAST_TWO = "Sharing takes at least two hosts. Mark another one with Space, then press r."
 ALREADY_SHARE_EVERYTHING = "{names} already share everything. They're one entry in the file."
 LEAVES_SOME_HOSTS_OUT = "{odd} leaves some hosts out with !, and that can't be shared with others. Unmark it."
 HAVE_NO_SETTING_IN_COMMON = "{names} have no setting in common that could be shared."
@@ -1557,7 +1557,7 @@ BUT_SSH_LOOKS_UP_FULL = "But ssh looks up full names here (CanonicalizeHostname)
 SHARE_WHAT = "Share {what}?"
 SHARING_WITH = "sharing {what} with {where}"
 SHARED_WITH_WHERE = "Shared {what} with {where}"
-SHARED_LOOK_FOR_UNDER_SHARED = "Shared {what}. Look for {where} under Shared settings. U undoes it."
+SHARED_LOOK_FOR_UNDER_SHARED = "Shared {what}. Look for {where} under Shared settings. u undoes it."
 STOPPED_NOTHING_CHANGED_SSH = "Stopped, nothing changed: ssh says {wrong} would get different settings."
 ALL_GET_EXACTLY = "All {hosts} get exactly what they get now. "
 SSH_AGREES = "ssh agrees{more}."
@@ -1574,7 +1574,7 @@ GETS_PART = "Gets "
 FROM_SPOT = " from {spot}. "
 EVERYTHING_IN_HERE_IS_ALSO = "Everything in here is also set earlier for this host, and the first one counts. "
 NOBODY = "Nobody"
-NO_HOST_IN_YOUR_LIST = "No host in your list gets anything from here. Press D in the list to delete it."
+NO_HOST_IN_YOUR_LIST = "No host in your list gets anything from here. Press d in the list to delete it."
 USE_IT = "{hosts} use{s} it"
 ENTER_WRITE_IT_INTO_THEM = "Enter write it into them  "
 INCLUDES_ANOTHER_FILE = "{spot} includes another file, so it can't be moved into the hosts."
@@ -1585,11 +1585,11 @@ WRITE_INTO = "Write {spot} into {hosts}?"
 WRITE_AND_REMOVE = "write and remove"
 UNSHARING_SPOT = "unsharing {spot}"
 MOVED_INTO_HOSTS = "Moved into the hosts: {spot}"
-SETTINGS_OF_NOW_U_BRINGS = "{users} {has} the settings of {spot} now. U brings it back."
+SETTINGS_OF_NOW_U_BRINGS = "{users} {has} the settings of {spot} now. u brings it back."
 IS_IN_AND_SETTINGS_CANT = "{n} is in {file_name}, and settings can't be moved to another file."
-HAS_NO_ENTRY = "{n} has no entry of its own. Add it first, with A in the list."
+HAS_NO_ENTRY = "{n} has no entry of its own. Press a in the list to add it first."
 NEW_SHARED_SETTINGS_FOR = "New shared settings for"
-IF_HOSTS_HAVE_SETTINGS = "If hosts have settings in common already, mark them with Space, then press R."
+IF_HOSTS_HAVE_SETTINGS = "If hosts have settings in common already, mark them with Space, then press r."
 IS_THERE_ALREADY_THESE = "{said} is there already. These are its settings."
 ADDING_SHARED_SETTINGS = "adding shared settings for {text}"
 ADDED_SHARED_SETTINGS = "Added shared settings for {text}"
@@ -1608,9 +1608,9 @@ PART_OF_NAME = "part of the name"
 SSH_FILLS_IT = "ssh fills it in"
 TO_SSH_NONE_IS_SAME = "To ssh none is the same as not set here, so it still uses {value} from {where}. 0 turns it off."
 NO_HOST_CALLED_HERE = "No host called {hop} here, so ssh will look it up as an address."
-SSH_CANT_CONNECT = "ssh can't connect like that: {where} {what}. U undoes it."
-REMOVED_U_BRINGS_IT_BACK = "Removed {what}. U brings it back."
-UNSET_ALL_LINES_U_BRINGS = "{label} unset, all {lines} lines. U brings it back."
+SSH_CANT_CONNECT = "ssh can't connect like that: {where} {what}. u undoes it."
+REMOVED_U_BRINGS_IT_BACK = "Removed {what}. u brings it back."
+UNSET_ALL_LINES_U_BRINGS = "{label} unset, all {lines} lines. u brings it back."
 VALUE_HERE_WOULD_ONLY_ADD = "a value here would only add to it"
 VALUE_HERE_WOULD_BE_IGNORED = "a value here would be ignored"
 OR_SET_DIFFERENT_VALUE_HERE = "or set a different value here"
@@ -1621,29 +1621,29 @@ USES_FIRST_ONE_IT_FINDS = "uses the first one it finds"
 TAKES_ONLY_FIRST_OF_PROXYJUMP = "takes only the first of ProxyJump and ProxyCommand"
 ALREADY_SETS_AND_SSH = "{place} already sets {keyword} {value}, and ssh {first}."
 AT_TOP_OF_FILE_LINE = "At the top of the file, {line_name}"
-NOWHERE_TO_GO_FROM_HERE = "Nowhere to go from here. L works on settings that are ignored or come from somewhere else."
+NOWHERE_TO_GO_FROM_HERE = "Nowhere to go from here. l works on settings that are ignored or come from somewhere else."
 GO_TO = "{name}: go to"
 THIS_IS_LINE_ESC_GOES = "This is line {lineno}. Esc goes back to {back}."
 IGNORED = "  ignored"
 SEE_LINE_NAME = ", see {line_name}"
 NOT_SET_HERE_SO_SSH = "Not set here, so ssh uses {behind}. {l_goes_there}{help}"
 ITS_DEFAULT = "its default"
-L_GOES_THERE = "L goes there. "
-L_GOES = "L goes to where it's set. {help}"
+L_GOES_THERE = "l goes there. "
+L_GOES = "l goes to where it's set. {help}"
 MARK_OTHERS = "{mark}{others}, from {where}"
 N_OTHERS = "  +{others}"
 OTHERS_FROM_WHERE = " from {where}"
-L_GOES_TO_OTHERS = "L goes to the others. "
-SHADOW_TEXT_L_GOES_THERE = "{shadow_text} L goes there. "
+L_GOES_TO_OTHERS = "l goes to the others. "
+SHADOW_TEXT_L_GOES_THERE = "{shadow_text} l goes there. "
 TOP_OF_FILE_4 = "Top of file"
 THESE_APPLY_TO_EVERY_HOST = "These apply to every host that doesn't set its own."
 SHORT_NAME_YOU_TYPE = "The short name you type to connect, as in: ssh web1. A host can have several."
-HOST_NEEDS_ALIAS_TO_DELETE = "A host needs an alias. To delete the host, press D in the list."
+HOST_NEEDS_ALIAS_TO_DELETE = "A host needs an alias. To delete the host, press d in the list."
 SHARED_BY_CHANGES_HERE_APPLY = "Shared by: {patterns}. Changes here apply to all of them."
 SSHCFG_DOESNT_CHANGE_MATCH = "sshcfg doesn't change Match blocks"
 READ_ONLY_WORD = "Read-only"
 FROM_SOURCE = ", from {source}"
-V_SHOWS_WHAT_SSH_DOES = ". V shows what ssh does with it."
+V_SHOWS_WHAT_SSH_DOES = ". v shows what ssh does with it."
 READS_MORE_SETTINGS = "Reads more settings from another file. They only apply when this host matches."
 INCLUDE_LINES_ARE_READ = "Include lines are read-only in sshcfg. Change them in a text editor."
 ADD_OPTION = "Add an option..."
@@ -1653,7 +1653,7 @@ SSH_ONLY_READS_THIS_FILE = "ssh only reads this file for some hosts, so sshcfg c
 THIS_IS_LINE = "This is line {lineno}."
 THIS_IS_MATCH_BLOCK = "This is a Match block, and sshcfg doesn't change those."
 THIS_FILE_IS_READ = "This file is read-only here."
-UNSET_U_BRINGS_IT_BACK = "{name} unset. U brings it back."
+UNSET_U_BRINGS_IT_BACK = "{name} unset. u brings it back."
 SEPARATE_SEVERAL_WITH_SPACES = "Separate several with spaces. They all share these settings. * and ? are wildcards, and !name excludes one."
 GIVE_IT_ALIASES = "Give this host {n} aliases?"
 EACH_WORD_IS_ALIAS = "For ssh every word is an alias of its own, so it'd be in the list {n} times: {names}."
@@ -1672,7 +1672,7 @@ UPDATE = "update"
 LEAVE_AS = "leave as is"
 RENAMING_TO = "renaming {patterns} to {names}"
 RENAMED_PATTERNS = "Renamed {patterns} to {names}"
-RENAMED_TO_AND_UPDATED_U = "Renamed {behind_pairs} to {behind_pairs2} and updated {what}. U undoes it."
+RENAMED_TO_AND_UPDATED_U = "Renamed {behind_pairs} to {behind_pairs2} and updated {what}. u undoes it."
 ONLY_WILDCARDS_MATCH = "only wildcards match"
 IS_GONE_2 = "is gone"
 WHICH_NOW = "{who_jumps} {name}, which {why} now."
@@ -1710,7 +1710,7 @@ SSH_GOES_ON_OFFERING = "ssh goes on offering {said} as well."
 NEW_KEY_IS = "{said} The new key is in {path}, but not used here."
 IF_YOU_UNDO_FILE_STAYS = "{said} If you undo, the file {path} stays. Next: get {pub} onto these servers. The key doesn't work before that."
 UNTIL_THEN_SSH_ONLY_TRIES = " Until then, ssh only tries {tried} here if your agent has {them_it}."
-MADE_AND_PICKED_IT_NEXT = "Made {path} and picked it. Next: get {pub} onto the server, Y in the host list does that.{until} U unpicks it, but the file stays. {said}"
+MADE_AND_PICKED_IT_NEXT = "Made {path} and picked it. Next: get {pub} onto the server, y in the host list does that.{until} u unpicks it, but the file stays. {said}"
 CANT_FIND_SSH_KEYGEN_WHICH = "Can't find ssh-keygen, which makes the keys. It comes with OpenSSH, so install that first."
 FILE_NAME_FOR_NEW_KEY = "File name for the new key"
 NEW_KEY_3 = "New key"
@@ -1718,7 +1718,7 @@ GOES_IN_SSH_UNLESS = "Goes in ~/.ssh, unless you give a folder too. You get two 
 EXISTS_ALREADY_PICK = "{taken} exists already. Pick another name."
 COMMENT = "Comment"
 LABEL_AT_END_OF_PUBLIC = "A label at the end of the public key, so you can tell later whose it is and from which machine. Anyone who sees the public key can read it. Enter makes the key."
-MADE_NEXT_GET_PUB_ONTO = "Made {shown}. Next: get {path}.pub onto the server, Y in the host list does that."
+MADE_NEXT_GET_PUB_ONTO = "Made {shown}. Next: get {path}.pub onto the server, y in the host list does that."
 SUGGESTED = "  (suggested)"
 TYPE_OF_KEY = "Type of key"
 ENTER_SELECT_ESC_CANCEL = "Enter select  Esc cancel"
@@ -1748,11 +1748,11 @@ OR_PICK_ANOTHER_TYPE = ", or pick another type."
 IT_LEFT_BEHIND_SOMETHING = " It left {left} behind. Something may be missing, so don't use "
 THEM_END = "them."
 IT_END = "it."
-NOW_USING_INSTEAD_OF_U = "Now using {name} instead of {dropped}. U switches back."
+NOW_USING_INSTEAD_OF_U = "Now using {name} instead of {dropped}. u switches back."
 DROPPED_OTHERS = "{dropped} others"
-NOW_USING_REMOVED_U_BRINGS = "Now using {only}{name}, removed {what}. U brings {them} back."
+NOW_USING_REMOVED_U_BRINGS = "Now using {only}{name}, removed {what}. u brings {them} back."
 ONLY = "only "
-ENTER_EDIT_D_REMOVE_U = "Enter edit  D remove  U undo  Esc done"
+ENTER_EDIT_D_REMOVE_U = "Enter edit  d remove  u undo  Esc done"
 ADDED_IF_THAT_WAS_MEANT = "Added {new}. If that was meant to be one, put quotes around it."
 KEPT_AS_ONE_WITH_SPACE = "Kept as one, with the space in it. More go in with Add..."
 
@@ -1769,7 +1769,7 @@ USE_VALUE = 'Use "{value}"'
 ADD_TO = "Add to {label}"
 TYPE_TO_FIND_OR_ENTER = "Type to find or enter a value  Enter accept  Esc cancel"
 MARKED_HOSTS_DONT_ALL_HAVE = "The marked hosts don't all have the same {label}, so sshcfg can't move it there. Add it under {label2} and remove it here."
-MOVED_IT_TO_ON_U = "Moved it to {label} on {hosts}. U undoes it."
+MOVED_IT_TO_ON_U = "Moved it to {label} on {hosts}. u undoes it."
 ITS_UNDER_NOW = "It's under {label} now."
 THERE_WORD = "there"
 DIRECTION = "Direction"
@@ -1807,7 +1807,7 @@ ISNT_PORT_USE_NUMBER = "{port} isn't a port. Use a number from 1 to 65535."
 N_0_ONLY_WORKS = "0 only works for a port on the server, which then picks a free one."
 
 # screens: options we have no widget for
-LEFT_AS_IT_WAS_X = "Left as it was. X removes it."
+LEFT_AS_IT_WAS_X = "Left as it was. x removes it."
 THERES_MORE_ON_THIS_LINE = "There's more on this line than ssh takes here, so edit it as it is."
 LOOPBACK_ONLY_THIS_MACHINE = "loopback, only this machine"
 USED_IN_YOUR_CONFIG = "used in your config"
@@ -1821,8 +1821,8 @@ FOR_SHELLS = "{name} for shells"
 TYPE_BOTH = "Type both..."
 FOR_EVERYTHING = "{first} for everything"
 FOR_EVERYTHING_ELSE = "{name} for everything else"
-ENTER_EDIT_D_REMOVE_ESC = "Enter edit  D remove  Esc done"
-IS_ONLY_ENTRY_TO_UNSET = "{items} is the only entry. To unset {name}, press Esc, then X in the form."
+ENTER_EDIT_D_REMOVE_ESC = "Enter edit  d remove  Esc done"
+IS_ONLY_ENTRY_TO_UNSET = "{items} is the only entry. To unset {name}, press Esc, then x in the form."
 REMOVED_POP = "Removed {pop}."
 
 # screens: algorithm lists
@@ -1846,7 +1846,7 @@ IN_SSHS_OWN_LIST = " In ssh's own list."
 NOT_IN_SSHS_OWN_LIST = " Not in ssh's own list."
 NUMBERS_ARE_ORDER_NEW_TICK = " The numbers are the order. A new tick goes last."
 SPACE_TICK_ENTER_USE_ESC = "Space tick  Enter use  Esc back"
-NOTHING_IS_TICKED_TICK = "Nothing is ticked. Tick one, or Esc and X in the form to unset it."
+NOTHING_IS_TICKED_TICK = "Nothing is ticked. Tick one, or Esc and x in the form to unset it."
 THAT_LEAVES_SSH_WITH_NOTHING = "That leaves ssh with nothing to use. Untick one."
 WHAT_DOES_SERVER_NEED = "What does the server need?"
 PASTE_SSHS_ERROR_MESSAGE = "Paste ssh's error message..."
@@ -1884,14 +1884,14 @@ NOTE = "Note"
 NOTE_COMMENT_IN_FILE = "Note, a comment in the file"
 THE_NOTE = "the note"
 THERES_NO_NOTE = "There's no note."
-NOTE_REMOVED_U_BRINGS = "Note removed{this_is_another_}. U brings it back."
+NOTE_REMOVED_U_BRINGS = "Note removed{this_is_another_}. u brings it back."
 THIS_IS_ANOTHER_COMMENT = ", this is another comment on the same host"
 
 # screens: what ssh would really do
 DOESNT_MATCH_SO_NOTHING = "{name} doesn't match {patterns}, so nothing from there applies."
 ENTER_DONE_CTRL_U_CLEAR = "Enter done  Ctrl-U clear"
-ENTER_WHOLE_VALUE_FIND_L = "Enter whole value  / find{n_next}  L its line  Tab section  Esc back"
-N_NEXT = "  N next"
+ENTER_WHOLE_VALUE_FIND_L = "Enter whole value  / find{n_next}  l its line  Tab section  Esc back"
+N_NEXT = "  n next"
 WITH_YOUR_UNSAVED_CHANGES = "With your unsaved changes. Connecting uses the saved file, so save first."
 WHAT_SSH_WILL_DO = "{target} > {name}, what ssh will do"
 NOT_SET = "Not set."
@@ -1972,12 +1972,12 @@ YOUR_SSH_AGENT_HOLDS_KEY = "Your ssh-agent holds {loaded} key{s}"
 NOT_FROM_THIS_LIST = ", {others} not from this list."
 TARGET_KEYS = "{target} > Keys"
 NO_PRIVATE_KEYS_IN_SSH_AND = "No private keys in ~/.ssh, and the config names none."
-PUB_BELONGS_TO_ANOTHER_KEY = "{name}.pub belongs to another key, and that one is in your agent. {name2} isn't. A adds it."
-YOUR_SSH_AGENT_HAS_ALREADY = "Your ssh-agent has {name} already. A takes it out."
+PUB_BELONGS_TO_ANOTHER_KEY = "{name}.pub belongs to another key, and that one is in your agent. {name2} isn't. Press a to add it."
+YOUR_SSH_AGENT_HAS_ALREADY = "Your ssh-agent has {name} already. Press a to take it out."
 PUB_AND_PUB_ARE_SAME = "{name}.pub and {name2}.pub are the same, and {name3} is locked, so sshcfg can't tell which of the two your agent has. ssh-keygen -y -f {path} shows what belongs in its .pub."
 ADDED_BUT_PUB_BELONGS = "Added {name}, but {name2}.pub belongs to another key. ssh goes by the .pub, so without the agent logins with it fail. Delete the .pub, or make a new one with ssh-keygen -y."
-YOUR_SSH_AGENT_HAS_WITHOUT = "Your ssh-agent has {name}. Without its .pub sshcfg can't tell which one that is in there, so A can't take it out again."
-YOUR_SSH_AGENT_HAS = "Your ssh-agent has {name}, but {name2}.pub belongs to another key, so A can't take it out again."
+YOUR_SSH_AGENT_HAS_WITHOUT = "Your ssh-agent has {name}. Without its .pub sshcfg can't tell which one that is in there, so it can't take it out again."
+YOUR_SSH_AGENT_HAS = "Your ssh-agent has {name}, but {name2}.pub belongs to another key, so sshcfg can't take it out again."
 AGENT_SOCKET_IS_NONE = "Agent socket is none in your defaults, so ssh doesn't use an agent."
 AGENT_SOCKET_IN_YOUR_DEFAULTS = "Agent socket in your defaults depends on the host, so no agent is shown."
 CANT_TELL_WHICH_SSH_AGENT = "Can't tell which ssh-agent your defaults mean."
@@ -2005,15 +2005,15 @@ SSH_TRIES_IT_FOR_EVERY = "ssh tries it for every host without a key of its own, 
 MATCH_BLOCK_OR_INCLUDED_FILE = " A Match block or an included file may give some of them another one."
 NO_HOST_IN_YOUR_CONFIG = "No host in your config uses it. Something else still might, like git."
 NOTHING_IN_HOST_LIST_USES = "Nothing in the host list uses {name}.{h_gives_it_to_a_}"
-H_GIVES_IT_TO_HOST = " H gives it to a host."
+H_GIVES_IT_TO_HOST = " h gives it to a host."
 MARK_ALL_IN_HOST_LIST = "Mark all {ours} in the host list..."
 HOSTS_WITH = "Hosts with {name}"
 THROUGH_VIA = "  through {via}"
 OTHER_GOT_UNMARKED = " {others} other{s} got unmarked."
-MARKED_HOSTS_WITH_E_CHANGES = "Marked the {ours} hosts with {name}. E changes them all.{before}"
+MARKED_HOSTS_WITH_E_CHANGES = "Marked the {ours} hosts with {name}. e changes them all.{before}"
 IS_ONLY = "{name} is the only one with {name2}."
 CANT_BE_INSTALLED_ON_SERVER = "{name} can't be installed on a server. {why}"
-NO_HOSTS_YET_GO_BACK = "No hosts yet. Go back and press A to add one."
+NO_HOSTS_YET_GO_BACK = "No hosts yet. Go back and press a to add one."
 INSTALL_ON = "Install {name} on"
 USES_IT = "uses it"
 CANT_BE_USED = "{name} can't be used. {why}"
@@ -2035,12 +2035,12 @@ MAKES_READABLE = "Makes {path} readable for you and nobody else."
 SAME_AS_CHMOD_600 = "Same as: chmod 600 {path}"
 FIX_WORD = "fix"
 CANT_CHANGE = "Can't change {name}: {strerror}"
-ONLY_YOU_CAN_READ_NOW = "Only you can read {name} now. It was {old:03o}, and U doesn't change that back."
+ONLY_YOU_CAN_READ_NOW = "Only you can read {name} now. It was {old:03o}, and u doesn't change that back."
 CANT_GO_IN_AGENT = "{name} can't go in the agent."
 PRESS_ANY_KEY_TO_GO = "\nPress any key to go back."
 CANT_RUN_SSH_ADD_STRERROR = "can't run ssh-add: {strerror}"
 ISNT_IN_AGENT_SSH_ADD = "{name} isn't in the agent. ssh-add didn't take it."
-ADDED_TO_YOUR_SSH_AGENT = "Added {name} to your ssh-agent. A takes it out again."
+ADDED_TO_YOUR_SSH_AGENT = "Added {name} to your ssh-agent. Press a to take it out again."
 MAY_STILL_BE_IN_AGENT = "{name} may still be in the agent. {silent}"
 AGENT_KEPT = "The agent kept {name}. "
 SSH_ADD_SAYS = "ssh-add says: {why}"
@@ -2051,19 +2051,19 @@ TOOK_OUT_OF_YOUR_SSH = "Took {name} out of your ssh-agent. The file is still the
 SSH_REJECTS_YOU_CANT_SAVE = "ssh rejects {text}. You can't save until this is fixed."
 BROKEN_PROBLEM = "{broken} problem{s}"
 THING_WORTH_LOOK = "{look} thing{s} worth a look"
-PRESS_P = "{parts}. Press P"
+PRESS_P = "{parts}. Press p"
 SSH_REJECTS_THIS = "ssh rejects this"
 DOESNT_WORK = "Doesn't work"
 WORTH_LOOK = "Worth a look"
-F_FIX = "F fix it  "
+F_FIX = "f fix it  "
 TARGET_PROBLEMS = "{target} > Problems"
 ENTER_GO = "Enter go to it  "
-U_UNDO_S_SAVE_ESC = "U undo  S save  Esc back"
+U_UNDO_S_SAVE_ESC = "u undo  s save  Esc back"
 SETTINGS_THAT_DONT_WORK = "Settings that don't work, or may not do what you think."
 NO_PROBLEMS_FOUND = "No problems found."
 THIS_ONE_NEEDS = "This one needs you to decide. Enter goes to it."
 FIX_FOR = "the fix for {where}"
-DONE_U_UNDOES = "{done}. U undoes it."
+DONE_U_UNDOES = "{done}. u undoes it."
 WHICH_ONE = "Which one?"
 BLOCKS_TEXT_LINE_LINE = "{blocks}  {text}, line {line}"
 
@@ -2080,9 +2080,9 @@ WHAT_IT_MEANS = "What it means"
 NOT_SET_2 = "not set"
 WHAT_TO_TRY = "What to try"
 WHY_IT_DIDNT_CONNECT = "{target} > {target2}, why it didn't connect"
-ISNT_IN_YOUR_LIST = "{host} isn't in your list, so there's no setting to go to. Add it with A in the list."
+ISNT_IN_YOUR_LIST = "{host} isn't in your list, so there's no setting to go to. Press a in the list to add it."
 ALLOW_FOR = "Allow {add} for {host}?"
-ADDED_TO_S_SAVES = "Added to {host}. S saves it, then connect again."
+ADDED_TO_S_SAVES = "Added to {host}. s saves it, then connect again."
 SSHCFG_CANT_TELL_WHICH_ENTRY = "sshcfg can't tell which entry it is, but ssh's own message names it."
 ISNT_YOURS_SO_ITS_OWNER = "{path} isn't yours, so its owner has to remove the entry."
 IT_TAKES_TOO_LONG = "it takes too long"
@@ -2098,7 +2098,7 @@ FORGET_OLD_KEY_OF = "Forget the old key of {host}?"
 SSH_KEYGEN_DIDNT_REMOVE = "ssh-keygen didn't remove it"
 SSH_KEYGEN_TAKES_TOO_LONG = "ssh-keygen takes too long"
 OLD_KEY_IS_STILL_THERE = "The old key is still there: {error}"
-FORGOTTEN_THERE_BUT_HAS_KEY = "Forgotten there, but {more} has a key for {name} too. If ssh still complains, W on the host leads to that one."
+FORGOTTEN_THERE_BUT_HAS_KEY = "Forgotten there, but {more} has a key for {name} too. If ssh still complains, w on the host leads to that one."
 FORGOTTEN_ASKS = "Forgotten. {asks} "
 ONLY_TYPE_YES = "Only type yes if it's {fingerprint}."
 RIGHT_ONE = "the right one"
@@ -2132,7 +2132,7 @@ TURN_OFF = "turn off"
 FORGOT_THEM = "Forgot them."
 HISTORY_IS_ON_HOSTS = "History is on. Hosts you connect to from now on are remembered."
 HISTORY_IS_OFF = "History is off, but what was recorded is still in {path}. Can't write that: {kept}."
-HISTORY_IS_OFF_AND_FORGOTTEN = "History is off and forgotten. O turns it back on."
+HISTORY_IS_OFF_AND_FORGOTTEN = "History is off and forgotten. o turns it back on."
 BUT_ONLY_UNTIL_YOU_QUIT = "{done} But only until you quit. Can't write {path}: {error}"
 CONNECTS = "connects"
 OPENS_ITS_SETTINGS = "opens its settings"
@@ -2146,7 +2146,7 @@ WHAT_IT_DOES_IN_HOST = "What it does in the host list. Everywhere else it's the 
 WHEEL_SCROLLS = "Wheel scrolls"
 WHETHER_WHEEL_MOVES_THROUGH = "Whether the wheel moves through lists and long texts."
 ORDER_OF_LIST = "Order of the list"
-HOW_HOST_LIST_IS_SORTED = "How the host list is sorted. It never changes the file. O in the list does the same."
+HOW_HOST_LIST_IS_SORTED = "How the host list is sorted. It never changes the file. o in the list does the same."
 REMEMBER_RECENT_HOSTS = "Remember recent hosts"
 WHICH_HOSTS_YOU_CONNECT = "Which hosts you connect to from here, when and how often. It's in {path} and never leaves this machine. No also forgets what's there."
 OFF_FOR_NOW = "  off for now"
@@ -2159,25 +2159,26 @@ WHEEL = "The wheel"
 DOUBLE_CLICK_ON_HOST_NOW = "A double click on a host {values} now."
 READ_ONLY_PART = ", read-only"
 PROXYJUMP_FROM = "ProxyJump {via}, from {where}"
-MORE_PRESS_E_TO_SEE = "... {options} more. Press E to see them"
+MORE_PRESS_E_TO_SEE = "... {options} more. Press e to see them"
 NAME_GOT = "{name} {got}, from {where}"
 NOTHING_SET = "Nothing set."
 DOESNT_MATCH_FILTER_ANYMORE = "{label} doesn't match the filter anymore."
-R_SHOWS_WHO_USES = ". R shows who uses it"
+R_SHOWS_WHO_USES = ". r shows who uses it"
 SORTED_BY_NAME_2 = "Sorted by name"
-NO_HOSTS_YET_ADDS = "No hosts yet. A adds one, I finds some in shell history."
+NO_HOSTS_YET_ADDS = "No hosts yet. Press a to add one, i to find some in shell history."
 NAME_OR_VIA_BASTION = "  A name, or via:bastion  user:root  key:id_work"
 GROUP_PROD = "  group:prod"
 CHANGED_ON_DISK_SO = "{source} changed on disk, so that key did nothing."
 NOTHING_MATCHES_FILTER_ESC = "Nothing matches the filter. Esc shows all hosts."
-NO_HOSTS_YET_ADDS_ONE = "No hosts yet. A adds one."
+NO_HOSTS_YET_ADDS_ONE = "No hosts yet. Press a to add one."
+KEYS_ARE_SMALL_LETTERS = "The keys are small letters, except K. Is Caps Lock on?"
 IS_ONE_YOU_MARKED_FILTER = "{label} is the one you marked, but the filter hides it."
-PRESS_ANY_KEY_TO_GO_BACK = "\nPress any key to go back, or W to find out why."
+PRESS_ANY_KEY_TO_GO_BACK = "\nPress any key to go back, or w to find out why."
 SSH_IS_DONE_PRESS_ANY = "\nssh is done. Press any key to go back."
 
 # screens: installing a key
 CANT_INSTALL_KEY_IT_ISNT = "{label}: can't install a key because it isn't a single host."
-SSH_DOESNT_TAKE_AS_NAME = "ssh doesn't take {alias} as a name. Rename it first, E and then Alias."
+SSH_DOESNT_TAKE_AS_NAME = "ssh doesn't take {alias} as a name. Rename it first, e and then Alias."
 CONFIG_MAY_HAVE_COMMANDS = "the config may have commands in it (Match exec), and ssh runs those when it connects."
 SSH_CANT_USE = "ssh can't use {alias} like this, so there's no way in: {why}"
 INSTALL_KEY = "Install a key on {alias}"
@@ -2201,7 +2202,7 @@ NAME_PUB_BELONGS = "{name}.pub belongs to another key"
 WITH_THAT_ON_SERVER_OTHER = "With that on the server, the other key could log in there and {name} couldn't. sshcfg can send the right half, which it got from the key itself."
 SSH_GOES_BY_PUB_TOO = "ssh goes by the .pub too, so logins with {name} only work once you replace that file or delete it."
 SEND_RIGHT = "send the right one"
-MOVE_IT_AWAY_AND_PRESS = "{pub} {e}. Move it away and press Y again to make a new one from the key."
+MOVE_IT_AWAY_AND_PRESS = "{pub} {e}. Move it away and press y again to make a new one from the key."
 CANT_READ_PUB_STRERROR = "Can't read {pub}: {strerror}"
 THERES_NO_KEY = "There's no key at {path}."
 HAS_NO_PUB_FILE = "{name} has no .pub file"
@@ -2255,11 +2256,11 @@ BUT_LOGGING = "{done}, but logging in with it didn't work: {said}"
 SSH_GAVE_NO_REASON = "ssh gave no reason"
 LOGGING_IN_WITH_IT_WORKS = "{done}. Logging in with it works."
 SSH_GOT = "{done}. ssh got in with another key this time, so sshcfg can't tell if this one works."
-IS_SET_TO_USE = "{said} {alias} is set to use it, S saves that."
+IS_SET_TO_USE = "{said} {alias} is set to use it, s saves that."
 SSH_DOESNT_KNOW_TO_USE = "{said} ssh doesn't know to use it for {alias} yet. Add IdentityFile {path} to it in {file_name}, which is read-only here."
 ISNT_SET_TO_USE = "{alias} isn't set to use this key yet, so ssh may never try it."
 THIS_ALSO_SETS = "This also sets it for {names}. They share their settings."
-USES_IT_NOW_S_SAVES = "{said} {alias} uses it now. S saves that, U undoes it."
+USES_IT_NOW_S_SAVES = "{said} {alias} uses it now. s saves that, u undoes it."
 
 # screens: testing hosts
 SSH_LOGS_IN_TO_EACH = "ssh logs in to each one and leaves again, without running anything there. Servers log that, and some block you for a while after too many failed logins."
@@ -2281,7 +2282,7 @@ ENTER_TEST_AGAIN = "Enter test again  "
 ENTER_WHAT_TO_DO = "Enter what to do  "
 ENTER_ITS_SETTINGS = "Enter its settings  "
 ENTER_CONNECT = "Enter connect  "
-SPACE_DETAILS_T_TEST_AGAIN = "Space details  T test again  "
+SPACE_DETAILS_T_TEST_AGAIN = "Space details  t test again  "
 TARGET_TEST = "{target} > Test"
 STOPPED = "Stopped."
 STOPPED_ESC_AGAIN_GOES_BACK = "Stopped. Esc again goes back to the list."
@@ -2290,23 +2291,23 @@ WHAT_SSH_SAYS_2 = "What ssh says:"
 STILL_TESTING_OLD_VERSION_CANT = "Still testing the old version. Can't use the new one: {strerror}"
 ISNT_IN_LIST_ANYMORE = "{alias} isn't in the list anymore."
 CONNECTED_SINCE = "connected since"
-IT_WAS_T_TESTS = "It was: {text}. T tests it again."
+IT_WAS_T_TESTS = "It was: {text}. t tests it again."
 CHANGED_SINCE = "changed since"
-IT_WAS_T_TESTS_IT = "It was: {text}. T tests it with your changes."
+IT_WAS_T_TESTS_IT = "It was: {text}. t tests it with your changes."
 
 # screens: another way to connect
 CANT_READ_CONFIG_STRERROR = "Can't read the config: {strerror}"
-ENTER_C_COPY_COMMAND = "Enter {start_change}  C copy command"
+ENTER_C_COPY_COMMAND = "Enter {start_change}  c copy command"
 START = "start"
 CHANGE = "change"
-X_AS_IN_CONFIG = "  X as in config"
-P_PUT_IN_CONFIG = "  P put in config"
+X_AS_IN_CONFIG = "  x as in config"
+P_PUT_IN_CONFIG = "  p put in config"
 ESC_BACK_PART = "  Esc back"
 ANOTHER_WAY = "{target} > {alias}, another way"
 ONLY_THIS_TIME_CONFIG_STAYS = "Only this time. The config stays as it is."
-IF_YOU_NEED_THIS_AGAIN = "If you need this again, P puts it in the config."
+IF_YOU_NEED_THIS_AGAIN = "If you need this again, p puts it in the config."
 SSH_WONT_TAKE = "ssh won't take this: {error}"
-C_SHOWS = " ... C shows all of it"
+C_SHOWS = " ... c shows all of it"
 COMMAND_PART = " Command "
 JUST_THIS_TIME = "Just this time"
 ITS_PROXY_COMMAND = "its proxy command"
@@ -2352,7 +2353,7 @@ DEBUGGING_OUTPUT = "Debugging output"
 SSH_TELLS_WHAT_IT_DOES = "ssh tells what it does: the address, the keys it tries, what the server answers. To find out why a login fails."
 COMMAND_TO_RUN_ON_SERVER = "Command to run on the server"
 LIKE_UPTIME_OR_DF_H = "Like uptime or: df -h / | tail -1. The server's shell gets it exactly like that."
-ONLY_THIS_TIME_X = "Only this time. X on the row goes back to what the config says."
+ONLY_THIS_TIME_X = "Only this time. x on the row goes back to what the config says."
 USER_CHECK_VALUE = "User {check_value}"
 ONLY_THIS_KEY_GETS_OFFERED = "Only this key gets offered, and only this time."
 NO_PRIVATE_KEYS_IN_SSH_IF = "No private keys in ~/.ssh. If yours is somewhere else, enter its path."
@@ -2381,7 +2382,7 @@ SSH_KEEPS_OFFERING_KEYS = "ssh keeps offering the keys from {where} too, and tho
 THESE_SETTINGS_AND_CHANGES_TOO = "{others} {share_shares} these settings and changes too."
 PUT_THIS_IN_CONFIG = "Put this in the config for {alias}?"
 PUT_IT = "put it in"
-ITS_IN_CONFIG_NOW = "It's in the config now. In the host list, S saves it and U takes it back."
+ITS_IN_CONFIG_NOW = "It's in the config now. In the host list, s saves it and u takes it back."
 
 # startup
 SSHCFG_TEXT = "sshcfg: {text}"
@@ -2935,7 +2936,7 @@ class Bind(NamedTuple):
     """One line of the ? screen, and maybe a footer hint."""
     screen: str  # where it works, see KEYS
     group: str  # what they're trying to do
-    keys: str  # a capital works in either case, the footer names the first one
+    keys: str  # exactly what to press, the footer names the first one
     does: str  # for the ? screen
     footer: str = ""  # only for what you can't get by without. Shortcuts and second ways are for ? alone
     when: str = ""  # the footer only has it then
@@ -2947,20 +2948,20 @@ class Bind(NamedTuple):
 # read-only), find (typing in one), keys, failure, settings, mouse and any (those are on all of them)
 KEYS = [
     Bind("list", "Hosts", "Enter", "Connect. Logging out brings you back here", "connect"),
-    Bind("list", "Hosts", "W", "Connect another way: other user or key, one command, sftp, a forward"),
-    Bind("list", "Hosts", "E", "Edit its settings", "edit"),
-    Bind("list", "Hosts", "A", "Add a host", "add"),
-    Bind("list", "Hosts", "C", "Copy it under a new alias", "copy", spare=True),
-    Bind("list", "Hosts", "D", "Delete it", "delete"),
-    Bind("list", "Hosts", "M", "Move it up or down in the file, to a group or to another file. Renames groups too"),
-    Bind("list", "Hosts", "V", "What ssh will really do for it"),
-    Bind("list", "Hosts", "Y", "Install your public key on it, to log in without a password"),
-    Bind("list", "Hosts", "T", "Test if you can log in, without opening a session"),
-    Bind("list", "Hosts", "I", "Find hosts to add in your shell history"),
-    Bind("list", "Hosts", "K", "Your keys and who uses them. With Shift, k moves up"),
-    Bind("list", "Hosts", "G", "Edit the defaults, for hosts that don't set their own", "defaults", "unfiltered", True),
+    Bind("list", "Hosts", "w", "Connect another way: other user or key, one command, sftp, a forward"),
+    Bind("list", "Hosts", "e", "Edit its settings", "edit"),
+    Bind("list", "Hosts", "a", "Add a host", "add"),
+    Bind("list", "Hosts", "c", "Copy it under a new alias", "copy", spare=True),
+    Bind("list", "Hosts", "d", "Delete it", "delete"),
+    Bind("list", "Hosts", "m", "Move it up or down in the file, to a group or to another file. Renames groups too"),
+    Bind("list", "Hosts", "v", "What ssh will really do for it"),
+    Bind("list", "Hosts", "y", "Install your public key on it, to log in without a password"),
+    Bind("list", "Hosts", "t", "Test if you can log in, without opening a session"),
+    Bind("list", "Hosts", "i", "Find hosts to add in your shell history"),
+    Bind("list", "Hosts", "K", "Your keys and who uses them"),
+    Bind("list", "Hosts", "g", "Edit the defaults, for hosts that don't set their own", "defaults", "unfiltered", True),
     Bind("list", "Find a host", "/", "Filter by alias, address, user, key or note", "filter"),
-    Bind("list", "Find a host", "O", "Pick the order, and what's kept about recent hosts"),
+    Bind("list", "Find a host", "o", "Pick the order, and what's kept about recent hosts"),
     Bind("list", "Find a host", "Esc", "Show all hosts again", "show all", "filtered"),
     Bind("filter", "While typing a filter", "Enter", "Connect to the highlighted host", "connect"),
     Bind("filter", "While typing a filter", "Tab", "Keep the filter, the other keys work again", "keep filter"),
@@ -2971,66 +2972,66 @@ KEYS = [
     Bind("marked", "Several hosts at once", "Enter", "Connect to the highlighted one only", "connect"),
     Bind("marked", "Several hosts at once", "Space", "Mark or unmark it and move down", "mark"),
     Bind("marked", "Several hosts at once", "*", "Mark everything shown, or unmark it", "all"),
-    Bind("marked", "Several hosts at once", "E", "Change a setting on all marked ones", "change marked"),
-    Bind("marked", "Several hosts at once", "D", "Delete all marked ones", "delete marked"),
-    Bind("marked", "Several hosts at once", "M", "Move all marked ones, also to a group or another file", "move marked"),
-    Bind("marked", "Several hosts at once", "T", "Test if you can log in to the marked ones"),
-    Bind("marked", "Several hosts at once", "R", "Share the settings they have in common", "share"),
+    Bind("marked", "Several hosts at once", "e", "Change a setting on all marked ones", "change marked"),
+    Bind("marked", "Several hosts at once", "d", "Delete all marked ones", "delete marked"),
+    Bind("marked", "Several hosts at once", "m", "Move all marked ones, also to a group or another file", "move marked"),
+    Bind("marked", "Several hosts at once", "t", "Test if you can log in to the marked ones"),
+    Bind("marked", "Several hosts at once", "r", "Share the settings they have in common", "share"),
     Bind("marked", "Several hosts at once", "/", "Filter, the marks stay", "filter"),
     Bind("marked", "Several hosts at once", "Esc", "Unmark all", "unmark"),
-    Bind("marked", "Undo and save", "U, Ctrl-Z", "Undo the last change", "undo", "changed"),
-    Bind("marked", "Undo and save", "S", "Show what changed, then save", "save", "changed"),
-    Bind("marked", "Undo and save", "Q", "Leave sshcfg, asks about unsaved changes", "quit"),
-    Bind("list", "Settings several hosts share", "R", "New ones for a group. On shared settings: who uses them"),
-    Bind("list", "Undo and save", "U, Ctrl-Z", "Undo the last change", "undo", "changed"),
+    Bind("marked", "Undo and save", "u, Ctrl-Z", "Undo the last change", "undo", "changed"),
+    Bind("marked", "Undo and save", "s", "Show what changed, then save", "save", "changed"),
+    Bind("marked", "Undo and save", "q", "Leave sshcfg, asks about unsaved changes", "quit"),
+    Bind("list", "Settings several hosts share", "r", "New ones for a group. On shared settings: who uses them"),
+    Bind("list", "Undo and save", "u, Ctrl-Z", "Undo the last change", "undo", "changed"),
     Bind("list", "Undo and save", "Ctrl-R", "Redo what you undid"),
-    Bind("list", "Undo and save", "H", "Changes since the last save, go back to any of them"),
-    Bind("list", "Problems", "P", "What doesn't work or may not be what you meant"),
-    Bind("list", "Undo and save", "B", "Backups, bring back all or one host"),
-    Bind("list", "Undo and save", "S", "Show what changed, then save", "save", "changed"),
-    Bind("list", "Undo and save", "Q", "Leave sshcfg, asks about unsaved changes", "quit"),
+    Bind("list", "Undo and save", "h", "Changes since the last save, go back to any of them"),
+    Bind("list", "Problems", "p", "What doesn't work or may not be what you meant"),
+    Bind("list", "Undo and save", "b", "Backups, bring back all or one host"),
+    Bind("list", "Undo and save", "s", "Show what changed, then save", "save", "changed"),
+    Bind("list", "Undo and save", "q", "Leave sshcfg, asks about unsaved changes", "quit"),
     Bind("move", "Moving hosts", "Up/Down", "One place up or down", "move"),
     Bind("move", "Moving hosts", "Tab, Shift-Tab", "To the next group, the previous one", "next group"),
-    Bind("move", "Moving hosts", "F", "Pick another file. Going past the end of this one works too", "to a file", "files"),
-    Bind("move", "Moving hosts", "G", "Pick a group or make a new one", "to a group"),
-    Bind("move", "Moving hosts", "R", "Rename the group they're in now", "rename group"),
+    Bind("move", "Moving hosts", "f", "Pick another file. Going past the end of this one works too", "to a file", "files"),
+    Bind("move", "Moving hosts", "g", "Pick a group or make a new one", "to a group"),
+    Bind("move", "Moving hosts", "r", "Rename the group they're in now", "rename group"),
     Bind("move", "Moving hosts", "Enter", "Keep them there. Asks first if that changes what ssh does", "keep"),
     Bind("move", "Moving hosts", "Esc", "Put them back where they were", "put back"),
     Bind("edit", "Change a setting", "Enter, Space", "Change it. Yes/no settings just flip", "change"),
-    Bind("edit", "Change a setting", "X", "Unset it, so the default counts again", "unset"),
-    Bind("edit", "Change a setting", "U, Ctrl-Z", "Undo, back to when you opened this form", "undo"),
+    Bind("edit", "Change a setting", "x", "Unset it, so the default counts again", "unset"),
+    Bind("edit", "Change a setting", "u, Ctrl-Z", "Undo, back to when you opened this form", "undo"),
     Bind("edit", "Change a setting", "Ctrl-R", "Redo what you undid in this form"),
     Bind("form", "Find a setting", "/", "Find by name or description", "find"),
-    Bind("form", "Find a setting", "N", "Next match, after /", "next", "found"),
+    Bind("form", "Find a setting", "n", "Next match, after /", "next", "found"),
     Bind("find", "While typing after /", "Enter, Esc", "Stay on the match, the other keys work again", "done"),
     Bind("find", "While typing after /", "Ctrl-U", "Erase everything", "clear"),
     Bind("find", "While typing after /", "Ctrl-W", "Erase a word"),
     Bind("form", "Find a setting", "Tab, Shift-Tab", "Next section, previous one", "section"),
-    Bind("form", "Where a value comes from", "L", "Go to the line that sets or overrides this one"),
-    Bind("form", "Where a value comes from", "V", "What ssh will really do for this host"),
-    Bind("edit", "Save and go back", "S", "Show what changed, then save", "save"),
+    Bind("form", "Where a value comes from", "l", "Go to the line that sets or overrides this one"),
+    Bind("form", "Where a value comes from", "v", "What ssh will really do for this host"),
+    Bind("edit", "Save and go back", "s", "Show what changed, then save", "save"),
     Bind("form", "Save and go back", "Esc", "Back to the list", "back"),
     Bind("keys", "The highlighted key", "Enter, Space", "Go to a host that uses it, or mark them all", "hosts", "used"),
-    Bind("keys", "The highlighted key", "H", "Use it for a host, or for all the marked ones", "use for a host",
+    Bind("keys", "The highlighted key", "h", "Use it for a host, or for all the marked ones", "use for a host",
          "unmarked"),
-    Bind("keys", "The highlighted key", "H", "Use it for a host, or for all the marked ones", "use for marked hosts",
+    Bind("keys", "The highlighted key", "h", "Use it for a host, or for all the marked ones", "use for marked hosts",
          "marked"),
-    Bind("keys", "The highlighted key", "A", "Add it to your ssh-agent, or take it out again", "add to agent", "out"),
-    Bind("keys", "The highlighted key", "A", "Add it to your ssh-agent, or take it out again", "take out of agent",
+    Bind("keys", "The highlighted key", "a", "Add it to your ssh-agent, or take it out again", "add to agent", "out"),
+    Bind("keys", "The highlighted key", "a", "Add it to your ssh-agent, or take it out again", "take out of agent",
          "in"),
-    Bind("keys", "The highlighted key", "F", "Let only you read the file, or ssh refuses it", "fix permissions",
+    Bind("keys", "The highlighted key", "f", "Let only you read the file, or ssh refuses it", "fix permissions",
          "open"),
-    Bind("keys", "The highlighted key", "Y", "Install it on a server, to log in without a password"),
-    Bind("keys", "More keys", "N", "Make a new one", "new key"),
-    Bind("keys", "Undo and save", "U, Ctrl-Z", "Undo, back to when you opened this screen", "undo", "changed"),
+    Bind("keys", "The highlighted key", "y", "Install it on a server, to log in without a password"),
+    Bind("keys", "More keys", "n", "Make a new one", "new key"),
+    Bind("keys", "Undo and save", "u, Ctrl-Z", "Undo, back to when you opened this screen", "undo", "changed"),
     Bind("keys", "Undo and save", "Ctrl-R", "Redo what you undid here"),
-    Bind("keys", "Undo and save", "S", "Show what changed, then save", "save", "changed"),
+    Bind("keys", "Undo and save", "s", "Show what changed, then save", "save", "changed"),
     Bind("keys", "Move around", "Tab, Shift-Tab", "Next section, previous one"),
     Bind("keys", "Move around", "Esc", "Back to the list", "back"),
     Bind("failure", "Why it didn't connect", "Enter, Space", "Go to the setting, or do what the row says", "go to it"),
-    Bind("failure", "Why it didn't connect", "U, Ctrl-Z", "Undo what you changed from here", "undo"),
+    Bind("failure", "Why it didn't connect", "u, Ctrl-Z", "Undo what you changed from here", "undo"),
     Bind("failure", "Why it didn't connect", "Ctrl-R", "Redo what you undid here"),
-    Bind("failure", "Why it didn't connect", "S", "Show what changed, then save", "save"),
+    Bind("failure", "Why it didn't connect", "s", "Show what changed, then save", "save"),
     Bind("failure", "Why it didn't connect", "Esc", "Back to the list", "back"),
     Bind("any", "Move around", "Up, Down, k, j", "One row"),
     Bind("any", "Move around", "Ctrl-P, Ctrl-N", "One row, also while typing"),
@@ -3059,7 +3060,7 @@ MARKS = [
     ("any", "from ...", "Set there, and counts here too"),
     ("any", "ignored", "Does nothing. The line it names already set this. ssh takes the first one"),
     ("form", "ssh rejects this", "ssh can't use it. Fix it or you can't save"),
-    ("list", "can't save", "ssh rejects something. S says what and where"),
+    ("list", "can't save", "ssh rejects something. s says what and where"),
     ("any", NOT_CHECKED, "ssh didn't get to look for mistakes"),
     ("any", "can't read ...", "An included file. Its hosts are missing until that works"),
 ]
@@ -14450,7 +14451,7 @@ NAMED_KEYS = {"Enter": "\n", "Esc": ESC, "Space": " ", "Tab": "\t", "Any": ESC, 
 LABEL = 24  # width of the form's first column
 PREVIEW = 7  # rows
 NOTE_ROWS = 3  # of those, at most
-UNDO = ("u", "U", "\x1a")
+UNDO = ("u", "\x1a")
 REDO = "\x12"  # ctrl-r
 # the same for these, in the ways terminals send them
 CODES = {"H": curses.KEY_HOME, "F": curses.KEY_END, "1~": curses.KEY_HOME, "4~": curses.KEY_END, "7~": curses.KEY_HOME,
@@ -15593,9 +15594,7 @@ class App:
         self.put(y, line, 0, x, width)
         for (key, _), (what, _) in zip(line[::2], line[1::2]) if isinstance(line, list) else []:
             end = x + cells(key) + cells(what.rstrip())
-            # small letters, except the two that move
-            press = NAMED_KEYS.get(key) or (key if key in ("J", "K") else key.lower() if len(key) == 1 else
-                                            chr(ord(key[5]) - 64) if re.fullmatch("Ctrl-[A-Z]", key) else "")
+            press = NAMED_KEYS.get(key) or (key if len(key) == 1 else chr(ord(key[5]) - 64) if re.fullmatch("Ctrl-[A-Z]", key) else "")
             if press:
                 self.spots.append((y, x, end, press))
             x += cells(key) + cells(what)
@@ -15801,7 +15800,7 @@ class App:
                 continue
             self.note = ""
             # before acting on a key that was about the old version
-            if key not in ("q", "Q") and len(self.layers) == 1 and self.news(typing):
+            if key != "q" and len(self.layers) == 1 and self.news(typing):
                 return selected, curses.KEY_RESIZE
             if len(self.layers) == 1 and self.reread():
                 self.held = key if key != CLICK else None  # host_list() drops it if the row it was for is gone
@@ -15990,9 +15989,9 @@ class App:
     def confirm(self, title: str, lines: list[Text], actions: dict[str, str]) -> str:
         """Wait for one of the action keys and return it. Esc means the last one, so make that the harmless one.
 
-        actions is lower case key to what it does. Of a line in pieces only the first one shows.
+        actions is key to what it does. Of a line in pieces only the first one shows.
         """
-        footer = "  ".join(f"{key.upper()} {what}" for key, what in actions.items())
+        footer = "  ".join(f"{key} {what}" for key, what in actions.items())
         top: int | None = None  # not known before the first draw
         page = 1
         laid: tuple[int, int, list[tuple[str, int]]] | None = None  # the rows, and the widths they're for
@@ -16030,9 +16029,9 @@ class App:
                 key = self.ask()
                 if key == ESC:
                     key = list(actions)[-1]
-                if isinstance(key, str) and key.lower() in actions:
+                if isinstance(key, str) and key in actions:
                     self.note = ""
-                    return key.lower()
+                    return key
                 half = max(1, page // 2)
                 top = (top or 0) + {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page,
                                     curses.KEY_HOME: -sys.maxsize, curses.KEY_END: sys.maxsize,
@@ -16468,7 +16467,7 @@ class App:
                                     {"b": does, "c": CLOSE}) == "b":
                         key = "b"
                 steps = at - undone + 1 if back else undone - at
-                if key in ("b", "B"):
+                if key == "b":
                     count = STEPS_CHANGE.format(steps=steps, s='s' * (steps > 1))
                     affected = items[undone:at + 1] if back else items[at:undone][::-1]
                     then = CTRL_R_BRINGS_THEM_BACK if back else \
@@ -16479,7 +16478,7 @@ class App:
             # with the list on top again, so it can select the host
             if key == ESC:
                 return
-            if key in ("b", "B"):
+            if key == "b":
                 what = text if cells(text) <= 100 else fit(text, 100) + "..."
                 if not all(map(self.may_step, self.undos[-steps:] if back else [r.change for r in self.redos[-steps:]])):
                     return
@@ -17546,11 +17545,11 @@ class App:
                 if key == ESC:
                     return
                 n = next(n for n, d in enumerate(files) if d is plan.doc)
-                if key in ("f", "F") and len(files) == 1:
+                if key == "f" and len(files) == 1:
                     self.message(HAS_INCLUDE if stuck else
                                  THERES_NO_OTHER_FILE)
                     continue
-                if key in ("f", "F"):
+                if key == "f":
                     to = self.choose(MOVE_TO_FILE, [self.file_name(d) for d in files], n, FILES,
                                      EVERY_FILE_WITH_HOSTS)
                 else:  # past the last place, or the first
@@ -17561,11 +17560,11 @@ class App:
                     check, title = self.move_check(home, plan), ""
                     at = 0 if key == curses.KEY_DOWN else len(plan.anchors) if key == curses.KEY_UP else \
                         plan.end_of(-1) if plan.guests else plan.start
-                elif key in ("g", "G"):
+                elif key == "g":
                     at, title = self.pick_group(plan, at, title)
-                elif key in ("r", "R") and title:
+                elif key == "r" and title:
                     title = self.name_group(plan, NAME_OF_NEW_GROUP, title) or title
-                elif key in ("r", "R"):
+                elif key == "r":
                     done = False
                     if self.open_file(plan.doc):
                         with self.editing(plan.doc):
@@ -17951,9 +17950,9 @@ class App:
                     word = self.prompt(FIND_CHANGES_TO_WHICH_HOST, find, FIND_WORD,
                                        SHOWS_BACKUPS_WHERE_HOST)
                     find = find if word is None else word
-                elif b and key in ("d", "D"):
+                elif b and key == "d":
                     self.drop_backups(backups, shown[at])
-                elif b and (key in ENTER or key in ("h", "H")):
+                elif b and (key in ENTER or key == "h"):
                     try:
                         old = Document.from_bytes(self.store.read_backup(b))
                     except OSError as e:
@@ -17961,7 +17960,7 @@ class App:
                         self.message(CANT_READ_IT.format(strerror=why), bad=True)
                         continue
                     when = show_time(b.when)
-                    if self.restore_host(old, when, change(shown[at])[1].split()) if key in ("h", "H") else self.restore(
+                    if self.restore_host(old, when, change(shown[at])[1].split()) if key == "h" else self.restore(
                             old, GO_BACK.format(when=when), RESTORING_WHEN.format(when=when), RESTORED_WHEN.format(when=when)):
                         return
 
@@ -19442,15 +19441,15 @@ class App:
                     self.show_help(*screens, "find")
                 elif key == "/":
                     find, typing = "", True
-                elif key in ("n", "N") and find:
+                elif key == "n" and find:
                     found = matches()
                     if not found:
                         self.message(NOTHING_MATCHES_FIND.format(find=find))
                     else:
                         at = found[(found.index(at) + 1) % len(found)] if at in found else found[0]
-                elif key in ("v", "V"):
+                elif key == "v":
                     self.view(alias, block)
-                elif key in ("l", "L"):
+                elif key == "l":
                     mine = next(iter(held[at]), None)
                     target = None
                     if known:
@@ -19469,7 +19468,7 @@ class App:
                         self.message(THIS_IS_MATCH_BLOCK if block.kind == "match" else
                                      IS_READ_ONLY_HERE.format(path=source, why=self.locked(doc)) if self.locked(doc) else
                                      THIS_FILE_IS_READ)
-                elif key in ("s", "S"):
+                elif key == "s":
                     self.save()
                 elif key in UNDO:
                     self.undo(self.floor)
@@ -19479,7 +19478,7 @@ class App:
                     self.redo(self.ceiling)
                     find_again()
                     goto, done = self.moved(index, was), len(self.undos)
-                elif key in ("x", "X") and unset:
+                elif key == "x" and unset:
                     before = len(self.undos)
                     if unset() and len(self.undos) > before and not self.note:
                         name = items[at].caption
@@ -20160,9 +20159,9 @@ class App:
                     if now != values:  # go to the entry that came back or changed
                         at = next((i for i, (a, b) in enumerate(zip(now, values)) if a != b),
                                   min(len(now), len(values)))
-                elif key in ("d", "D", "x", "X") and at == len(values):
+                elif key in ("d", "x") and at == len(values):
                     self.message(NOTHING_TO_REMOVE_HERE)
-                elif key in ("d", "D", "x", "X"):
+                elif key in ("d", "x"):
                     if field.repeat == "lines":
                         done = self.remove(index, field.key, at, alias)
                     else:
@@ -20795,7 +20794,7 @@ class App:
                                                  size=size)
                 if key_pressed == ESC:
                     return items
-                if key_pressed in ("d", "D", "x", "X"):
+                if key_pressed in ("d", "x"):
                     if at >= len(items):
                         self.message(NOTHING_TO_REMOVE_HERE)
                     elif had and len(items) == 1:  # the line can't stay without a value
@@ -21194,13 +21193,13 @@ class App:
                     return
                 elif key == "/":
                     find, typing = "", True
-                elif key in ("n", "N") and find:
+                elif key == "n" and find:
                     hits = matches()
                     if not hits:
                         self.message(NOTHING_MATCHES_FIND.format(find=find))
                     else:
                         at = hits[(hits.index(at) + 1) % len(hits)] if at in hits else hits[0]
-                elif key in ("l", "L"):
+                elif key == "l":
                     before = self.reading()
                     self.show_origin(origins[at], name)
                     if self.reading() is not before:
@@ -21559,13 +21558,13 @@ class App:
                     return
                 if key == "?":
                     self.show_help("keys")
-                elif key in ("s", "S"):
+                elif key == "s":
                     self.save()
                 elif key in UNDO:
                     self.undo(floor)
                 elif key == REDO:
                     self.redo(ceiling)
-                elif key in ("n", "N"):
+                elif key == "n":
                     made = self.new_key()
                     if made:
                         on, scanned = os.path.expanduser(made), None
@@ -21574,12 +21573,12 @@ class App:
                 elif key in ENTER or key == " ":
                     if self.go_to_users(now):
                         return
-                elif key in ("h", "H"):
+                elif key == "h":
                     self.use_key(now)
-                elif key in ("f", "F"):
+                elif key == "f":
                     self.close_key(now)
                     scanned, self.counted = None, (None, 0, 0)
-                elif key in ("a", "A"):
+                elif key == "a":
                     if silent:
                         self.message(f"{silent} {self.agent_hint(socket, off)}".strip())
                         continue
@@ -21619,7 +21618,7 @@ class App:
                     elif now.public and said[1] and not dropped and all(h.text != now.public.text for h in held):
                         said = YOUR_SSH_AGENT_HAS.format(name=now.name, name2=now.name), True
                     self.message(said[0], good=said[1])
-                elif key in ("y", "Y"):
+                elif key == "y":
                     self.send_key(now)
                     scanned, self.counted = None, (None, 0, 0)  # it may have written the .pub, or set the key for the host
 
@@ -22018,8 +22017,8 @@ class App:
                 if key == ESC:
                     return
                 # nothing else changes what's wrong, and going through a big config takes a while
-                stale = key in ("s", "S", *UNDO, REDO) or f is not None and (key in ("f", "F") and bool(f.fix) or key in ENTER or key == " ")
-                if key in ("s", "S"):
+                stale = key in ("s", *UNDO, REDO) or f is not None and (key == "f" and bool(f.fix) or key in ENTER or key == " ")
+                if key == "s":
                     self.save()
                 elif key in UNDO:
                     self.undo(floor)
@@ -22027,7 +22026,7 @@ class App:
                 elif key == REDO:
                     self.redo(ceiling)
                     was = None
-                elif key in ("f", "F") and f:
+                elif key == "f" and f:
                     fix = f.fix
                     if not fix:
                         self.message(THIS_ONE_NEEDS)
@@ -22271,7 +22270,7 @@ class App:
                 at, key = self.menu(items, paint, at)
                 if key == ESC:
                     return
-                if key in ("s", "S"):
+                if key == "s":
                     self.save()
                 elif key in UNDO:
                     self.undo(floor)
@@ -22748,15 +22747,15 @@ class App:
                     self.focus = rows[min(selected + 1, len(rows) - 1)]
             elif key == "*":
                 self.mark_all(rows)
-            elif key == "K":  # not in command(), a small one moves up
-                self.show_keys()
-            elif not row and isinstance(key, str) and key.lower() in tuple("ecdyw") and not self.marked():
+            elif not row and isinstance(key, str) and key in tuple("ecdyw") and not self.marked():
                 self.message(NOTHING_MATCHES_FILTER_ESC if self.filter else NO_HOSTS_YET_ADDS_ONE)
-            elif isinstance(key, str) and self.command(key.lower(), row):
+            elif isinstance(key, str) and key.isupper() and key != "K":  # they'd think it hangs
+                self.message(KEYS_ARE_SMALL_LETTERS)
+            elif isinstance(key, str) and self.command(key, row):
                 return
 
     def command(self, key: str, row: Row | None) -> bool:
-        """Act on a key in the host list, in lower case. row is the highlighted one.
+        """Act on a key in the host list. row is the highlighted one.
 
         Returns True to leave the program.
         """
@@ -22780,6 +22779,8 @@ class App:
             self.install_key(row)
         elif key == "i":
             self.add_from_history()
+        elif key == "K":  # a small one moves up
+            self.show_keys()
         elif key == "g":
             self.edit_block(self.doc, None, None)
         elif key in ("d", "e") and len(self.marked()) > 1:
@@ -22841,7 +22842,7 @@ class App:
                 if status == 255 and hit and self.only_forwards(row.alias):
                     pass  # that's how those end
                 elif status == 255:  # ssh's own failure, not the remote command's
-                    explain = self.any_key(PRESS_ANY_KEY_TO_GO_BACK) in ("w", "W")
+                    explain = self.any_key(PRESS_ANY_KEY_TO_GO_BACK) == "w"
                 elif status not in (-signal.SIGINT, 128 + signal.SIGINT) and time.monotonic() - start < patience:
                     self.any_key(SSH_IS_DONE_PRESS_ANY)
         except OSError as e:
@@ -23418,7 +23419,7 @@ class App:
                 if v.said:
                     lines += ["", [(WHAT_SSH_SAYS_2, self.dim)], *v.said]
                 self.confirm(t.alias, lines, {"c": CLOSE})
-            elif v and (key in ("t", "T") or (key in ENTER and v.kind == "none")):
+            elif v and (key == "t" or (key in ENTER and v.kind == "none")):
                 data, edited, commands, _ = self.test_data()
                 if (commands and tester.commands) or self.may_test(1, commands):
                     self.reload_tests(tester, data, commands, edited)
@@ -23526,11 +23527,11 @@ class App:
                     if key in ENTER and after != way:
                         at = 0  # so the next Enter starts it. Space stays, to change more
                     way = after
-                elif key in ("x", "X") and hasattr(way, name):
+                elif key == "x" and hasattr(way, name):
                     way = way._replace(**{name: type(getattr(way, name))()})
-                elif key in ("c", "C"):
+                elif key == "c":
                     self.way_copy(plan)
-                elif key in ("p", "P"):
+                elif key == "p":
                     self.way_keep(row, way)
 
     def way_command(self, plan: Plan, y: int, height: int, wanted: int) -> tuple[int, int, int, int]:

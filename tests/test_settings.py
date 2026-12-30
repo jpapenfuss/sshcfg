@@ -426,7 +426,7 @@ class ScreenTests(EditCase):
         self.assertGreater(t.out.rfind(m.MOUSE_OFF), t.out.rfind(m.MOUSE_ON))
         with open(self.file()) as f:
             self.assertFalse(json.load(f)["mouse"])
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("q")
         t.wait_exit()
         t = self.start(None, **self.TERM)
@@ -443,14 +443,14 @@ class ScreenTests(EditCase):
         self.assertIn(m.MOUSE_ON, t.out)
 
     def test_what_a_double_click_does(self):
-        for says, check in (("Opens its settings", "> Alias"), ("Only selects it", "Q quit")):
+        for says, check in (("Opens its settings", "> Alias"), ("Only selects it", "q quit")):
             t = self.start(self.HOSTS, **self.TERM)
             t.send(",", "Double click on host")
             self.pick(t, "Double click on host")
             t.wait_for("Connects")
             t.click(says, times=2)
             t.wait_for("A double click on a host")
-            t.send("\x1b", "Q quit")
+            t.send("\x1b", "q quit")
             t.click("a ", times=2) if "a " in "".join(t.lines()[:6]) else t.mouse(4, 4, "0M 0m 0M 0m")
             t.wait_for(check)
             self.assertEqual(t.connects(), [])

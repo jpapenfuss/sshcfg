@@ -42,7 +42,7 @@ class KeyTests(EditCase):
                 t = self.start(many)
                 self.raw(t, *parts)
                 t.wait_for("> h1")
-                self.assertIn("Q quit", t.redraw())
+                self.assertIn("q quit", t.redraw())
                 t.close()
 
     def test_esc_and_then_o_is_still_a_command(self):
@@ -75,7 +75,7 @@ class KeyTests(EditCase):
         t = self.start("Host a\nHost b\n")
         for rest in (b"OH", b"OP", b"[H"):
             self.raw(t, b"\x1b", rest, wait=.4)
-            self.assertIn("Q quit", t.redraw())
+            self.assertIn("q quit", t.redraw())
 
     def test_enter_when_nothing_matches(self):
         t = self.start("Host a\n")
@@ -92,7 +92,7 @@ class KeyTests(EditCase):
         t = self.start("")
         self.assertNotIn("Enter connect", t.redraw())
         for key in "\redcyw":
-            t.send(key, "No hosts yet. A adds one.")
+            t.send(key, "No hosts yet. Press a to add one.")
             t.send("\x0c")
 
     def test_dumb_terminal(self):
@@ -157,7 +157,7 @@ class SuspendTests(EditCase):
         self.addCleanup(t.close)
         t.wait_for("SHELL>", 10)
         t.send(f"{sys.executable} -B {SCRIPT} -F {path}\r")
-        t.wait_for("Q quit", 15)
+        t.wait_for("q quit", 15)
 
         def step(keys: str, want: bytes) -> bytes:
             """Send keys and wait for that in the output, not on the screen."""
@@ -177,4 +177,4 @@ class SuspendTests(EditCase):
         self.assertNotIn(b"-icanon", t.out[t.out.index(b"got-one"):])
         self.assertNotIn(b"-isig", t.out[t.out.index(b"got-one"):])
         step("two\r", b"did-two")
-        t.wait_for("Q quit", 10)
+        t.wait_for("q quit", 10)

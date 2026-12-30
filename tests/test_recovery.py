@@ -595,8 +595,8 @@ class ScreenTests(EditCase):
         t = self.start(CONFIG.replace("User deploy", "User them"), "Unsaved edits from")
         t.resize(10, 60)
         self.assertIn("changed since, also web1", t.redraw())
-        self.assertIn("C continue", t.screen())
-        self.assertIn("N not now", t.screen())
+        self.assertIn("c continue", t.screen())
+        self.assertIn("n not now", t.screen())
 
     def test_two_windows(self):
         one = self.start()
@@ -616,7 +616,7 @@ class ScreenTests(EditCase):
         self.pick(t, "Port")
         self.type(t, "2200")
         t.wait_for("unsaved changes")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
 
     def quit_quietly(self, t: Tui) -> None:
         t.send("q")
@@ -679,23 +679,23 @@ class ScreenTests(EditCase):
 
     def test_both_changed_one_host(self):
         t = self.edited()
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         write(self.config, CONFIG.replace("User deploy", "User them"))
         t.send("j", "you both changed or added web1")
         self.assertNotIn("keep both", t.redraw())
         t.send("v", "+ User them")
-        t.send("b", "C carry on")
+        t.send("b", "c carry on")
         t.send("c")
-        t.send("s", "O overwrite")
+        t.send("s", "o overwrite")
         self.assertNotIn("keep both", t.redraw())
 
     def test_keep_both_while_saving(self):
         t = self.edited()
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         write(self.config, CONFIG.replace("b.example.com", "new.example.com"))
         t.send("j", "so you can have both")
         t.send("n")
-        t.send("s", "O overwrite")
+        t.send("s", "o overwrite")
         t.send("k", "Save these changes?")
         t.send("y", "Saved")
         self.assertIn("10.9.9.9", self.text())
@@ -774,7 +774,7 @@ class OtherFeaturesTests(EditCase):
 
     def outside(self, t: Tui, press: str) -> None:
         """Somebody else adds a host. press answers the question about that."""
-        t.wait_for("Q quit")
+        t.wait_for("q quit")
         write(self.config, self.TWO + "\nHost theirs\n  Port 9\n")
         t.send("j", "changed on disk")
         t.send(press)
@@ -783,7 +783,7 @@ class OtherFeaturesTests(EditCase):
     def test_no_redo_past_a_load(self):
         t = self.start(self.TWO)
         t.send("d", "Delete a?")
-        t.send("y", "U brings it back")
+        t.send("y", "u brings it back")
         t.send("u", "Undid")
         self.outside(t, "l")
         t.send("\x12", "Nothing to redo")
@@ -797,7 +797,7 @@ class OtherFeaturesTests(EditCase):
         self.pick(t, "Port")
         self.type(t, "7")
         t.wait_for("Port 7")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.outside(t, "k")
         self.assertNotIn("marked", t.redraw())
         t.send("h", "Not saved yet")

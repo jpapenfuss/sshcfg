@@ -65,7 +65,7 @@ class UndoTests(EditCase):
     def test_in_the_form(self):
         t = self.edit("web1")
         self.pick(t, "Address", "x")
-        t.wait_for("U brings it back")
+        t.wait_for("u brings it back")
         self.assertNotIn("10.0.0.5", t.redraw())
         t.send("u", "Undid: Address on web1")
         self.assertIn("Address 10.0.0.5", t.redraw())
@@ -74,8 +74,8 @@ class UndoTests(EditCase):
 
     def test_deleted_host_and_ctrl_z(self):
         t = self.start()
-        t.send("D", "Delete web1?")
-        t.send("Y", "U brings it back")
+        t.send("d", "Delete web1?")
+        t.send("y", "u brings it back")
         t.send("\x1a", "Undid: deleting web1")
         self.assertIn("> web1", t.redraw())
         self.save(t) if "unsaved" in t.screen() else None
@@ -87,7 +87,7 @@ class UndoTests(EditCase):
         self.type(t, "new")
         t.wait_for("> Address")
         t.send("u", "Nothing to undo here")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         t.send("u", "Undid: adding new")
         self.assertNotIn("> new", t.redraw())
 
@@ -208,7 +208,7 @@ class EditingTests(EditCase):
         t.wait_for("Copy a")
         self.type(t, "db1")
         t.wait_for("db1 is already in ~/work")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertNotIn("unsaved", t.redraw())
 
     def test_forwards_one_after_another(self):
@@ -338,7 +338,7 @@ class InputTests(EditCase):
     def test_paste_mode_is_off_during_ssh(self):
         t = self.start(FAKE_DO="echo ready")
         t.send("\r")
-        t.until(lambda: b"ready" in t.out and "Q quit" in t.screen(), "list not back")
+        t.until(lambda: b"ready" in t.out and "q quit" in t.screen(), "list not back")
         before, _, after = t.redraw() and t.out.partition(b"ready")
         self.assertGreater(before.rfind(b"\x1b[?2004l"), before.rfind(b"\x1b[?2004h"))
         self.assertIn(b"\x1b[?2004h", after)
@@ -348,7 +348,7 @@ class InputTests(EditCase):
         t.send("\r")
         t.until(lambda: b"ready" in t.out, "ssh never ran")
         t.send("\nd")
-        t.wait_for("Q quit")
+        t.wait_for("q quit")
         self.assertNotIn("Delete", t.redraw())
 
     def test_moving_around_in_a_field(self):
@@ -494,7 +494,7 @@ class ReviewTests(EditCase):
         t = self.edit("a", "IdentityFile /k1\nHost b\n  IdentityFile /k3\nHost a\nHost *\n  IdentityFile /k2\n")
         self.pick(t, "Private keys", "")
         self.assertIn("k1, k2, from top of file and Defaults", t.redraw())
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.pick(t, "b", "e")
         t.wait_for("> Alias")
         self.pick(t, "Private keys", "")
@@ -516,7 +516,7 @@ class ReviewTests(EditCase):
         t.send("/bas\ta", "New host")
         self.type(t, "zed")
         t.wait_for("> Address")
-        t.send("\x1b", "Q quit")
+        t.send("\x1b", "q quit")
         self.assertIn("> zed", t.redraw())
 
     def test_tiny_terminal_with_a_form_open(self):
@@ -537,7 +537,7 @@ class ReviewTests(EditCase):
         t.send("\x03jn")
         t.redraw()
         t.resize(24, 80)
-        t.wait_for("D discard them")
+        t.wait_for("d discard them")
         t.send("c", "Esc back")
 
     def test_wrap_counts_cells(self):

@@ -145,7 +145,7 @@ class MarkTests(BulkCase):
         self.pick(t, "Alias")
         self.type(t, "db")
         t.wait_for("> Alias db")
-        self.back(t, "A add")
+        self.back(t, "a add")
         self.assertEqual(self.stars(t), [])
         t.send("u", "Undid")
         self.assertEqual(self.stars(t), ["db1"])
@@ -187,7 +187,7 @@ class ChangeTests(BulkCase):
         self.pick(t, "Someone else")
         t.wait_for("Enter accept")
         self.type(t, "ops")
-        t.wait_for("Set User to ops on 3 hosts. U undoes it.")
+        t.wait_for("Set User to ops on 3 hosts. u undoes it.")
         self.assertIn("> User ops", t.redraw())
         want = HOSTS.replace("User deploy", "User ops").replace(f"User admin{WHY}\n\nHost web3", f"User ops{WHY}\n\nHost web3")
         want = want.replace("10.0.0.3\n", "10.0.0.3\n  User ops\n")
@@ -206,7 +206,7 @@ class ChangeTests(BulkCase):
     def test_unset(self):
         t = self.marked("   e")
         self.pick(t, "User", "x")
-        t.wait_for("Unset User on 2 hosts. U undoes it. 1 already had it that way.")
+        t.wait_for("Unset User on 2 hosts. u undoes it. 1 already had it that way.")
         t.send("x", "None of them set")
         want = HOSTS.replace("  User deploy\n", "").replace(f"  User admin{WHY}\n\nHost web3", "\nHost web3")
         self.assertEqual(self.saved(t), want)
@@ -270,7 +270,7 @@ class ChangeTests(BulkCase):
         self.pick(t, "Port")
         t.wait_for("on web1 an earlier line already sets this")
         self.type(t, "22")
-        t.wait_for("Set Port to 22 on 2 hosts. U undoes it. On web1 ssh ignores it")
+        t.wait_for("Set Port to 22 on 2 hosts. u undoes it. On web1 ssh ignores it")
         self.assertIn("22 ignored on 1", t.redraw())
 
     def test_jump_skips_the_bastion(self):
@@ -278,7 +278,7 @@ class ChangeTests(BulkCase):
         self.pick(t, "Jump through")
         t.wait_for("Somewhere else")
         self.pick(t, "( ) gate")
-        t.wait_for("Set Jump through to gate on 3 hosts. U undoes it. Left out gate, it can't jump through itself.")
+        t.wait_for("Set Jump through to gate on 3 hosts. u undoes it. Left out gate, it can't jump through itself.")
         self.assertEqual(self.saved(t).count("ProxyJump gate"), 3)
 
     def test_one_left_that_already_has_it(self):
@@ -319,13 +319,13 @@ class OldSshTests(unittest.TestCase):
     def test_says_what_it_did(self):
         app = self.set("Host a\n  ProxyJump gate\n\nHost b\n  ProxyJump gate\n\nHost gate\n", "a", "b")
         self.assertEqual(app.doc.to_bytes().decode(), "Host a\n  ProxyCommand none\n\nHost b\n  ProxyCommand none\n\nHost gate\n")
-        self.assertEqual(app.note, "Set Proxy command to none and unset Jump through on 2 hosts. U undoes it.")
+        self.assertEqual(app.note, "Set Proxy command to none and unset Jump through on 2 hosts. u undoes it.")
         self.assertTrue(app.note_good)
 
     def test_still_says_where_ssh_ignores_it(self):
         text = "Host a*\n  ProxyJump gate\n\nHost a1\n  ProxyJump gate\n\nHost b\n  ProxyJump gate\n\nHost gate\n"
         app = self.set(text, "a1", "b")
-        self.assertEqual(app.note, "Set Proxy command to none and unset Jump through on 2 hosts. U undoes it. "
+        self.assertEqual(app.note, "Set Proxy command to none and unset Jump through on 2 hosts. u undoes it. "
                                    "On a1 ssh ignores Proxy command. An earlier line already sets it.")
         self.assertFalse(app.note_good)
 
@@ -401,7 +401,7 @@ Host *
         self.pick(t, "Private keys")
         t.wait_for("[ ] k2")
         # ssh tries them in this order, so b did change
-        t.send(" j \r", "Set Private keys to k1, k2 on 1 host. U undoes it. 1 already had it that way.")
+        t.send(" j \r", "Set Private keys to k1, k2 on 1 host. u undoes it. 1 already had it that way.")
         t.send("n", "Enter change")
         t.redraw()
         self.assertIn("> Private keys            k1, k2\n", "\n".join(t.lines()) + "\n")
@@ -416,7 +416,7 @@ Host *
         self.pick(t, "Private keys")
         t.wait_for("id_new")
         t.send("\r", "Only offer the chosen keys?")
-        t.send("y", "U undoes both")
+        t.send("y", "u undoes both")
         self.assertIn("Only offer these keys [*] yes", t.redraw())
         self.back(t, "Space mark")
         t.send("u", "Undid: Private keys on 3 hosts")
@@ -441,7 +441,7 @@ class DeleteTests(BulkCase):
         t = self.marked("  d")
         t.wait_for("Delete 2 hosts?")
         t.wait_for("web1, web2")
-        t.send("y", "Deleted 2 hosts: web1, web2. U brings them back.")
+        t.send("y", "Deleted 2 hosts: web1, web2. u brings them back.")
         self.assertNotIn("marked", t.redraw())
         t.send("u", "Undid: deleting 2 hosts")
         self.assertIn("2 marked", t.redraw())
