@@ -15777,13 +15777,14 @@ class App:
         return y + 1, x + 2, rows, width
 
     def menu(self, items: list[Item], paint: Paint, selected: int = 0, typing: bool = False,
-             helps: bool = False, same: bool = False) -> tuple[int, Press]:
+             helps: bool = False, same: bool = False, letters: bool = False) -> tuple[int, Press]:
         """Move around until some other key is pressed. Returns the selection and that key.
 
         Uses the current layer. paint(item) draws what's around the list and says where the list goes.
         KEY_RESIZE as the key means the size or the config changed, so build the items again and come back.
         typing leaves letters to the caller instead of moving with them. helps is in popup(). Without items
         the selection is 0 and paint gets None. same means the rows are where they were, so a click can be halfway done.
+        letters gives the caller capitals too, for where they start a search. Elsewhere they only get a word about Caps Lock.
         """
         lines: list[tuple[int | None, Item | str]] = []  # what's on screen: items with their index, section titles
         where: list[int] = []  # the line each item is on
@@ -15853,11 +15854,20 @@ class App:
                 moves.update({"k": -1, "j": 1, "\x04": half, "\x15": -half, "\x06": page, "\x02": -page,
                               "\t": next((i for i in heads if i > selected), selected) - selected,
                               curses.KEY_BTAB: next((i for i in reversed(heads) if i < selected), 0) - selected})
+            if not typing and not letters and self.capital(key):
+                continue
             if key not in moves:
                 return selected, key
             now = time.monotonic()
             self.steps = ((self.steps[0] if now - self.steps[1] < 1 else "") + str(key) if key in ("j", "k") else "", now)
             selected = max(0, min(selected + moves[key], len(items) - 1))
+
+    def capital(self, key: Press) -> bool:
+        """Say something about a capital that does nothing, or Caps Lock looks like we hang. False if it's another key."""
+        if not (isinstance(key, str) and key.isascii() and key.isupper()) or key == "K" and len(self.layers) == 1:
+            return False
+        self.message(KEYS_ARE_SMALL_LETTERS)
+        return True
 
     def popup(self, title: str, items: list[Item], footer: str, selected: int = 0, typing: bool = False,
               size: tuple[int, int] | None = None, helps: bool = False) -> tuple[int, Press]:
@@ -15868,7 +15878,7 @@ class App:
         With helps the bottom of the screen explains the selected item.
         """
         width, rows = size or (max(cells(clean(i.text)) for i in items if isinstance(i.text, str)) + 4, len(items))
-        return self.menu(items, lambda _: self.box(title, rows, width, footer), selected, typing, helps)
+        return self.menu(items, lambda _: self.box(title, rows, width, footer), selected, typing, helps, letters=True)
 
     def prompt(self, title: str, initial: str = "", caption: str = "",
                help: str | Sequence[Text] = "", live: Callable[[str], Text] | None = None) -> str | None:
@@ -16072,6 +16082,7 @@ class App:
                 if isinstance(key, str) and key in actions:
                     self.note = ""
                     return key
+                self.capital(key)
                 half = max(1, page // 2)
                 top = (top or 0) + {curses.KEY_UP: -1, curses.KEY_DOWN: 1, curses.KEY_PPAGE: -page, curses.KEY_NPAGE: page,
                                     curses.KEY_HOME: -sys.maxsize, curses.KEY_END: sys.maxsize,
@@ -17814,8 +17825,10 @@ class App:
                 self.show_help("move")
             elif key in UNDO:
                 self.message(NOTHING_HAS_MOVED_YET_ESC)
-            elif key in ENTER or key in (ESC, "f", "F", "g", "G", "r", "R"):
+            elif key in ENTER or key in (ESC, "f", "g", "r"):
                 return at, key
+            else:
+                self.capital(key)
 
     def pick_group(self, plan: MovePlan, at: int, title: str) -> tuple[int, str]:
         """Ask for a group. Returns the place at its end, or a place for a new one and its title."""
@@ -19508,7 +19521,7 @@ class App:
                         goto, again = mine, row_key  # an edit in there can move the rows here
                         done = len(self.undos)
                 elif readonly:
-                    if key in ENTER + UNDO + (REDO, " ", "x", "X", "s", "S"):
+                    if key in ENTER + UNDO + (REDO, " ", "x", "s"):
                         self.message(THIS_IS_MATCH_BLOCK if block.kind == "match" else
                                      IS_READ_ONLY_HERE.format(path=source, why=self.locked(doc)) if self.locked(doc) else
                                      THIS_FILE_IS_READ)
@@ -22793,8 +22806,6 @@ class App:
                 self.mark_all(rows)
             elif not row and isinstance(key, str) and key in tuple("ecdyw") and not self.marked():
                 self.message(NOTHING_MATCHES_FILTER_ESC if self.filter else NO_HOSTS_YET_ADDS_ONE)
-            elif isinstance(key, str) and key.isupper() and key != "K":  # they'd think it hangs
-                self.message(KEYS_ARE_SMALL_LETTERS)
             elif isinstance(key, str) and self.command(key, row):
                 return
 

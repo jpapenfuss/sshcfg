@@ -198,10 +198,28 @@ class CaseTests(EditCase):
             t.send("j")
             t.wait_for("q quit")
         t.send("d", "y delete")
-        t.send("YN")
+        t.send("Y", "Is Caps Lock on?")
         self.assertIn("y delete", t.redraw())
         t.send("n", "q quit")
         self.assertIn("> b", t.redraw())
+
+    def test_the_same_on_other_screens(self):
+        for keys, there in (("e", "Alias"), ("K", "Keys"), ("v", "what ssh will do"), ("m", "Move b"), (",", "Settings")):
+            with self.subTest(there):
+                t = self.start("Host a\nHost b\n")
+                t.send("j", "> b")
+                t.send(keys, there)
+                t.send("S", "Is Caps Lock on?")
+                self.assertIn(there, t.redraw())
+                t.close()
+
+    def test_capitals_still_search(self):
+        t = self.edit("a", "Host a\nHost Big\n")
+        self.pick(t, "Jump through")
+        t.wait_for("Enter select")
+        t.send("B")
+        self.assertNotIn("Caps Lock", t.redraw())
+        t.send("\r", "> Jump through Big")
 
 
 class TableTests(KeyCase):
@@ -213,13 +231,12 @@ class TableTests(KeyCase):
     FORM = MIDDLE + "e" + "j" * 6
 
     def same(self, works: set[str | int], table: set[str | int]) -> None:
+        works, table = works - CAPITALS, table - CAPITALS  # nearly all of them get a word about Caps Lock
         self.assertEqual(sorted(map(repr, works - table)), [], "these work but aren't in KEYS")
         self.assertEqual(sorted(map(repr, table - works)), [], "these are in KEYS but do nothing")
 
     def test_list(self):
-        works = self.working(self.MIDDLE, "/h\t" + self.MIDDLE)
-        self.same(works - CAPITALS, listed("any", "list") - CAPITALS)
-        self.assertLessEqual(CAPITALS, works, "K, and a word about Caps Lock for the others")
+        self.same(self.working(self.MIDDLE, "/h\t" + self.MIDDLE), listed("any", "list"))
 
     def test_form(self):
         self.same(self.working(self.FORM, self.MIDDLE + "e/key\r"), listed("any", "form", "edit"))
@@ -228,7 +245,7 @@ class TableTests(KeyCase):
         text = f"Include {write(os.path.join(self.dir, 'inc'), MANY, 0o400)}\n"
         states = self.FORM, self.MIDDLE + "e/key\r"
         works, table = self.working(*states, text=text), listed("any", "form")
-        for key in works - table:
+        for key in works - table - CAPITALS:
             self.session([*self.FORM, key], text=text)
             self.assertTrue(self.app.note.endswith("/inc is read-only here: you can't write there."), repr(key))
         self.assertEqual(table - works, set())
