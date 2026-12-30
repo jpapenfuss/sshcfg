@@ -44,7 +44,7 @@ from itertools import chain, count, islice, permutations, takewhile
 from typing import Any, Callable, Container, Dict, Hashable, Iterable, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, \
     TypedDict, Union
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 
 # --- text ---
 #
