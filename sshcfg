@@ -14694,6 +14694,9 @@ class Undone(NamedTuple):
     problems: list[Problem]  # App.problems with the edit in it
 
 
+Names = set[str]  # App has a method called set, so the hints in there can't say it
+
+
 class App:
     """The whole interface. One per run, it owns the screen, the document being edited and its undo history.
 
@@ -19029,8 +19032,6 @@ class App:
                     self.message(error)
                 elif self.typed(text, key) != text:
                     text, at = self.typed(text, key), 0
-
-    Names = set[str]  # further down set is our own method, so hints can't say it
 
     # forms. index None is the Host * block, which may not exist yet. Targets are the marked hosts
 
