@@ -18,7 +18,7 @@ from unittest import mock
 from helpers import Tui, doc, load, write
 from test_edit import EditCase
 from test_rejected import AppCase
-from test_saving import SaveCase, no_root, read
+from test_saving import SaveCase, died, no_root, read
 from test_ui import CONFIG
 
 m = load()
@@ -212,13 +212,11 @@ class MergeTests(unittest.TestCase):
 
 
 class LeftoverTests(SaveCase):
-    """Dying is closing the lock without cleaning up, that's all the kernel does too."""
-
     def die(self, text: str = "Host b\n", live: str | None = None) -> m.Store:
         """A session that ended without closing. live is what somebody else wrote to the config since."""
         s = m.Store(self.path)
         s.write(doc(text))
-        s._unlock()
+        died(s)
         if live is not None:
             write(self.path, live)
         return s
@@ -268,7 +266,7 @@ class LeftoverTests(SaveCase):
         s = m.Store(self.path)
         s.write(doc("Host b\n"))
         os.unlink(s.save(doc("Host b\n")))
-        s._unlock()
+        died(s)
         write(self.path, "Host theirs\n")
         s, found, _ = self.look()
         s.close()
@@ -320,7 +318,7 @@ class LeftoverTests(SaveCase):
         other = write(os.path.join(self.dir, "config.d"), "Host z\n")
         s = m.Store(other)
         s.write(doc("Host y\n"))
-        s._unlock()
+        died(s)
         self.assertEqual(self.look()[1:3], ([], False))
 
     def test_half_written_files(self):

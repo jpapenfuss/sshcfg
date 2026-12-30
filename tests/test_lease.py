@@ -7,6 +7,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -319,6 +320,19 @@ class LeaseTests(LeaseCase):
         self.assertTrue(self.edited().leave())
         self.assertFalse(os.path.exists(self.lock))
 
+    def test_quit_on_a_drive_that_makes_up_file_numbers(self):
+        """The copy doesn't look like the file we have open then, and that must not cost the edits."""
+        s = self.edited()
+        with mock.patch.object(m.os.path, "samestat", return_value=False):
+            self.assertTrue(s.leave())
+        self.assertEqual(read(s.copy), "Host b\n")
+
+    def test_quit_twice(self):
+        """The second time there's no open file to look through."""
+        s = self.edited()
+        self.assertEqual((s.leave(), s.leave()), (True, True))
+        self.assertEqual(read(s.copy), "Host b\n")
+
     def test_somebody_just_starting(self):
         """It has a copy for a moment, and asks about Match exec with it."""
         s = self.store()
@@ -393,6 +407,15 @@ class WithLocksTests(LeaseTests):
         self.assertIsNone(self.store().editor())
         self.store().write(doc("Host mine\n"))
 
+    def test_running_isnt_rebooted(self):
+        """Whatever the drive says about its lock."""
+        s = self.edited()
+        s._unlock()
+        self.assertEqual(self.held(self.store()).state, "here")
+        self.assertIsNotNone(self.store().editor())
+        self.assertEqual(self.store().leftovers(), ([], True))
+        self.assertTrue(os.path.exists(self.lock))
+
     def test_same_name_but_not_us(self):
         for said in ({"user": "dana"}, {"machine": "another"}, {"token": "../config"}, {"token": "aaaaaaaa"}):
             with self.subTest(said):
@@ -447,6 +470,65 @@ class JournalTests(LeaseCase):
         found.settle(True)
         self.assertEqual(read(os.path.join(self.dir, "other")), "Host z\n")
         self.assertEqual(os.listdir(os.path.dirname(journal.path)), [])
+
+
+class LostLockTests(EditCase):
+    """The real program on an SMB share, on a Mac: closing a file drops the lock on it, whichever open file has that.
+
+    lockf() is like that everywhere.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        with open(SCRIPT, encoding="utf-8") as f:
+            source = f.read()
+        patch = mock.patch.object(helpers, "SCRIPT", write(os.path.join(self.home, "smb"), source.replace(
+            "\nVERSION = ", "\nfcntl.flock = fcntl.lockf\nVERSION = ", 1), 0o700))
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def locked(self) -> bool:
+        """Whether somebody has the only working copy there is."""
+        copy, = [n for n in os.listdir(self.ssh_dir) if n.startswith(".config.sshcfg-") and not n.endswith(".tmp")]
+        with open(os.path.join(self.ssh_dir, copy), "r+b") as f:
+            try:
+                m.fcntl.lockf(f, m.fcntl.LOCK_EX | m.fcntl.LOCK_NB)
+            except OSError:
+                return True
+        return False
+
+    def test_keeps_its_lock(self):
+        t = self.edit("web1")
+        self.pick(t, "Port")
+        self.type(t, "99")
+        t.wait_for("unsaved changes")
+        t.settle()
+        self.assertTrue(self.locked())
+        t.send("v", "Esc back")  # has ssh look at the copy, and we read it too
+        t.settle()
+        self.assertTrue(self.locked())
+
+    def test_first_check_keeps_it_too(self):
+        """That one opens the copy by its name, over and over."""
+        with mock.patch.object(m.fcntl, "flock", m.fcntl.lockf):
+            s = m.Store(write(os.path.join(self.home, "other", "config"), "Host a\n"))
+            self.addCleanup(s.close)
+            self.assertEqual(m.first_check(s, lambda: True)[0], [])
+        # ours never gets in our own way, so another process has to try
+        tried = subprocess.run([sys.executable, "-B", "-c", "import fcntl, sys\nwith open(sys.argv[1], 'r+b') as f:\n"
+                                "    fcntl.lockf(f, fcntl.LOCK_EX | fcntl.LOCK_NB)", s.copy], capture_output=True, text=True)
+        self.assertIn("BlockingIOError", tried.stderr)
+
+    def test_an_open_one_didnt_crash(self):
+        t = self.edit("web1")
+        self.pick(t, "Port")
+        self.type(t, "99")
+        t.wait_for("unsaved changes")
+        two = self.start(None, "Another sshcfg of yours is editing the config on")
+        self.assertNotIn("Unsaved edits from", two.redraw())
+        t.send("\x1b", "Q quit")
+        self.save(t)
+        self.assertIn("Port 99", self.text())
 
 
 class ScreenTests(EditCase):
