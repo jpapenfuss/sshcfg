@@ -1,4 +1,4 @@
-"""Take the README's screenshots again, after the screens have changed.
+"""Take the screenshots in the README and docs/*.md again, after the screens have changed.
 
 python3 -B docs/screenshots.py XTERM [NAME ...]
 

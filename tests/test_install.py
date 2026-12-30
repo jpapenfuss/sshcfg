@@ -1,4 +1,4 @@
-"""Y: putting a public key on a server. Nothing here connects, ssh and ssh-copy-id are stand-ins."""
+"""y: putting a public key on a server. Nothing here connects, ssh and ssh-copy-id are stand-ins."""
 from __future__ import annotations
 
 import os

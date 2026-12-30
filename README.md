@@ -98,11 +98,11 @@ python3 tests/run.py
 
 They drive the real program in a pseudo-terminal, with a fake `ssh` for connecting and the real one for checking configs. Your own `~/.ssh` isn't touched.
 
-`run.py` runs several at a time and takes well under a minute. `python3 -B -m unittest discover -s tests` does the same one by one, in a minute or two. For a single class: `cd tests && python3 -B -m unittest test_edit.KeyTests`. `-B` keeps Python from leaving `__pycache__` folders behind.
+`run.py` runs several at a time and takes a few minutes: three to seven on GitHub's machines, one and a half on one with 48 cores. `python3 -B -m unittest discover -s tests` does the same one by one and takes longer than that. For a single class: `cd tests && python3 -B -m unittest test_edit.KeyTests`. `-B` keeps Python from leaving `__pycache__` folders behind.
 
 Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy==2.5.0`, the settings are in `mypy.ini`.
 
-GitHub runs both on every push to `main` and every pull request, on macOS and on one Linux drawn at random from `.github/distros.json`. The job is named after the one it got. `gh workflow run tests.yml` runs all of them, and `-f image=debian:12` just that one. Nothing gets uploaded or cached.
+GitHub runs both on every push to `main` and every pull request: the tests on macOS and on one Linux drawn at random from `.github/distros.json`, mypy once. The job is named after the one it got. `gh workflow run tests.yml` runs all of them, and `-f image=debian:12` just that one. Nothing gets uploaded or cached.
 
 `tests/scale` builds a Docker image of a client with 20,000 hosts and 10,000 keys, to see where sshcfg gets slow. The keys get made during the build. How to run it is at the top of its `Dockerfile`.
 

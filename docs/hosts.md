@@ -23,11 +23,11 @@ Nothing on this page reaches your config until you press `s`, and `u` undoes eac
 ## Add a host
 
 Press `a` and type an alias, a short name you make up. With the alias `web1` you connect with `ssh web1`. The form opens
-on `Address`, so type the IP or the server's name there. In the file that's:
+on `Address`: press `Enter` there and type the IP or the server's name. In the file that's:
 
 ```
 Host web1
-  HostName 10.0.0.1
+    HostName 10.0.0.1
 ```
 
 An alias can't have spaces, wildcards, `@`, letters like `ü` or characters that mean something to a shell, can't start
@@ -458,7 +458,7 @@ has a wildcard, names that aren't in your list lose the settings.
 ### Start with empty shared settings
 
 Press `r` with nothing marked, type names or a wildcard, and set what you want in the form. While you type you see which
-hosts match.
+hosts match. On a row under `Shared settings`, `r` asks first: pick `New shared settings...`.
 
 | | |
 |---|---|

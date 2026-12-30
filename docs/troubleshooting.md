@@ -77,7 +77,7 @@ checked](#not-checked-by-ssh). More in [Saving and safety](saving.md).
 | `can't use this terminal: setupterm: could not find terminal` | This machine doesn't know the terminal in `TERM`. Common on servers you reach from a newer terminal | `TERM=xterm-256color sshcfg`, or install the terminal's terminfo there |
 | `Terminal too small, needs 60x10` | The window has less than 60 columns or 10 rows | Make it bigger or the font smaller. Keys do nothing until then |
 | `ssh not found` | There's no `ssh` in your `PATH` | Install OpenSSH. The package is often called `openssh-client` or `openssh-clients` |
-| `this Python's curses has no wide character support, try another Python 3` | The `python3` that comes first in your `PATH` was built without it | Put another one first, or run `/path/to/python3 sshcfg` |
+| `this Python's curses has no wide character support, try another Python 3` | The `python3` that comes first in your `PATH` was built without it | Put another one first, or run `/path/to/python3 /path/to/sshcfg` |
 | `SyntaxError` or another Python error before anything shows | `python3` is older than 3.9 | See `python3 --version`, and install 3.9 or newer |
 | `env: python3: No such file or directory` | No Python 3 in your `PATH` | Install it |
 | `FILE: Permission denied` | You can't read the config or its folder | Fix the permissions, for `~/.ssh` that's `chmod 700 ~/.ssh` |
@@ -424,7 +424,7 @@ still save, but then look closely at what `s` shows.
 
 `FILE is read-only here: REASON.`
 
-It's about an included file. Its hosts are in the list and you can connect to them, but not change them here.
+It's about an included file. Its hosts that are in the list still connect, but you can't change them here.
 
 | Reason | What to do |
 |---|---|
@@ -516,8 +516,8 @@ and start again.
 
 `FILE may hold unsaved edits, but sshcfg can't open it: REASON.`
 
-There's a copy left from a session that died, and it isn't private to you anymore. Somebody else could have put
-something in, so sshcfg doesn't touch it. Your config is fine, and you can go on working.
+There's a copy left from a session that died, and sshcfg can't make sure it's still yours alone. Somebody else could
+have put something in, so sshcfg doesn't touch it. Your config is fine, and you can go on working.
 
 The copy is a whole config with the edits in it. Look at what's different, with the name from the message:
 
@@ -551,6 +551,7 @@ two windows open.
 
 ```
 The last save got cut off, so only some of these files are new:
+
   ~/.ssh/config: saved
   ~/.ssh/work: not saved yet
 
@@ -649,8 +650,8 @@ off, and sshcfg can't tell anymore. To turn it on press `,`, then `Enter` on `Re
 `But only until you quit. Can't write FILE: REASON` means your change counts now, but not next time. Fix the permissions
 of that file or its folder.
 
-A value in `settings.json` that makes no sense counts as the default, without a message. All files and what's in them
-are under [Command line](command-line.md).
+A value in `settings.json` that makes no sense counts as the default, without a message. Only for `history` it counts
+as `false`. All files and what's in them are under [Command line](command-line.md).
 
 ## Reporting a bug
 

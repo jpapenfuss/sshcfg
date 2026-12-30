@@ -49,8 +49,8 @@ VERSION = "0.2.1"
 # --- text ---
 #
 # Everything sshcfg says, in one place to read and reword. The code fills in the {}, sometimes with a word that's here too:
-# {is_are} gets one of those two. Every text is on one line, so a search finds it. They're grouped by who uses them, in the
-# order of the file, then come the tables of options, keys and algorithms.
+# {has_have} gets one of those two. Every text is on one line, so a search finds it. They're grouped by who uses them, in
+# the order of the file, then come the tables of options, keys and algorithms.
 #
 # In a line of key hints like "Enter select  Esc back" every hint starts with its key, and two spaces go between them.
 # That's what makes them clickable.
@@ -2443,7 +2443,6 @@ SSHCFG_KEPT_YOUR_UNSAVED_EDITS = "sshcfg: kept your unsaved edits, open the conf
 
 # more that's used all over, and longer ones the code tells apart by name
 NOT_CHECKED = "Not checked by ssh"
-# hints with a name for the key instead of its letter. The last two are for boxes that any key closes
 SMALL = "Terminal too small, needs 60x10"
 SHARED = "Shared settings"
 NOTE_HELP = "Anything you want to remember about this host. ssh ignores it."
@@ -2452,15 +2451,14 @@ HEADING = "#### {} ####"  # for a file that has none to copy
 BAD_TITLE = "sshcfg wouldn't recognize that as the name of a group later. Try other words."
 SWAPPED = "it changed or went away"
 UNKNOWN = "this ssh doesn't have the option"  # not a verdict on the value, it can be right for another ssh
-NEEDS_CONSENT = ("the config now has Match exec, or an Include sshcfg can't follow. "
-                 "Restart sshcfg to choose whether to check it.")
+NEEDS_CONSENT = "the config now has Match exec, or an Include sshcfg can't follow. Restart sshcfg to choose whether to check it."
 _SHORT_RSA = "It never takes less than 1024 bits, and RequiredRSASize can ask for more."
 
 
 class Field(NamedTuple):
     """An option with its own row in the form: how to show it, edit it and write it."""
     key: str  # lowercase name, what Line.key gives
-    name: str  # as ssh_config(5) spells it, and as we write it
+    name: str  # as we write it, and as ssh_config(5) spells it, but for HostName
     group: str  # one of GROUPS
     label: str  # what the form calls it
     type: str  # bool, enum, int, text, user, keys, list
@@ -3310,7 +3308,7 @@ class Document:
 
 # --- options ---
 #
-# Everything the form knows about an option is in FIELDS. To support another one, add it here.
+# Everything the form knows about an option is in FIELDS, up with the text. To support another one, add it there.
 
 
 FIELD = {f.key: f for f in FIELDS}
@@ -3489,7 +3487,7 @@ def _tunnel(text: str) -> str:
 
 def _address(text: str) -> str:
     """An IP address of this machine, or a name for one."""
-    import ipaddress  # nothing else needs it
+    import ipaddress  # only this and _is_private() need it
     if not text or re.search(r"[\s/*\[\]]", text):
         raise ValueError(THIS_TAKES)
     try:
@@ -6225,9 +6223,9 @@ def known_users(doc: Document, sources: list[Source]) -> list[str]:
 
 # --- key files ---
 #
-# What the keys screen knows. Fingerprints come from the .pub files, a private key only gives up its first 100 bytes,
-# or the 100 where it starts if there's something on top of it.
-# Those say what cipher it's locked with, so we know about a passphrase without going any further in.
+# What the keys screen knows. A key in ssh's own format has its public half in the clear, so the fingerprint comes
+# from the key itself, and from the .pub for the old formats. Whether there's a passphrase is in the first 100 bytes,
+# or the 100 where the key starts if there's something on top of it: those say what cipher it's locked with.
 
 KEY_NAMES = {"ssh-ed25519": "ED25519", "ssh-rsa": "RSA", "ssh-dss": "DSA", "sk-ssh-ed25519@openssh.com": "ED25519-SK",
              "sk-ecdsa-sha2-nistp256@openssh.com": "ECDSA-SK"}
@@ -6407,7 +6405,7 @@ def key_damage(path: str, head: bytes) -> str:
     with suppress(OSError), open(path, "rb", buffering=0) as f:
         size = os.fstat(f.fileno()).st_size
         f.seek(-min(1 << 16, size), os.SEEK_END)
-        if size < 1 << 16 and not re.search(rb"-----END [A-Z0-9 ]*-----", f.read(1 << 16)):  # there can be a certificate or anything else behind it  # a certificate or anything else behind it is fine
+        if size < 1 << 16 and not re.search(rb"-----END [A-Z0-9 ]*-----", f.read(1 << 16)):  # a certificate or anything else behind it is fine
             return IT_GOT_CUT_OFF_LINE
     if not head.startswith(b"-----BEGIN OPENSSH PRIVATE KEY-----"):
         return ""  # others put up with the rest
@@ -6696,7 +6694,7 @@ _COMMAND = re.compile(r"\s*(?:(?!" + _PROGRAM + r")(?:(?:[^|;&'\"]{0,80}?[@~:][^
                       re.S)
 _VALUE_FLAGS = {"l": "user", "i": "identityfile", "J": "proxyjump", "S": "controlpath", "c": "Ciphers", "m": "MACs",
                 "b": "BindAddress", "B": "BindInterface", "I": "PKCS11Provider", "e": "EscapeChar", "P": "Tag"}
-_YES_FLAGS = {  # the last one wins, unlike everything else
+_YES_FLAGS = {  # the last one wins, as for -S, -e, -c, -m, -b, -B, -I and -w. For -o and -l it's the first
     "A": {"forwardagent": "yes"}, "a": {"forwardagent": "no"}, "C": {"compression": "yes"},
     "4": {"addressfamily": "inet"}, "6": {"addressfamily": "inet6"}, "N": {"SessionType": "none"},
     "T": {"requesttty": "no"}, "t": {"requesttty": "yes"}, "X": {"forwardx11": "yes"}, "x": {"forwardx11": "no"},
@@ -7417,7 +7415,7 @@ def scan_config(path: str, keys: set[str] | None = None) -> tuple[list[Unread], 
 
 def validate(path: str, alias: str | None, agreed: bool | None = None, out: list[str] | None = None,
              more: tuple[str, ...] = ()) -> list[Problem]:
-    """The only way to ssh -G a real config. agreed is the user's answer about Match exec, None if never asked.
+    """ssh -G on a real config, after a new scan. agreed is the user's answer about Match exec, None if never asked.
 
     No problems means ssh takes it, for alias at least. NotChecked if it never got to look.
     out gets what ssh printed, if you want it. more is extra arguments.
@@ -7471,7 +7469,7 @@ def _judge(path: str, alias: str | None, agreed: bool | None, out: list[str] | N
         elif re.search(r"expand:? failed$|^invalid environment variable expansion$|^Pseudo-terminal will not be allocated", text):
             continue  # same error again, less detail, or no error at all
         elif out is None and text.startswith("jumphost loop via "):
-            refuses = True  # only that one host is out of reach. P has it, and the rest of the config is fine
+            refuses = True  # only that one host is out of reach. p has it, and the rest of the config is fine
         elif out is None and text.lower().startswith("could not resolve hostname"):
             refuses = True  # that's DNS, not the config
         elif text.strip() and ": terminating, " not in text:
@@ -7646,7 +7644,7 @@ def accepted_choices(field: Field) -> list[str]:
 
 @lru_cache(maxsize=None)
 def puts_first() -> bool:
-    """Whether this ssh takes a ^ in front of an algorithm list. 7.9 and older don't."""
+    """Whether this ssh takes a ^ in front of an algorithm list. 8.0 and older don't."""
     try:
         return _ssh_g(["-F", "/dev/null", "-o", "Ciphers=^aes256-ctr", "--", "sshcfg-check"]).returncode == 0
     except (OSError, NotChecked):
@@ -8557,8 +8555,8 @@ class Place(NamedTuple):
 
 
 class Fix(NamedTuple):
-    """What F does about a problem."""
-    todo: str  # finishes "F ..."
+    """What f does about a problem."""
+    todo: str  # finishes "f ..."
     done: str  # what the message says after
     change: Callable[[Document], None]
     close: str = ""  # a key file to take everybody else's access away from, instead of changing the config
@@ -9356,7 +9354,7 @@ def _find_includes(s: Survey) -> Iterator[Finding]:
 
 def _is_private(address: str) -> bool:
     """Whether it's an IP that many networks have, so what it leads to depends on where you are."""
-    import ipaddress  # nothing else needs it
+    import ipaddress  # only this and _address() need it
     try:
         return ipaddress.ip_address(address).is_private
     except ValueError:
@@ -9552,7 +9550,8 @@ def _find_outdated(s: Survey, outdated: set[str]) -> Iterator[Finding]:
 def find_mistakes(doc: Document, sources: list[Source], outdated: set[str], others: Others | None = None) -> list[Finding]:
     """Everything for the problem list, broken things first, then by line. outdated is what outdated() said.
 
-    Looks at key files and folders on disk, but never runs ssh.
+    Looks at key files and folders on disk. ssh never gets to see the config: at most it's asked, once, whether it
+    fills in a ${NAME} in an Include or a % in a user.
     """
     s = Survey(doc, sources, others)
     found = [*_find_ignored(s, outdated), *_find_names(s), *_find_addresses(s), *_find_keys(s), *_find_jumps(s), *_find_tokens(s),
@@ -9640,7 +9639,8 @@ def outdated(doc: Document) -> set[str]:
 #
 # ssh's output goes straight to the terminal and we never see it, that's what keeps a session a plain ssh session.
 # So after a failure, and only if they ask, a second ssh finds out: with -v, unable to ask anything, and gone
-# again as soon as it's logged in. What it says stays in memory until the screen closes.
+# again as soon as it's logged in. Its log goes through a private scratch folder that's removed right after, and what
+# it said stays in memory until the screen closes.
 
 # These go on top of a copy of the config, where they beat everything in it. On the command line they'd only count
 # for the last stop: ssh starts another ssh for each jump host, and all that one gets is -F and -v
@@ -11732,8 +11732,8 @@ class ChangedOnDisk(Exception):
 #
 # Several people or machines can share a config. While somebody has unsaved edits, a file next to it says who:
 # .config.sshcfg.lock. Nobody else gets to edit until it's gone. It's readable for everybody, and works on network drives
-# that have no locks. Its owner renews it every 30 seconds. Miss three and the next one may take over, if they say so: that
-# machine may only be asleep. So whoever wakes up has to get it back before they can save.
+# that have no locks. Its owner renews it every 30 seconds. Two minutes without that and the next one may take over, if
+# they say so: that machine may only be asleep. So whoever wakes up has to get it back before they can save.
 
 NO_LOCKS = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK, errno.ENOSYS, errno.EINVAL)  # what flock() says there
 
@@ -11992,7 +11992,7 @@ def signals_held() -> Iterator[None]:
 
 
 class Store:
-    """Owns the working copy. save() is the only thing that touches the live file.
+    """Owns the working copy. Only save(), save_together() and Journal.settle() touch the live file.
 
     Edits go to the copy, and that's what ssh checks. It sits next to the config, or in the system's temp folder if we
     can't write there. Only the copy is locked, never the live file. Others can change that any time, so save() compares.
@@ -12263,7 +12263,7 @@ class Store:
             self.lease = None
 
     def rest(self) -> None:
-        """Remove the working copy until the next write(), if there are no edits in it. Its name stays taken."""
+        """Remove the working copy until the next write(), if there are no edits in it. That one gets the name again if it's free."""
         with signals_held():
             if self.resting:
                 self.release_lease()  # a save without edits, after somebody deleted the config
@@ -12562,7 +12562,7 @@ class Store:
     @classmethod
     def _claim_leased(cls, path: str, who: Holder | None, strict: bool = False) -> int:
         """_claim(), but who has the lease comes first: its owner may have no locks on this drive, or we don't. The errors are
-        the same.
+        the same, but a drive without locks is none here: then the file comes back open and unlocked.
         """
         if who and who.state != "gone" and who.token in ("", cls.token(path)):
             raise BlockingIOError(errno.EWOULDBLOCK, "busy")
@@ -12606,8 +12606,9 @@ class Store:
     def leftovers(self) -> tuple[list[Leftover], bool]:
         """Edits from sessions that died, newest first and locked, so forget() or release() each one.
 
-        Then whether another sshcfg has some of its own. Copies without any
-        edits go right away, and so does what's left of half a save after an hour. What we can't open goes in shut.
+        Then whether another sshcfg has some of its own. Copies without any edits go right away, unless a save got cut
+        off that had this file in it, or the drive has no locks and the copy is under an hour old. What's left of half
+        a save goes after an hour. What we can't open goes in shut.
         """
         found, busy = [], False
         self.shut = []
@@ -12786,7 +12787,7 @@ def scratch_dir(prefix: str = "sshcfg-", where: str | None = None) -> str:
 def sweep_temp() -> None:
     """Remove the scratch folders that an sshcfg died over. They only hold copies."""
     ours = tempfile.gettempdir()
-    # TestRun and probe() go to /tmp if the name isn't safe in ssh's shell command
+    # Tester and probe() go to /tmp if the name isn't safe in ssh's shell command
     for where in dict.fromkeys([ours] + ["/tmp"] * (not re.fullmatch(r"[\w/.+-]+", ours, re.A))):
         with suppress(OSError):
             for name in os.listdir(where):
@@ -13017,7 +13018,7 @@ class Journal:
             said = json.loads(Store._slurp(lock))
             if said["version"] != 1:
                 raise ValueError(NEWER_SSHCFG_WROTE)
-            if said.get("sum", said) not in (said, cls.checksum(said["files"])):  # versions before 0.2 had none
+            if said.get("sum", said) not in (said, cls.checksum(said["files"])):  # builds before 0.1.0 came out had none
                 raise ValueError(ITS_DAMAGED)
             swaps = [Swap(str(f["path"]), None if f["old"] is None else base64.b64decode(f["old"], validate=True),
                           base64.b64decode(f["new"], validate=True), int(f["mode"])) for f in said["files"]]
@@ -14487,6 +14488,7 @@ WHEEL_ROWS = 3
 DOUBLE_CLICK = 0.4  # seconds
 # clicks and the wheel, and in decimal numbers. Without the second one columns end at 223
 MOUSE_ON, MOUSE_OFF = b"\x1b[?1000h\x1b[?1006h", b"\x1b[?1006l\x1b[?1000l"
+# hints with a name for the key instead of its letter. The last two are for boxes that any key closes
 NAMED_KEYS = {"Enter": "\n", "Esc": ESC, "Space": " ", "Tab": "\t", "Any": ESC, "Other": ESC}
 LABEL = 24  # width of the form's first column
 PREVIEW = 7  # rows
@@ -14682,7 +14684,7 @@ class App:
     # defaults for what tests leave out when they skip __init__, or what's only known later
     said_yes: bool | None = None  # get it from agreed
     vetted: frozenset[str] | None = None  # the lines that was about, see command_lines()
-    recent: History | None = None  # which hosts got used, O sorts by it. Always there after __init__
+    recent: History | None = None  # which hosts got used, o sorts by it. Always there after __init__
     found: Finder | None = None  # get it from finder(), this one can be about old rows
     not_here: set[str] | None = None  # options this ssh doesn't have, once somebody wants the list
     known_algorithms: dict[str, tuple[list[str], list[str]]] = {}  # see algorithms(), it makes its own
@@ -14693,13 +14695,13 @@ class App:
     stores: dict[str, Store] = {}  # the included files we may have edits in, by real path. See open_file()
     files: dict[str, Document] = {}  # the included files by real path, see read_file()
     locks: dict[int, str] = {}  # see locked()
-    order: tuple[list[list[Line]], Order] | None = None  # get it from near(). The lines are what it's for
+    order: tuple[list[list[Line]], Order] | None = None  # get it from reading(). The lines are what it's for
     redos: list[Undone] = []  # what undo took back, a new list whenever an edit clears it
     saved = 0  # how many undos there were at the last save. Fewer now means they undid past it
     # header and alias. The deleted ones stay, undo needs them
     marks: set[tuple[Line, str]] = frozenset()  # type: ignore[assignment]  # so nobody can change the shared one
-    # the block the form made up for the marked hosts, and the hosts and lines it was for
     renaming = False  # the edit that's going through renames a host, see follow_marks()
+    # the block the form made up for the marked hosts, and the hosts and lines it was for
     last_marked: tuple[Targets, Document, Order, MarkedBlock] | None = None
     made: frozenset[str] = frozenset()  # full paths of the keys new_key() made, undo says they stay
     config_arg: str | None = None  # the path they gave us, to pass on to ssh. None is ssh's own default
@@ -14757,7 +14759,7 @@ class App:
         self.split = 0.0  # monotonic time, until then a [ belongs to the Esc before it
         self.undos: list[Step] = []  # one per edit, whichever file it was in
         self.changed: tuple[str, Text] | None = None  # section and label of the last setting changed, until a save
-        self.floor = 0  # how many undos there were when the form opened, U in it stops there
+        self.floor = 0  # how many undos there were when the form opened, u in it stops there
         self.redos = []
         # redos and how many it had when the form opened, Ctrl-R stops there. Another list since then means
         # everything in it was undone in the form
@@ -15283,7 +15285,7 @@ class App:
             return self.code("<") if (curses.tigetstr("kmous") or b"").endswith(b"<") else self.old_click()
         if key == "[" and time.monotonic() < self.split:
             return self.code()
-        if key == "O" and time.monotonic() < self.split:  # arrows come like this too. But it's also a key of ours
+        if key == "O" and time.monotonic() < self.split:  # arrows come like this too. But it's also a letter they can type
             byte = self.byte(0.2)
             if byte is not None and "A" <= chr(byte) <= "Z":  # F1 or Home if it's no arrow
                 return {**ARROWS, **CODES}.get(chr(byte), "")
@@ -15784,7 +15786,8 @@ class App:
         KEY_RESIZE as the key means the size or the config changed, so build the items again and come back.
         typing leaves letters to the caller instead of moving with them. helps is in popup(). Without items
         the selection is 0 and paint gets None. same means the rows are where they were, so a click can be halfway done.
-        letters gives the caller capitals too, for where they start a search. Elsewhere they only get a word about Caps Lock.
+        letters gives the caller capitals too, for where they start a search. Elsewhere they only get a word about Caps Lock,
+        all but the K of the host list, see capital().
         """
         lines: list[tuple[int | None, Item | str]] = []  # what's on screen: items with their index, section titles
         where: list[int] = []  # the line each item is on
@@ -17141,7 +17144,7 @@ class App:
         return True
 
     def included(self, name: str) -> bool:
-        """Whether an included file already has that alias. Says so if it does."""
+        """Whether another file already has that alias. Says so if it does."""
         for row in self.rows:
             if row.doc is not self.doc and row.alias == name:
                 self.message(IS_ALREADY.format(name=name, source=tilde(row.source or self.config.target)))
@@ -17572,9 +17575,9 @@ class App:
         return both
 
     def move_hosts(self, rows: list[Row]) -> None:
-        """What M does: move the blocks of these rows up and down until they like it. One undo step.
+        """What m does: move the blocks of these rows up and down until they like it. One undo step.
 
-        Enter keeps the new place, after asking if that changes what ssh does. G and R are for groups.
+        Enter keeps the new place, after asking if that changes what ssh does. g and r are for groups.
         """
         for row in rows:
             if row.block.kind != "host":
@@ -18598,7 +18601,7 @@ class App:
     # settings several hosts share
 
     def share_marked(self) -> None:
-        """What R does with marked hosts. Says so if there's nothing to share."""
+        """What r does with marked hosts. Says so if there's nothing to share."""
         rows = self.marked()
         if len(rows) < 2:
             self.message(SHARING_TAKES_AT_LEAST_TWO)
@@ -18841,7 +18844,7 @@ class App:
         return [n for n, a, b in zip(names, was, now) if a != b], len(names)
 
     def share_row(self, row: Row | None) -> None:
-        """What R does without marks. On shared settings it's about those, anywhere else it starts new ones."""
+        """What r does without marks. On shared settings it's about those, anywhere else it starts new ones."""
         if not row or row.alias or row.block.kind != "host":
             self.new_shared()
             return
@@ -19333,7 +19336,7 @@ class App:
             index = self.edit_patterns(index)
 
         def find_again() -> None:
-            """Go where the block is now. A form L went to can take one away above it as well."""
+            """Go where the block is now. A form l went to can take one away above it as well."""
             nonlocal index
             if isinstance(index, int) and had:
                 now = doc.blocks()
@@ -20200,7 +20203,7 @@ class App:
 
     def edit_list(self, index: Index, field: Field, alias: str | None) -> None:
         """Add, change and remove the values of an option that takes several. Each one is its own undo step."""
-        at, floor = 0, len(self.undos)  # only what's done in here, or U would change rows nobody can see
+        at, floor = 0, len(self.undos)  # only what's done in here, or u would change rows nobody can see
         ceiling = self.redos, len(self.redos)
         with self.layer(field.name, field.help):
             while True:
@@ -21140,7 +21143,7 @@ class App:
 
     def note_row(self, doc: Document, block: Block, index: int | None,
                  alias: str | None) -> tuple[str, str, str, str, Change, Change]:
-        """What the form's row() takes: label, value, caption, help, and what Enter and X do.
+        """What the form's row() takes: label, value, caption, help, and what Enter and x do.
 
         alias is the host in the form.
         """
@@ -21274,7 +21277,7 @@ class App:
                                  {"c": CLOSE})
 
     def look_up(self, name: str, listed: bool) -> tuple[list[Item], list[Origin | None]] | None:
-        """What V shows, and the line behind each row. None with the reason on screen if ssh won't say.
+        """What v shows, and the line behind each row. None with the reason on screen if ssh won't say.
 
         listed: name is a host from the list, not one they typed.
         """
@@ -21299,7 +21302,7 @@ class App:
         return self.view_items(found, listed)
 
     def show_origin(self, origin: Origin | None, name: str) -> None:
-        """Go to the line a value comes from, or say why we can't. name is the host V was looking at."""
+        """Go to the line a value comes from, or say why we can't. name is the host v was looking at."""
         doc = None
         if origin:
             doc = self.main if origin.path is None else next(
@@ -21382,7 +21385,7 @@ class App:
             NAME_LINE_LINENO.format(name=file, lineno=origin.lineno) + ("" if block.kind == "preamble" else UNDER_UNDER.format(under=under))
 
     def view_items(self, found: Effective, listed: bool) -> tuple[list[Item], list[Origin | None]]:
-        """The rows for V, and the line behind each: the way there, then what's not ssh's default, then the rest.
+        """The rows for v, and the line behind each: the way there, then what's not ssh's default, then the rest.
 
         listed is as for look_up().
         """
@@ -21985,7 +21988,7 @@ class App:
     # problems
 
     def mistakes(self) -> list[Finding]:
-        """What P lists. Runs ssh only when a file has an option we haven't asked about.
+        """What p lists. Runs ssh only when a file has an option we haven't asked about.
 
         Leaves out files that are read-only here, somebody else has to fix those.
         """
@@ -22035,11 +22038,11 @@ class App:
         return PRESS_P.format(parts=', '.join(parts)) if parts else ""
 
     def show_problems(self) -> None:
-        """What P opens: every finding, with a way to go there or let sshcfg fix it."""
+        """What p opens: every finding, with a way to go there or let sshcfg fix it."""
         at, was, floor = 0, None, len(self.undos)
         ceiling = self.redos, len(self.redos)
         found: list[Finding] = []
-        stale = True  # P itself always looks, a key file may have changed since the last edit
+        stale = True  # p itself always looks, a key file may have changed since the last edit
         with self.layer():
             while True:
                 self.floor = floor  # forms move it
@@ -22351,7 +22354,7 @@ class App:
         return ", ".join(own or inherited(row.doc, row.block, key, row.alias, blocks)[0])
 
     def follow_advice(self, f: Failure, t: Try, row: Row | None) -> None:
-        """Enter on one of the things to try. row is the host that failed, None if it isn't in the list."""
+        """Enter on one of the things to try. row is the host it's about, None if that isn't in the list."""
         if t.forget:
             self.forget_host_key(f, self.setting_of(row, "stricthostkeychecking"))
         elif t.install and row:
@@ -22474,7 +22477,7 @@ class App:
         return [r for r, _ in sorted(ranked, key=lambda x: (not x[0].alias, x[1]))]
 
     def heads(self, rows: list[Row]) -> list[str]:
-        """The section title for each row. A ranked list has none, they'd be all over the place."""
+        """The section title for each row. A ranked list only has Shared settings, others would be all over it."""
         if any(not term for term, _ in self.finder().words(self.filter)):
             return ["" if r.alias else SHARED for r in rows]
         assert self.recent
@@ -22524,7 +22527,7 @@ class App:
         self.recent.move(names)
 
     def pick_order(self) -> None:
-        """What O does: the order of the list, and the history behind it."""
+        """What o does: the order of the list, and the history behind it."""
         history = self.recent
         assert history
         orders = [("file", AS_IN_FILE), ("name", BY_NAME_2)] + [("recent", RECENTLY_USED_FIRST)] * history.on
@@ -24136,7 +24139,7 @@ def first_check(store: Store, ask: Callable[[], bool]) -> tuple[list[Problem], b
 
 
 def edit_broken(path: str, problem: Problem, lines: list[Line]) -> bool:
-    """Offer their editor at the line ssh complains about. True if it ran, so it's worth another look."""
+    """Offer their editor at the line ssh complains about. True if it exited with 0, so it's worth another look."""
     file, at = path, problem.line
     match = re.match(r"(/.+?):? line (\d+): ", problem.text)
     if match and not at:

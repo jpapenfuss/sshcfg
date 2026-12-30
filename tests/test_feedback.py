@@ -86,7 +86,7 @@ class ListPopupTests(EditCase):
 
 class UnsetTests(EditCase):
     def unset(self, row: str, message: str, text: str, host: str = "web") -> Tui:
-        """Press X on a row that has nothing to unset. message says why."""
+        """Press x on a row that has nothing to unset. message says why."""
         t = self.edit(host, text)
         self.pick(t, row, "x")
         t.wait_for(message)

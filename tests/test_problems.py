@@ -599,7 +599,7 @@ class LookTests(Case):
         return app
 
     def test_no_jump_host_is_in_the_list(self):
-        # what P shows, ProxyJump has a row in the form and still has to get there
+        # what p shows, ProxyJump has a row in the form and still has to get there
         app = self.app("Host a\n  HostName h\n  ProxyJump none\n")
         for old, there in ((True, True), (False, False)):
             with mock.patch.object(m, "jumps_to_none", return_value=old):
@@ -610,7 +610,7 @@ class LookTests(Case):
         app.undos, app.redos, app.layers, app.scr = [], [], [], mock.Mock(getmaxyx=lambda: (24, 80))
 
         def looks(*keys: Any, **does: Any) -> int:
-            """How often P goes through the config when these keys are pressed in it."""
+            """How often p goes through the config when these keys are pressed in it."""
             with mock.patch.object(app, "mistakes", wraps=app.mistakes) as look, \
                     mock.patch.object(app, "menu", side_effect=[(0, k) for k in (*keys, m.ESC)]), \
                     mock.patch.multiple(app, create=True, save=mock.DEFAULT, undo=mock.DEFAULT, redo=mock.DEFAULT,

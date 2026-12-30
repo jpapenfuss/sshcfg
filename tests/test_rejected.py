@@ -65,7 +65,7 @@ class AcceptedTests(AppCase):
         self.set(app, "a", "port", "99")
         with mock.patch.object(app.store, "_publish", side_effect=OSError(28, "No space left")):
             app.undo()
-        with app.whole() as (path, _), open(path) as f:  # what V and every check read
+        with app.whole() as (path, _), open(path) as f:  # what v and every check read
             self.assertEqual(f.read(), TWO)
         self.assertTrue(app.quit())
         self.assertFalse(app.store.leave())  # or the next start offers the undone edit

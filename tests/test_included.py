@@ -406,7 +406,7 @@ class CommandTests(IncludedCase):
 
 
 class MoveFileTests(IncludedCase):
-    """M past the end of a file, or F, takes a host into another one."""
+    """m past the end of a file, or f, takes a host into another one."""
 
     def test_down_into_the_next_file_and_back(self):
         t = self.both()

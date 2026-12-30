@@ -167,7 +167,7 @@ The other keys of the host list still work. `c`, `v`, `w` and `y` go by the high
 
 | Key | |
 |---|---|
-| `Up`, `Down` | One place up or down. Past the last place they go on in the next file, if there is one |
+| `Up`, `Down` | One place up or down. Past the first or last place they go on in the file before or after, if there is one |
 | `Tab`, `Shift-Tab` | To the next group, the previous one |
 | `f` | Pick another file. Going past the end of this one works too |
 | `g` | Pick a group or make a new one |
@@ -301,7 +301,8 @@ Pasted text goes into the text you're typing, or nowhere. Of several lines only 
 `\` like a long command does. This relies on the terminal supporting bracketed paste, which most do. Without it, text
 pasted outside a text field acts as keypresses.
 
-Below 60x10 the screen only says `Terminal too small, needs 60x10`, and only `Ctrl-C` works until there's room.
+Below 60x10 the screen only says `Terminal too small, needs 60x10`, and only `Ctrl-C` works until there's room. With
+unsaved changes it can't ask about them until then either, so it waits too.
 
 ## Mouse
 
@@ -362,8 +363,9 @@ For a user, a jump host, a group, a file and anything else with a list to choose
 | `Ctrl-W`, `Ctrl-U` | Erase a word, everything |
 | `Esc` | Show all again while searching, else cancel |
 
-`k` and `j` move, unless you type on right away: then they're the start of what you're looking for. In a picker that
-ends in something like `Someone else...`, what you type can also be a new value. It shows up as `Use "..."`.
+`k` and `j` move, unless you type on right away: then they're the start of what you're looking for. Where `(unset)` is
+below something like `Someone else...`, as for a user or a jump host, what you type can also be a new value. It shows up
+as `Use "..."`.
 
 The type of a new ssh key has a plain list without a search: `Enter` or `Space` takes one, `Esc` cancels.
 

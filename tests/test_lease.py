@@ -603,7 +603,7 @@ class ScreenTests(EditCase):
         self.lock = os.path.join(self.ssh_dir, LOCK)
 
     def port(self, t: Tui, port: str, says: str) -> None:
-        """Change it in the form, back to the list after."""
+        """Change it in the form, coming from the list. Stays in the form, back() leaves it."""
         self.pick(t, "web1", "e")
         self.pick(t, "Port")
         self.type(t, port)

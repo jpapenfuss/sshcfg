@@ -59,7 +59,7 @@ class DescriptionTests(unittest.TestCase):
         self.assertIn("can go", m.describe("Protocol"))
 
     def test_quotes_around_the_name_dont_matter(self):
-        # ssh takes "Port" for Port, and V looks an option up by a spelling from anywhere in the config
+        # ssh takes "Port" for Port, and v looks an option up by a spelling from anywhere in the config
         for name in ('"Port"', 'Comp"ression"', '"PubkeyAcceptedKeyTypes"', '"Protocol"'):
             self.assertEqual(m.describe(name), m.describe(name.replace('"', "")), name)
         self.assertEqual(m.describe('"Prot"'), "sshcfg doesn't know Prot. It could be misspelled, or newer than sshcfg.")

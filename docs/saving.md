@@ -17,7 +17,8 @@ and after that there's a backup.
 
 ## Saving
 
-Edits go to a temp copy first. The top of the screen says `unsaved changes` as long as there are any.
+Edits go to a temp copy first. The top of the screen says `unsaved changes` as long as there are any. While ssh rejects
+them it says `1 error, can't save` there instead.
 
 1. Press `s`. ssh checks the result, and you see a diff of what will change on disk.
 2. `y` saves it, `n` goes back with your edits still there.
@@ -120,8 +121,9 @@ config that didn't exist makes no backup, there's nothing to keep.
 Besides the config and its backups:
 
 - **Programs it runs:** `ssh`, `ssh-keygen`, `ssh-add`, `ssh-copy-id` and `sftp`, whichever come first in your `PATH`,
-  and your editor for a config that's broken. Commands in the config, like a `ProxyCommand` or `Match exec`, run when
-  ssh runs them.
+  and your editor for a config that's broken. Without `/proc`, as on macOS, also `ps` and `sysctl`, to tell if the
+  sshcfg behind a [lock file](#if-several-people-share-it) is still running. Commands in the config, like a
+  `ProxyCommand` or `Match exec`, run when ssh runs them.
 - **The network:** never by itself. ssh connects when you press `Enter`, test with `t`, install a key with `y`, or use
   `w`. A few options, like `CanonicalizeHostname`, make ssh look up names, and `v` says so.
 - **Your keys:** `K` lists `~/.ssh` and asks your ssh-agent what it holds. It makes, installs, loads or unloads a key

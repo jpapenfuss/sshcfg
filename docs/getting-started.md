@@ -112,7 +112,7 @@ If you have a config already, one of these can come up before the list does:
 From top to bottom:
 
 - **The first line** has the file you're editing. On the right it says `unsaved changes` when there are some, and
-  `can't save` when ssh rejects something. `? help` is always there.
+  `can't save` when ssh rejects something. `? help` is there too, except while you type a filter.
 - **The line below** is empty most of the time. It shows the filter while there is one, how many hosts are marked, and
   whether sshcfg found [problems](settings.md#problems) in your config: `1 problem. Press p`.
 - **The columns** are the alias, which is the name you type behind `ssh`, then address, user and key. They only show

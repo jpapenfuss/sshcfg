@@ -1,4 +1,4 @@
-"""T: does a host let you in, without opening a session."""
+"""t: does a host let you in, without opening a session."""
 from __future__ import annotations
 
 import curses
@@ -449,7 +449,7 @@ class ScreenTests(EditCase):
         return self.start(text, TMPDIR=self.tmp, **env)
 
     def mark_and_test(self, names: Iterable[str], text: str | None = None, **env: str) -> Tui:
-        """Mark every host and press T. Without text the config just has these names."""
+        """Mark every host and press t. Without text the config just has these names."""
         t = self.open(text or "".join(f"Host {n}\n  HostName {n}.invalid\n" for n in names), **env)
         t.send("*", "marked")
         t.send("t")
@@ -600,7 +600,7 @@ class ScreenTests(EditCase):
         self.assertIn("ssh not found", tester.tests[0].verdict.why)
 
     def test_cant_write_the_new_version(self):
-        """Then it's the old one all the way: what ssh reads, what T compares with and what ssh -G said."""
+        """Then it's the old one all the way: what ssh reads, what t compares with and what ssh -G said."""
         old, new = b"Host a\n  HostName 192.0.2.1\n", b"Host a\n  HostName 192.0.2.9\n"
         tester = m.Tester(old, False, True)
         self.addCleanup(tester.close)

@@ -2,6 +2,8 @@
 
 The user picked approach B, everything else here is our call. Builds on [the main design](2026-12-24-sshcfg-design.md), whose rules all still hold.
 
+Since then, as of 2026-12-30: command keys are small letters now, so read `e` for `E` and so on. See the note at the top of the main design.
+
 ## Intent
 
 Hosts from `Include`d files are in the list, but `E` only says "edit it there". The end goal is managing the whole ssh config environment, so sshcfg should edit them where they are.

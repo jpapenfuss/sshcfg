@@ -2,6 +2,17 @@
 
 Status: approved 2026-12-24, then corrected after a sanity check against OpenSSH 10.2p1. Items marked **[call]** are the designer's, not the user's.
 
+Since then, as of 2026-12-30: this is the design as it was approved, kept for the reasoning. The program has moved on in these
+places, and there the code and [the docs](../../README.md) count:
+
+- Command keys are small letters and a capital is another key. `K` is the only capital in use. Where this says `E`, `D` and so on,
+  read `e` and `d`. Letters no longer work in either case
+- Included files can be edited, see [the second design](2026-12-25-included-files-design.md). What this one says about them being
+  read-only is from before that
+- A config that ssh rejects still doesn't open, but sshcfg offers to open it in an editor at that line, and checks again after
+- The order of the list and the switch for the history are in `settings.json` under `$XDG_CONFIG_HOME`, not in `state.json`
+- A session that ends right away stays on screen until a key, with any exit status and not just 255
+
 ## Intent
 
 A TUI for managing `~/.ssh/config`. Three reasons it exists, in the user's terms:
