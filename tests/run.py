@@ -33,6 +33,8 @@ def run(name: str) -> subprocess.CompletedProcess[str]:
 def main() -> bool:
     """Run everything and print what failed. Returns whether anything did, for the exit code."""
     sys.dont_write_bytecode = True
+    if subprocess.call([sys.executable, "-B", os.path.join(os.path.dirname(HERE), "build.py")]):
+        return True
     size = int(sys.argv[1]) if sys.argv[1:] else max(2, (os.cpu_count() or 1) // 2)
     loader = unittest.TestLoader()
     # biggest first, or one of them is still going when the rest is done

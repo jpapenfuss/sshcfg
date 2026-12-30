@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
-# Copyright (c) 2026 Jacob P. MIT License, https://github.com/jpapenfuss/sshcfg/blob/main/LICENSE
-"""Manage ~/.ssh/config from the terminal."""
+"""All of it, for now."""
 from __future__ import annotations
 
 import argparse
@@ -43,7 +41,7 @@ from functools import lru_cache, partial
 from itertools import chain, count, permutations, takewhile
 from typing import Any, Callable, Container, Dict, Hashable, Iterable, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-VERSION = "0.2.1"
+from .header import VERSION
 
 # --- text ---
 #

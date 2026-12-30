@@ -1,4 +1,5 @@
 # A client with far too many hosts and keys, to see where sshcfg gets slow. From the top folder:
+#   python3 build.py
 #   docker build -t sshcfg-scale -f tests/scale/Dockerfile .
 #   docker run --rm -it sshcfg-scale                                  to look around
 #   docker run --rm sshcfg-scale python3 -B tests/scale/measure.py    to time it

@@ -60,6 +60,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: python3 build.py  # the box can't write here
       - run: docker run -d --init --name box -v "$PWD:/src:ro" -w /src "$IMAGE" sleep 3600
       - run: docker exec -e DEBIAN_FRONTEND=noninteractive box sh -c "$GET"
       # useradd isn't everywhere
@@ -75,7 +76,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: pipx run mypy==2.5.0
+      - run: python3 build.py && pipx run mypy==2.5.0
 
   macos:
     runs-on: ${{ matrix.on }}
