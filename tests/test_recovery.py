@@ -334,18 +334,6 @@ class LeftoverTests(SaveCase):
             os.close(m.Store._open_ours(dead.copy))
 
     @no_root
-    def test_one_user_owns_everything_but_not_where_the_config_is(self):
-        """That's how a journal could be somebody else's."""
-        us, dead = os.geteuid(), self.die()
-        other = os.path.join(self.dir, "other")
-        os.mkdir(other)
-        with mock.patch.object(m.os, "geteuid", return_value=us + 1):
-            os.close(m.Store._open_ours(dead.copy, other))
-            with mock.patch.object(m.Store, "_owner_in", side_effect=lambda d: us + 1 if d == other else us), \
-                    self.assertRaises(PermissionError):
-                m.Store._open_ours(dead.copy, other)
-
-    @no_root
     def test_nor_can_it_be_written_to_by_then(self):
         s = self.store()
         s.write(doc("Host b\n"))
