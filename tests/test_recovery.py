@@ -220,26 +220,26 @@ class LeftoverTests(SaveCase):
             write(self.path, live)
         return s
 
-    def look(self) -> tuple[m.Store, list[m.Leftover], bool, list[str]]:
+    def look(self) -> tuple[m.Store, list[m.Leftover], bool]:
         """A new session, and what its leftovers() finds."""
         s = self.store()
-        found, busy, unsure = s.leftovers()
+        found, busy = s.leftovers()
         self.addCleanup(lambda: [os.close(f.lock) for f in found])
-        return s, found, busy, unsure
+        return s, found, busy
 
     def everything(self) -> list[str]:
         return sorted(os.listdir(self.dir))
 
     def test_found_with_its_base(self):
         dead = self.die(live="Host theirs\n")
-        _, found, busy, _ = self.look()
+        _, found, busy = self.look()
         self.assertEqual([(f.path, f.data, f.base) for f in found], [(dead.copy, b"Host b\n", b"Host a\n")])
         self.assertFalse(busy)
 
     def test_running_one_is_left_alone(self):
         other = self.store()
         other.write(doc("Host b\n"))
-        s, found, busy, _ = self.look()
+        s, found, busy = self.look()
         self.assertEqual((found, busy), ([], True))
         self.assertEqual(read(other.copy), "Host b\n")
 
@@ -255,7 +255,7 @@ class LeftoverTests(SaveCase):
             with self.subTest(text=text, live=live):
                 self.fresh()
                 self.die(text, live)
-                s, found, _, _ = self.look()
+                s, found, _ = self.look()
                 self.assertEqual(found, [])
                 s.close()
                 self.assertEqual(self.everything(), ["config"])
@@ -267,7 +267,7 @@ class LeftoverTests(SaveCase):
         os.unlink(s.save(doc("Host b\n")))
         s._unlock()
         write(self.path, "Host theirs\n")
-        s, found, _, _ = self.look()
+        s, found, _ = self.look()
         s.close()
         self.assertEqual((found, self.everything()), ([], ["config"]))
 
@@ -295,8 +295,8 @@ class LeftoverTests(SaveCase):
         write(name + "5", "Host evil\n", 0o644)
         write(name + "6", "Host evil\n", 0o620)
         before = self.everything()
-        s, found, busy, unsure = self.look()
-        self.assertEqual((found, busy, unsure), ([], False, []))
+        s, found, busy = self.look()
+        self.assertEqual((found, busy), ([], False))
         s.close()
         self.assertEqual(self.everything(), before)
 
@@ -304,7 +304,7 @@ class LeftoverTests(SaveCase):
         self.die()
         with mock.patch.object(m.os, "geteuid", return_value=os.geteuid() + 1):
             s = m.Store.__new__(m.Store)
-            s.__dict__.update(path=self.path, copy="", original=b"")
+            s.__dict__.update(path=self.path, copy="", original=b"", locks=True)
             s.resolve()
             self.assertEqual(s.leftovers()[0], [])
 
@@ -327,16 +327,16 @@ class LeftoverTests(SaveCase):
             write(path, "Host half")
         for path in (old, base):
             os.utime(path, (1, 1))
-        s, found, _, _ = self.look()
+        s, found, _ = self.look()
         s.close()
         self.assertEqual((found, self.everything()), ([], [".config.sshcfg-bbbbbbbb.tmp", "config"]))
 
     def test_no_locks_here(self):
         dead = self.die()
+        dead.release_lease()
         with mock.patch.object(m.fcntl, "flock", side_effect=OSError(errno.ENOTSUP, "Operation not supported")):
-            s, found, busy, unsure = self.look()
-        self.assertEqual((found, busy, unsure), ([], False, [dead.copy]))
-        self.assertTrue(os.path.exists(dead.copy))
+            s, found, busy = self.look()
+        self.assertEqual(([f.path for f in found], busy), ([dead.copy], False))
 
     @no_root
     def test_read_only_folder_uses_the_temp_one(self):
@@ -349,7 +349,7 @@ class LeftoverTests(SaveCase):
             self.assertEqual(os.path.dirname(dead.copy), tmp)
             self.assertEqual([f.data for f in self.look()[1]], [b"Host b\n"])
             s = self.store(other)  # same name, different config
-            self.assertEqual(s.leftovers(), ([], False, []))
+            self.assertEqual(s.leftovers(), ([], False))
 
     @no_root
     def test_half_written_files_in_the_temp_folder(self):
@@ -377,7 +377,7 @@ class LeftoverTests(SaveCase):
             self.assertEqual(left, sorted(map(os.path.basename, (fresh, other))))
             half = write(f"{tmp}/.config.sshcfg-{s._tag()}half0000.tmp", "Host half\n", 0o600)
             os.utime(half, (1, 1))
-            self.assertEqual(s.leftovers(), ([], False, []))
+            self.assertEqual(s.leftovers(), ([], False))
             self.assertEqual(sorted(n for n in os.listdir(tmp) if n.endswith(".tmp")), left)
 
     def test_config_in_the_temp_folder(self):
@@ -387,7 +387,7 @@ class LeftoverTests(SaveCase):
             path = s._temp(b"Host half\n", self.dir)
             self.assertRegex(s.copy + " " + path, r"/\.config\.sshcfg-[a-z0-9_]{8} .*/\.config\.sshcfg-[a-z0-9_]{8}\.tmp$")
             os.utime(path, (1, 1))
-            self.assertEqual(s.leftovers(), ([], False, []))
+            self.assertEqual(s.leftovers(), ([], False))
             self.assertFalse(os.path.exists(path))
 
     def test_folder_went_read_only(self):
@@ -430,7 +430,7 @@ class LeftoverTests(SaveCase):
                 sys.settrace(None)
                 os._exit(0)
             status = os.waitpid(pid, 0)[1]
-            s, found, busy, _ = self.look()
+            s, found, busy = self.look()
             self.assertFalse(busy)
             self.assertIn([(f.data, f.base) for f in found], ([], [(b"Host b\n", b"Host a\n")]))
             seen.add(len(found))
@@ -560,11 +560,13 @@ class ScreenTests(EditCase):
 
     def test_several(self):
         one = self.edited()
-        two = self.edit("bastion", None)
+        self.kill(one)
+        two = self.start(None, "Unsaved edits from")
+        two.send("n", "Kept them")
+        self.pick(two, "bastion", "e")
         self.pick(two, "Address")
         self.type(two, "two.example.com")
         two.wait_for("unsaved changes")
-        self.kill(one)
         self.kill(two)
         t = self.start(None, ", 2 left")
         t.send("c", "and that stays")
@@ -597,12 +599,23 @@ class ScreenTests(EditCase):
 
     def test_two_windows(self):
         one = self.start()
-        self.assertNotIn("another sshcfg", one.redraw())
-        two = self.start(None, "open in another sshcfg too")
+        self.quit_quietly(self.start(None))
+        self.edit_in(one)
+        two = self.start(None, "Another sshcfg of yours is editing the config on")
         two.send("j", "bastion")
-        self.assertNotIn("another sshcfg", two.redraw())
+        self.assertNotIn("Another sshcfg", two.redraw())
         self.quit_quietly(two)
         self.assertEqual(len(self.temps()), 1)
+        one.send("u", "Undid")
+        self.assertEqual(self.temps(), [])
+
+    def edit_in(self, t: Tui) -> None:
+        """Change something, back in the list after."""
+        self.pick(t, "bastion", "e")
+        self.pick(t, "Port")
+        self.type(t, "2200")
+        t.wait_for("unsaved changes")
+        t.send("\x1b", "Q quit")
 
     def quit_quietly(self, t: Tui) -> None:
         t.send("q")

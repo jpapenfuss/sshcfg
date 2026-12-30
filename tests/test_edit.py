@@ -196,12 +196,15 @@ class FieldTests(EditCase):
 
     def test_partial_redraws_match_a_full_one(self):
         for term in ("vt100", "xterm-256color", "screen-256color"):
-            full, partial = self.edit("web1", TERM=term), self.edit("web1", TERM=term)
-            for key in "\x06\x02\t/too\x7f\x7f\rjjxu":
+            keys, full, seen = "\x06\x02\t/too\x7f\x7f\rjjxu", self.edit("web1", TERM=term), []
+            for key in keys:
                 full.send(key)
                 full.redraw()
+                seen.append(full.lines())
+            partial = self.edit("web1", TERM=term)
+            for key, want in zip(keys, seen):
                 partial.send(key)
-                partial.until(lambda: partial.lines() == full.lines(), f"{term}, {key!r}: isn't\n{full.screen()}\n")
+                partial.until(lambda: partial.lines() == want, f"{term}, {key!r}: isn't\n" + "\n".join(want))
 
     def test_long_text_scrolls_in_its_box(self):
         t = self.edit("web1")

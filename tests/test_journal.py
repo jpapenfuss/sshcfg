@@ -52,8 +52,12 @@ class JournalCase(unittest.TestCase):
         return out
 
     def save(self, **kw: Any) -> list[str | None]:
+        """All of them at once. Returns the backups."""
         stores = self.stores()
-        return m.save_together(stores[-1][0], stores, **kw)
+        out = m.save_together(stores[-1][0], stores, **kw)
+        for s, _ in stores:
+            s.close()  # or the next save has to wait for this one
+        return out
 
     def now(self) -> dict[str, str]:
         """What's in the files."""

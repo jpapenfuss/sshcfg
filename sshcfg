@@ -31,6 +31,7 @@ import sys
 import tempfile
 import termios
 import textwrap
+import threading
 import time
 import tty
 import unicodedata
@@ -1237,7 +1238,7 @@ DISCARD_THEM = "discard them"
 CHANGED_ON_DISK_SINCE = "{call} changed on disk since you opened it. Go back to the list to see how."
 SOMETHING_DELETED_S_CREATES = "Something deleted {call}. S creates it again."
 LEFT_LEFT = ", {left} left"
-THIS_CONFIG_IS_OPEN = "{note} This config is open in another sshcfg too. If one saves, the other offers to load that."
+ANOTHER_ONE_HAS_EDITS = "{note} Another sshcfg has unsaved edits to this config. If one saves, the other offers to load that."
 MAY_HOLD_UNSAVED_EDITS = "{unsure} may hold unsaved edits, or another sshcfg is using it. Can't tell here."
 THERE_ARE_MORE_IN_WHICH = "There are more in {missing}, which sshcfg can't get at from here. Without those a host that was moving can get lost."
 ALSO_CONTINUING_UNDOES = "also {lost}. Continuing undoes that, other changes stay"
@@ -1246,6 +1247,16 @@ HAS_CHANGED_SINCE = "{name} has changed since, {clash}."
 CANT_TELL_IF_CHANGED_SINCE = "Can't tell if {call} changed since. If it did, continuing undoes that."
 HAS_CHANGED_SINCE_AND = "{name} has changed since, and that stays."
 SSHCFG_ENDED_BEFORE_THESE = "sshcfg ended before these edits were saved."
+SOMEBODY = "Somebody"
+ANOTHER_SSHCFG_OF_YOURS = "Another sshcfg of yours"
+IS_EDITING_IT = "{who} is editing it on {machine}"
+IS_EDITING_ON = "{who} is editing {file} on {machine}. You can look around and connect, but not change it until that's done."
+TAKE_OVER_EDITING = "Take over editing {file}?"
+WAS_EDITING_ON = "{who} was editing it on {machine}, and sshcfg there was last heard from {when}. It may have crashed, or that machine is asleep."
+IF_YOU_TAKE_OVER = "If you take over, those edits can't be saved until you're done with yours."
+TAKE_OVER = "take over"
+CANT_TAKE_OVER = "Can't take over: {strerror}"
+TOOK_OVER_WHILE_ASLEEP = "{who} took over editing {file} while this sshcfg was asleep. Your edits are still here, and you can save them once that's done."
 UNSAVED_EDITS = "Unsaved edits from {when}{nth}"
 CONTINUE = "continue"
 THROW_AWAY = "throw away"
@@ -11706,6 +11717,253 @@ class ChangedOnDisk(Exception):
     """The live file isn't what the user agreed to replace. Nothing was saved."""
 
 
+# --- one at a time ---
+#
+# Several people or machines can share a config. While somebody has unsaved edits, a file next to it says who:
+# .config.sshcfg.lock. Nobody else gets to edit until it's gone. It's readable for everybody, and works on network drives
+# that have no locks. Its owner renews it every 30 seconds. Miss three and the next one may take over, if they say so: that
+# machine may only be asleep. So whoever wakes up has to get it back before they can save.
+
+NO_LOCKS = (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK, errno.ENOSYS, errno.EINVAL)  # what flock() says there
+
+
+@lru_cache(maxsize=None)
+def this_boot() -> str:
+    """The same for every process that can see our process ids: this machine since it started. "" if we can't tell."""
+    with suppress(OSError), open("/proc/sys/kernel/random/boot_id", encoding="ascii") as f:
+        return f"{f.read().strip()} {os.readlink('/proc/self/ns/pid')}"  # a container has its own ids
+    with suppress(OSError, subprocess.SubprocessError):
+        return subprocess.run(["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], stdin=subprocess.DEVNULL, capture_output=True,
+                              text=True, timeout=5).stdout.strip()
+    return ""
+
+
+def started(pid: int) -> str:
+    """When a process started, in whatever way this system says it. Tells it from a later one with the same id."""
+    with suppress(OSError, IndexError), open(f"/proc/{pid}/stat", "rb") as f:
+        return f.read().rpartition(b")")[2].split()[19].decode()
+    with suppress(OSError, subprocess.SubprocessError):
+        return subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=5, env={**os.environ, "LC_ALL": "C", "TZ": "UTC"}).stdout.strip()
+    return ""
+
+
+def running(pid: int, since: str) -> bool:
+    """Whether that process is still there. since is what started() said about it, "" if it couldn't tell."""
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass  # somebody else's
+    now = started(pid)
+    return not now or not since or now == since
+
+
+class Holder(NamedTuple):
+    """What a lease says about who has it. Anybody may have written that, so clean() the names."""
+    state: Literal["here", "silent", "gone"]
+    user: str = ""
+    machine: str = ""
+    quiet: float = 0  # seconds since the last renewal, for a silent one
+    token: str = ""  # of the working copies that go with it
+    seen: tuple[bytes, int] = (b"", 0)  # what's in the file and when that was written, a renewal changes it
+
+    def who(self) -> str:
+        """For the start of a sentence."""
+        return ANOTHER_SSHCFG_OF_YOURS if self.user == user_name(os.geteuid()) else self.user or SOMEBODY
+
+
+class Held(OSError):
+    """Somebody else has the lease."""
+
+    def __init__(self, who: Holder) -> None:
+        super().__init__(errno.EBUSY, IS_EDITING_IT.format(who=who.who(), machine=who.machine or CANT_TELL))
+        self.who = who
+
+
+def user_name(uid: int) -> str:
+    """The number if there's no name."""
+    try:
+        return pwd.getpwuid(uid).pw_name
+    except KeyError:
+        return str(uid)
+
+
+class Lease:
+    """Ours, on one file. Renews itself until end()."""
+    EVERY = 30.0  # seconds
+    MISSED = 3
+    held: list[Lease] = []
+    guard = threading.RLock()  # for held, and for the files of those in there
+
+    def __init__(self, path: str, token: str = "") -> None:
+        """Take it. path is where the lease goes. FileExistsError if there's one, any other OSError if we can't write it."""
+        self.path = path
+        self.lost = False  # somebody removed it or has their own there now
+        self.said = json.dumps({"user": user_name(os.geteuid()), "machine": socket.gethostname(), "boot": this_boot(),
+                                "pid": os.getpid(), "started": started(os.getpid()), "token": token, "id": os.urandom(8).hex()}).encode()
+        self._create()
+        with Lease.guard:
+            Lease.held.append(self)
+            if not any(t.name == "lease" for t in threading.enumerate()):
+                # it inherits this. Python hands signals to the main thread, held or not, so they mustn't arrive here
+                old = signal.pthread_sigmask(signal.SIG_BLOCK, signal.valid_signals())
+                try:
+                    threading.Thread(target=Lease._keep, name="lease", daemon=True).start()
+                finally:
+                    signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+    def _create(self) -> None:
+        """Put it there, whole, unless there's one. Dying halfway must not leave an empty one that nobody can tell is ours."""
+        fd, temp = tempfile.mkstemp(prefix=f"{os.path.basename(self.path)}_", suffix=".tmp", dir=os.path.dirname(self.path))
+        try:
+            with suppress(OSError):
+                os.fchmod(fd, 0o644)  # the others have to read who it is. Not by name, somebody could swap that for a link
+            Store._fill(fd, temp, self.said)
+            try:
+                os.link(temp, self.path, follow_symlinks=False)  # unlike a rename that doesn't replace anything
+            except FileExistsError:
+                if os.stat(temp).st_nlink != 2:  # NFS can say that when it was us
+                    raise
+            except (OSError, NotImplementedError):  # no hard links on this drive
+                fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+                with suppress(OSError):
+                    os.fchmod(fd, 0o644)
+                Store._fill(fd, self.path, self.said)
+        finally:
+            with suppress(OSError):
+                os.unlink(temp)
+
+    @classmethod
+    def take(cls, path: str, token: str = "", anyway: Holder | None = None) -> Lease:
+        """Get the lease at path, also from somebody who died. Held if it's taken, any other OSError if we can't write there.
+
+        anyway is one to take over, as we last saw it. If it's been renewed since, it's Held too.
+        """
+        who = None
+        for _ in range(5):
+            try:
+                return cls(path, token)
+            except FileExistsError:
+                who = cls.holder(path)
+            if who and who.state != "gone" and not (anyway and who.seen == anyway.seen):
+                break
+            if who:
+                cls._clear(path, who)
+        raise Held(who or Holder("here"))
+
+    @staticmethod
+    def _clear(path: str, who: Holder) -> None:
+        """Remove somebody's lease. If two do that at once, the second must not take the new one of the first."""
+        aside = f"{path}-{os.urandom(4).hex()}"
+        try:
+            os.rename(path, aside)
+        except FileNotFoundError:
+            return
+        if Lease._look(aside) != who.seen and not os.path.lexists(path):
+            os.rename(aside, path)
+        else:
+            os.unlink(aside)
+
+    @staticmethod
+    def _keep() -> None:
+        """Renew them all, also while ssh has the terminal or nobody presses a key."""
+        while True:
+            time.sleep(Lease.EVERY)
+            with Lease.guard:
+                for lease in Lease.held:
+                    lease.renew()
+
+    @staticmethod
+    def _open(path: str, how: int) -> int:
+        """Open a lease, anybody's. OSError if it's no regular file."""
+        fd = os.open(path, how | os.O_NOFOLLOW | os.O_NONBLOCK)
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            return fd
+        os.close(fd)
+        raise OSError(errno.EINVAL, NOT_REGULAR_FILE)
+
+    @classmethod
+    def _look(cls, path: str) -> tuple[bytes, int]:
+        """What it says and when that was written. Opening makes a network drive ask its server. OSError if there's none."""
+        try:
+            with open(cls._open(path, os.O_RDONLY), "rb") as f:
+                return f.read(4096), os.fstat(f.fileno()).st_mtime_ns
+        except FileNotFoundError:
+            raise
+        except OSError:
+            return b"", os.lstat(path).st_mtime_ns  # not for us, but it's there
+
+    def renew(self) -> bool:
+        """Say we're still here. False if it isn't ours anymore. A drive that doesn't answer right now doesn't count."""
+        with Lease.guard:
+            if not self.lost:
+                try:
+                    with open(self._open(self.path, os.O_RDWR), "r+b") as f:
+                        if f.read() != self.said:
+                            self.lost = True
+                        else:
+                            f.seek(0)
+                            f.write(self.said)  # the same again, so the drive's own clock dates it
+                            f.flush()
+                            os.fsync(f.fileno())
+                except (FileNotFoundError, PermissionError):
+                    self.lost = True
+                except OSError:
+                    pass
+            return not self.lost
+
+    def end(self) -> None:
+        """Stop renewing and remove it."""
+        with Lease.guard:
+            if self in Lease.held:
+                Lease.held.remove(self)
+            with suppress(OSError):
+                if Lease._look(self.path)[0] == self.said:  # even a lost one, it can be back and would lock us out
+                    os.unlink(self.path)
+
+    @staticmethod
+    def now(path: str) -> float | None:
+        """The time where path is, by the clock of that drive. Ours can be minutes off. None if we can't write there."""
+        folder, name = os.path.split(path)
+        try:
+            fd, temp = tempfile.mkstemp(prefix=f"{'' if name.startswith('.') else '.'}{name}_", suffix=".tmp", dir=folder)
+            try:
+                with open(fd, "wb") as f:
+                    f.write(b"\n")
+                    f.flush()
+                    os.fsync(fd)
+                    return os.fstat(fd).st_mtime
+            finally:
+                os.unlink(temp)
+        except OSError:
+            return None
+
+    @classmethod
+    def holder(cls, path: str) -> Holder | None:
+        """Who has the lease at path, None if nobody. If it says nothing we can read, only its age counts."""
+        try:
+            seen = cls._look(path)
+            owner = user_name(os.lstat(path).st_uid)
+        except OSError:
+            return None
+        user, machine, token, boot, since, pid = owner, "", "", "", "", 0
+        with suppress(ValueError, KeyError, TypeError, RecursionError):
+            said = json.loads(seen[0])
+            if type(said["pid"]) is int and 0 < said["pid"] < 1 << 31:  # or os.kill() raises, and True is an int too
+                pid = said["pid"]
+            boot, since = str(said["boot"]), str(said["started"])  # only to compare, so as they are
+            user, machine, token = (clean(str(said[k]))[:60] for k in ("user", "machine", "token"))
+        if pid and boot and boot == this_boot():
+            return Holder("here" if running(pid, since) else "gone", user, machine, 0, token, seen)
+        now = cls.now(path)
+        quiet = 0 if now is None else max(now - seen[1] / 1e9, 0)  # can't write there, so we can't edit anyway
+        return Holder("silent" if quiet > cls.EVERY * (cls.MISSED + 1) else "here", user, machine, quiet, token, seen)
+
+
+# --- the working copy ---
+
 @contextmanager
 def signals_held() -> Iterator[None]:
     """SIGHUP, SIGTERM and ctrl-c wait until this is done, so they can't leave half a save behind. Nests fine."""
@@ -11720,8 +11978,8 @@ class Store:
     """Owns the working copy. save() is the only thing that touches the live file.
 
     Edits go to the copy, and that's what ssh checks. It sits next to the config, or in the system's temp folder if we
-    can't write there. Only the copy is locked, if the drive has locks, never the live file. Others can change that
-    any time, so save() compares.
+    can't write there. Only the copy is locked, never the live file. Others can change that any time, so save() compares.
+    Whoever has edits also has a Lease. App has the copy rest() while there are none.
 
     Killed at any point, the live file is whole, either the old or the new version. The copy and its base stay for
     leftovers() to find, and at worst a .tmp or a backup nobody needed.
@@ -11738,7 +11996,10 @@ class Store:
         self.path = true_path(os.path.expanduser(path))
         self.wanted = token
         self.copy = ""  # its path. write() can move it, so don't hold on to this
+        self.resting = False  # there's no file at that path, nothing's been edited
         self.lock = -1  # open file that holds the copy's lock, -1 for none
+        self.locks = True  # whether the drive has any
+        self.lease: Lease | None = None  # what tells everybody else that we have unsaved edits
         self.finished = False  # the user saved or gave up what's in the copy
         self.behind = False  # the last write() failed, so the copy still has what was there before
         self.resolve()
@@ -11820,9 +12081,13 @@ class Store:
         except OSError:
             return False
         with signals_held():
+            resting = self.resting
             try:
-                with open(old, "rb") as f:
-                    data = f.read()
+                if resting:
+                    data = self.original
+                else:
+                    with open(old, "rb") as f:
+                        data = f.read()
                 usable = os.path.isdir(self.dir) and os.access(self.dir, os.W_OK | os.X_OK)
                 self._publish(data, self.dir if usable else None)
             except OSError:
@@ -11831,6 +12096,12 @@ class Store:
             for path in (old, self._base(old)):
                 with suppress(OSError):
                     os.unlink(path)
+            if resting:
+                self.rest()
+            elif self.lease:
+                self.release_lease()  # that was for the other file
+                with suppress(Held):  # saving says it
+                    self.reserve()
         return True
 
     def _read(self) -> bytes | None:
@@ -11881,25 +12152,92 @@ class Store:
         """The config edits count from, parsed fresh. Not the copy, and not read from disk again."""
         return Document.from_bytes(self.original)
 
-    def write(self, doc: Document) -> None:
+    def write(self, doc: Document, loading: bool = False) -> None:
         """Update the working copy, so ssh can check it and a crash can't lose it. Never the live file.
 
         Swaps in a whole new one that's locked already. Only in a folder that went read-only does it write over the old
         one in place, and being killed right then can leave half. If the copy is gone, a new one takes its place. If its
         folder is gone too, or read-only by then, the new one goes to the system's temp folder. OSError if nothing works.
+        Held if there are edits in it and somebody else is editing. loading: it's what they just saved, that's fine.
         """
-        data, self.behind = doc.to_bytes(), True
+        data = doc.to_bytes()
+        if data != self.original and not loading:
+            self.reserve()
+        self.behind = True
         with signals_held():
             try:
                 try:
-                    self._publish(data, os.path.dirname(self.copy), self.copy)
+                    # a resting one's name is only ours if it's still free
+                    self._publish(data, os.path.dirname(self.copy), "" if self.resting else self.copy)
                 except PermissionError:  # the folder went read-only, the copy itself is still ours
-                    with open(self.copy, "r+b") as f:  # not w, that brings a deleted one back readable for everyone
-                        f.write(data)
-                        f.truncate()
+                    if self.resting:
+                        self._publish(data, None)
+                    else:
+                        with open(self._open_ours(self.copy), "r+b") as f:
+                            f.write(data)
+                            f.truncate()
             except FileNotFoundError:
                 self._publish(data, None)
         self.behind = False
+
+    def _lease(self) -> str:
+        """Where the lease for editing the config goes."""
+        return os.path.join(self.dir, f".{self.name}.sshcfg.lock")
+
+    def editor(self) -> Holder | None:
+        """Who else has unsaved edits, None if nobody does."""
+        if self.lease and self.lease.renew():
+            return None
+        who = Lease.holder(self._lease())
+        return who if who and who.state != "gone" and not self._rebooted(who) else None
+
+    def _rebooted(self, who: Holder) -> bool:
+        """Whether that was us before this machine restarted. Then there's no need to wait or to ask."""
+        if not self.locks or who.user != user_name(os.geteuid()) or who.machine != clean(socket.gethostname())[:60] \
+                or not re.fullmatch("[a-z0-9_]+", who.token):
+            return False
+        try:
+            os.close(self._claim(os.path.join(self.dir, f".{self.name}.sshcfg-{who.token}")))
+            return True  # a name can be on two machines, but this one held that lock
+        except OSError:
+            return False
+
+    def reserve(self, anyway: Holder | None = None) -> None:
+        """Before an edit or a save: have the lease. Held if somebody else does.
+
+        anyway is a silent one the user takes over from. That can raise any OSError.
+        """
+        if self.lease and self.lease.renew():
+            return
+        self.release_lease()
+        with signals_held():
+            try:
+                self.lease = Lease.take(self._lease(), self.token(self.copy), anyway)
+            except Held as e:
+                if anyway or not self._rebooted(e.who):
+                    raise
+                self.lease = Lease.take(self._lease(), self.token(self.copy), e.who)
+            except OSError:
+                if anyway:
+                    raise
+                # we can't write there, and saving says why
+
+    def release_lease(self) -> None:
+        """Let others edit."""
+        if self.lease:
+            self.lease.end()
+            self.lease = None
+
+    def rest(self) -> None:
+        """Remove the working copy until the next write(), if there are no edits in it. Its name stays taken."""
+        with signals_held():
+            if self.resting:
+                self.release_lease()  # a save without edits, after somebody deleted the config
+            if self.resting or self.behind or _read_or_none(self.copy) != self.original:
+                return
+            self._remove()
+            self.resting = True
+            self.release_lease()
 
     def modified(self, doc: Document) -> bool:
         """Unsaved edits? Compares bytes, so undoing them all counts as none."""
@@ -11951,6 +12289,7 @@ class Store:
             else:
                 self.stay()
             make_dirs(self.dir)
+            self.reserve()  # they can take hours to answer, and somebody else may have taken over
             old = self._read()
             if seen is not None and (old or b"") != seen:
                 raise ChangedOnDisk
@@ -11988,10 +12327,15 @@ class Store:
     def close(self) -> None:
         """Remove the working copy and its base, edits and all, and let go of the lock. leave() is the careful one."""
         with signals_held():
-            for path in (self.copy, self._base(self.copy)):
-                with suppress(OSError):
-                    os.unlink(path)
-            self._unlock()
+            self._remove()
+            self.release_lease()
+
+    def _remove(self) -> None:
+        """The copy, its base and the lock."""
+        for path in (self.copy, self._base(self.copy)):
+            with suppress(OSError):
+                os.unlink(path)
+        self._unlock()
 
     # The copy is locked for as long as we run, and the lock goes when we do, however that happens.
     # So an unlocked one is what's left of a session that died. Its base is the config that session started from.
@@ -12021,8 +12365,11 @@ class Store:
         temp, lock = self._temp(data, where), -1
         try:
             lock = os.open(temp, os.O_RDWR)
-            with suppress(OSError):  # some network drives can't
+            try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.locks = True
+            except OSError:  # some network drives can't
+                self.locks = False
             if not copy:
                 copy = temp[:-len(".tmp")]
                 same = copy[:-len(self.token(copy))] + self.wanted
@@ -12041,6 +12388,7 @@ class Store:
             raise
         self._unlock()
         self.lock = lock
+        self.resting = False
 
     @staticmethod
     def _move(temp: str, path: str) -> None:
@@ -12071,6 +12419,8 @@ class Store:
         """data is what's on disk now, as far as we know. Edits count from here. Leaves both files alone."""
         self.original = self.theirs = data
         self.answered = self.told = None  # if that version comes back, it's news again
+        if self.resting:
+            return
         with signals_held():
             try:
                 self._write_base()
@@ -12091,6 +12441,7 @@ class Store:
                         kept = f.read() != self.original
                     if kept:
                         self._unlock()
+                        self.release_lease()
                         return True
             self.close()
             return False
@@ -12124,6 +12475,20 @@ class Store:
         raise BlockingIOError(errno.EWOULDBLOCK, "busy")
 
     @classmethod
+    def _claim_leased(cls, path: str, who: Holder | None) -> int:
+        """_claim(), but who has the lease comes first: its owner may have no locks on this drive, or we don't. The errors are
+        the same.
+        """
+        if who and who.state != "gone" and who.token in ("", cls.token(path)):
+            raise BlockingIOError(errno.EWOULDBLOCK, "busy")
+        try:
+            return cls._claim(path)
+        except OSError as e:
+            if e.errno not in NO_LOCKS:
+                raise
+            return cls._open_ours(path)
+
+    @classmethod
     def traces(cls, path: str, seen: dict[str, set[str]]) -> set[str]:
         """The tokens of any working copies of a file, for one nobody has opened yet.
 
@@ -12153,13 +12518,18 @@ class Store:
         return list(dict.fromkeys([os.path.split(os.path.realpath(path)),
                                    (os.path.realpath(os.path.dirname(path)), os.path.basename(path))]))
 
-    def leftovers(self) -> tuple[list[Leftover], bool, list[str]]:
+    def leftovers(self) -> tuple[list[Leftover], bool]:
         """Edits from sessions that died, newest first and locked, so forget() or release() each one.
 
-        Then whether another sshcfg has this config open, and the copies we can't tell that about. Copies without any
+        Then whether another sshcfg has some of its own. Copies without any
         edits go right away, and so does what's left of half a save after an hour.
         """
-        found, busy, unsure = [], False, []
+        found, busy = [], False
+        who = Lease.holder(self._lease())
+        if who and (who.state == "gone" or self._rebooted(who)):
+            with suppress(OSError):
+                Lease._clear(self._lease(), who)
+            who = None
         token, spots = "[a-z0-9_]+", []
         for folder, name in self.places(self.path):
             tag = hashlib.sha256(os.fsencode(os.path.join(folder, name))).hexdigest()[:12] + "-"
@@ -12174,6 +12544,10 @@ class Store:
                 name = os.path.basename(path)
                 if path == self.copy:
                     continue
+                if re.fullmatch(rf"{start}\.lock[-_]\w+(\.tmp)?", name):  # somebody died while taking or clearing one
+                    with suppress(OSError):
+                        if time.time() - os.lstat(path).st_mtime > 3600:
+                            os.unlink(path)
                 if re.fullmatch(rf"{start}-{tag}{token}\.tmp", name):
                     self._sweep(path)
                 elif re.fullmatch(rf"{start}\.base-{tag}{token}", name):
@@ -12181,25 +12555,23 @@ class Store:
                         self._sweep(path)
                 elif re.fullmatch(rf"{start}-{tag}{token}", name):
                     try:
-                        fd = self._claim(path)
+                        fd = self._claim_leased(path, who)
                     except BlockingIOError:
                         busy = True
                         continue
-                    except (FileNotFoundError, PermissionError):
-                        continue
-                    except OSError as e:
-                        if e.errno in (errno.ENOTSUP, errno.EOPNOTSUPP, errno.ENOLCK, errno.ENOSYS, errno.EINVAL):
-                            unsure.append(path)  # a drive without locks
+                    except OSError:
                         continue
                     old = Leftover(path, self._slurp(fd), self._old_base(path), os.fstat(fd).st_mtime, fd)
                     if old.data in (old.base, self.original):
                         if Journal.names(self.target):
                             self.release(old)  # taking that save back would make this the only one with its edits
+                        elif not self.locks and time.time() - old.when < 3600:
+                            self.release(old)  # somebody may just be starting
                         else:
                             self.forget(old)  # nothing in it to lose
                     else:
                         found.append(old)
-        return sorted(found, key=lambda o: -o.when), busy, unsure
+        return sorted(found, key=lambda o: -o.when), busy
 
     @staticmethod
     def _slurp(fd: int) -> bytes:
@@ -12434,16 +12806,23 @@ def _sync(folder: str) -> None:
 def _dress(temp: str, path: str, mode: int) -> None:
     """Give the new version of a file the mode and the group of the one it replaces. mode is from _new_mode(), or the old one's.
 
-    Without the group it's not for whoever has the folder's group instead.
+    Without the group it's not for whoever has the folder's group instead. OSError if temp is a link by now: in a folder
+    others can write to, it could lead to another file of ours. No look at its owner, some network drives make those up.
     """
-    if mode & 0o070:
-        try:
-            group = os.stat(path).st_gid
-            if os.stat(temp).st_gid != group:
-                os.chown(temp, -1, group)
-        except OSError:  # gone, or a group we aren't in. A save taken back can have the bit to write
-            mode &= 0o707 if not mode & 0o004 else 0o757
-    os.chmod(temp, mode)
+    fd = os.open(temp, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        if os.fstat(fd).st_nlink > 1:
+            raise OSError(errno.EPERM, SWAPPED)
+        if mode & 0o070:
+            try:
+                group = os.stat(path).st_gid
+                if os.fstat(fd).st_gid != group:
+                    os.fchown(fd, -1, group)
+            except OSError:  # gone, or a group we aren't in. A save taken back can have the bit to write
+                mode &= 0o707 if not mode & 0o004 else 0o757
+        os.fchmod(fd, mode)
+    finally:
+        os.close(fd)
 
 
 def _new_mode(old: int) -> int:
@@ -12455,8 +12834,8 @@ def _new_mode(old: int) -> int:
 class Journal:
     """A save of several files that's going on or got cut off. Locked for as long as we have it."""
 
-    def __init__(self, path: str, lock: int, swaps: list[Swap]) -> None:
-        self.path, self.lock, self.swaps = path, lock, swaps
+    def __init__(self, path: str, lock: int, swaps: list[Swap], lease: Lease | None = None) -> None:
+        self.path, self.lock, self.swaps, self.lease = path, lock, swaps, lease
 
     @staticmethod
     def name(config: str) -> str:
@@ -12496,19 +12875,25 @@ class Journal:
         root_check(path)
         make_dirs(os.path.dirname(path))
         temp = store._temp(json.dumps({"version": 1, "sum": cls.checksum(files), "files": files}).encode(), os.path.dirname(path))
+        lease = None
         try:
             lock = os.open(temp, os.O_RDWR)
-            with suppress(OSError):  # some network drives can't
+            try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:  # some network drives can't
+                with suppress(OSError):
+                    lease = Lease.take(f"{path}.lease")
             store._move(temp, path)
         except BaseException:
+            if lease:
+                lease.end()
             with suppress(OSError):
                 os.unlink(temp)
             if lock >= 0:
                 os.close(lock)
             raise
         _sync(os.path.dirname(path))
-        return cls(path, lock, swaps)
+        return cls(path, lock, swaps, lease)
 
     @classmethod
     def find(cls, config: str) -> Journal | None:
@@ -12524,8 +12909,13 @@ class Journal:
         for junk in glob.glob(os.path.join(glob.escape(os.path.dirname(path)), ".*.sshcfg-*.tmp")):
             Store._sweep(junk)  # died while writing one
         try:
-            lock = Store._claim(path)
+            who = Lease.holder(f"{path}.lease")
+            lock = Store._claim_leased(path, who if who and who.state == "here" else None)
+            if who:
+                Lease._clear(f"{path}.lease", who)
         except FileNotFoundError:
+            if who and who.state != "here":  # died right before writing the journal, or after removing it
+                Lease._clear(f"{path}.lease", who)
             return None
         try:
             said = json.loads(Store._slurp(lock))
@@ -12544,6 +12934,19 @@ class Journal:
         except BaseException:
             os.close(lock)
             raise
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:  # no locks there. Two at once could have one finish it and the other take it back
+            try:
+                journal.lease = Lease.take(f"{path}.lease")
+            except Held as e:
+                journal.release()
+                raise BlockingIOError(errno.EWOULDBLOCK, "busy") from e
+            except OSError:
+                pass  # can't write there
+            if not os.path.lexists(path):  # somebody just dealt with it
+                journal.release()
+                return None
         try:
             states = {s for _, s in journal.states()}
         except OSError as e:
@@ -12608,6 +13011,9 @@ class Journal:
         if self.lock >= 0:
             os.close(self.lock)
             self.lock = -1
+        if self.lease:
+            self.lease.end()
+            self.lease = None
 
 
 def _read_or_none(path: str) -> bytes | None:
@@ -12669,6 +13075,8 @@ def save_together(config: Store, changes: list[tuple[Store, Document]], seen: li
             else:
                 each.stay()
         make_dirs(config.dir)
+        for store, _ in changes:
+            store.reserve()
         root_check(Journal.name(config.target))
         # only two saves in the same instant could both get past this
         if os.path.lexists(Journal.name(config.target)):
@@ -13611,15 +14019,18 @@ class Kept:
     @staticmethod
     @contextmanager
     def _locked(folder: str) -> Iterator[None]:
-        """Keep other sshcfgs out while we read and write. After 0.2 seconds it goes ahead without the lock."""
+        """Keep other sshcfgs out while we read and write. After 0.2 seconds it goes ahead without the lock, and on a drive
+        without locks right away."""
         fd = os.open(folder, os.O_RDONLY)
         try:
             for _ in range(20):
                 try:
                     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     break
-                except OSError:
+                except BlockingIOError:
                     time.sleep(0.01)  # and if that's not enough, losing one entry beats waiting
+                except OSError:
+                    break  # a drive without locks, so no use in waiting
             yield
         finally:
             os.close(fd)
@@ -14393,7 +14804,7 @@ class App:
             return YOU_CANT_WRITE_THERE
         # our own files next to it start with a dot, and those would turn into live config
         # what they're called, see Store. The x's stand for mkstemp's eight letters
-        ours = [f".{name}.sshcfg-x", f".{name}.sshcfg-xxxxxxxx.tmp", f".{name}.sshcfg.base-xxxxxxxx.tmp"]
+        ours = [f".{name}.sshcfg-x", f".{name}.sshcfg.lock", f".{name}.sshcfg-xxxxxxxx.tmp", f".{name}.sshcfg.base-xxxxxxxx.tmp"]
         for arg in self.reading().args:
             pattern = os.path.join(ssh_home(), ".ssh", os.path.expanduser(arg))
             where, last = os.path.split(pattern)
@@ -14535,7 +14946,7 @@ class App:
             data = new.to_bytes()
         elif new:
             edited[next(p for p, d in self.files.items() if d is self.doc)] = new.to_bytes()
-        if data is None and self.config.behind:
+        if data is None and (self.config.behind or self.config.resting):
             data = self.main.to_bytes()
         if not edited and data is None:
             yield self.config.copy, lambda text: text
@@ -15673,6 +16084,8 @@ class App:
         False if nothing changed: change() raised, the copy can't be written, or they took it back.
         A ValueError from change() is for the user, its text becomes the message.
         """
+        if not self.may_edit(self.doc):
+            return False
         # lines are never changed in place, so this shallow copy is a full snapshot
         before, known, came_from = list(self.doc.lines), self.problems, self.focus
         all_others = [(d, list(d.lines)) for _, d in self.open_files() if d is not self.doc]
@@ -15683,6 +16096,9 @@ class App:
         try:
             change()
             others = touched()
+            if not all([self.may_edit(d) for d, _ in others]):
+                self.put_back(others)
+                return self.revert(before, self.note)
             self.note_files()
             # they come first: a host on its way out of this one is in both copies then, should we die here
             for store, d in self.open_files():
@@ -15739,12 +16155,46 @@ class App:
         self.renaming = False
         return True
 
+    def may_edit(self, doc: Document) -> bool:
+        """Before a change: False if somebody else is editing that file, and then they've been told.
+
+        If nobody has heard from that one in a while, the user can take over.
+        """
+        store = next((s for s, d in self.open_files() if d is doc), None)
+        while store:
+            file = self.call(store, False)
+            try:
+                store.reserve()
+                break
+            except Held as e:
+                who = e.who
+            if who.state != "silent":
+                self.message(IS_EDITING_ON.format(who=who.who(), file=file, machine=who.machine or CANT_TELL), bad=True)
+                return False
+            if self.confirm(TAKE_OVER_EDITING.format(file=file), [
+                    WAS_EDITING_ON.format(who=who.who(), machine=who.machine or CANT_TELL, when=ago(who.quiet)), "", IF_YOU_TAKE_OVER],
+                    {"t": TAKE_OVER, "c": CANCEL}) != "t":
+                return False
+            try:
+                store.reserve(who)
+            except Held:
+                pass  # it woke up, or somebody was faster
+            except OSError as trouble:
+                self.message(CANT_TAKE_OVER.format(strerror=trouble.strerror), bad=True)
+                return False
+        return True
+
     def undo(self, floor: int = 0) -> None:
         """Forms can't go below the floor, their own block might not be there yet."""
         if len(self.undos) <= floor:
             self.message(NOTHING_TO_UNDO_HERE_GO if self.undos else NOTHING_TO_UNDO)
             return
-        self.step_back()
+        if self.may_step(self.undos[-1]):
+            self.step_back()
+
+    def may_step(self, step: Step) -> bool:
+        """may_edit() for all the files that undoing or redoing it changes."""
+        return all(self.may_edit(d) for d in [step.doc, *(d for d, _ in step.others)])
 
     def redo(self, ceiling: tuple[list[Undone], int] | None = None) -> None:
         """Do the last undone edit again.
@@ -15755,7 +16205,8 @@ class App:
         if not self.can_redo(ceiling):
             self.message(NOTHING_TO_REDO_HERE_GO if self.redos else NOTHING_TO_REDO)
             return
-        self.step_forward()
+        if self.may_step(self.redos[-1].change):
+            self.step_forward()
 
     def can_redo(self, ceiling: tuple[list[Undone], int] | None = None) -> bool:
         """Whether anything undone since ceiling is left. That's self.redos and its length back then, None for all."""
@@ -15967,6 +16418,8 @@ class App:
                 return
             if key in ("b", "B"):
                 what = text if cells(text) <= 100 else fit(text, 100) + "..."
+                if not all(map(self.may_step, self.undos[-steps:] if back else [r.change for r in self.redos[-steps:]])):
+                    return
                 if back:
                     self.step_back(steps)
                     self.message(UNDID_BACK_TO_BEFORE_CTRL.format(count=count, what=what), good=True)
@@ -16035,6 +16488,8 @@ class App:
         twice = [t for t, n in Counter(s.target for s, _ in todo).items() if n > 1]
         if twice:
             self.message(CANT_SAVE_TWO_LINKS_LEAD.format(twice=tilde(twice[0])), bad=True)
+            return False
+        if not all(self.may_edit(d) for _, d in todo):
             return False
         lines: list[Text] = []
         try:
@@ -16237,6 +16692,16 @@ class App:
         if time.monotonic() - self.linked > 0.25 and self.follow_links():
             self.refresh_rows()
             self.led_away = len(self.layers) == 1
+        for store, doc in self.open_files():
+            if store.lease and store.lease.lost:
+                try:
+                    store.release_lease()
+                    store.reserve()  # they may be done by now
+                except Held as e:
+                    if store.modified(doc):
+                        self.message(TOOK_OVER_WHILE_ASLEEP.format(who=e.who.who(), file=self.call(store, False)), bad=True)
+            if not store.resting and not store.modified(doc):
+                store.rest()
         if len(self.layers) > 1:
             # a form can't have its block swapped out from under it, so only say it
             for store, _ in self.open_files() if self.started and not self.note else []:
@@ -16265,9 +16730,11 @@ class App:
         """Offer the edits of every session that died. Always True, for news()."""
         sweep_temp()
         Session.sweep()
-        found, busy, unsure = self.config.leftovers()
+        self.ask_for_ours(self.config, self.main)
+        found, busy = self.config.leftovers()
         mine = [(self.config, self.main, old) for old in found]
         folders: dict[str, set[str]] = {}
+        unsure: list[str] = []
         away: dict[str, list[str]] = {}  # files we can't get at that may have some too, by token
         try:
             for path, doc in list(self.files.items()):
@@ -16278,9 +16745,10 @@ class App:
                     for token in traces:
                         away.setdefault(token, []).append(path)
                     continue
-                more, used, odd = self.stores[path].leftovers()
+                self.ask_for_ours(self.stores[path], doc)
+                more, used = self.stores[path].leftovers()
                 mine += [(self.stores[path], doc, old) for old in more]
-                busy, unsure = busy or used, unsure + odd
+                busy = busy or used
             # one session can have edits in several files, and those only make sense together
             sessions: dict[str, list[tuple[Store, Document, Leftover]]] = {}
             for part in sorted(mine, key=lambda p: -p[2].when):
@@ -16292,16 +16760,25 @@ class App:
                 missing = away.pop(token, [])
                 missing += [p for p in Session(token).others([old.path for *_, old in parts]) if p not in missing]
                 self.offer(parts, LEFT_LEFT.format(left=left) if left > 1 else "", missing)
-            unsure += [path for paths in away.values() for path in paths]
+            unsure = [path for paths in away.values() for path in paths]
         finally:
             for store, _, old in mine:
                 store.release(old)
             self.close_idle()
-        if busy:
-            self.message(THIS_CONFIG_IS_OPEN.format(note=self.note).strip(), self.note_good and bool(self.note))
+        who = self.config.editor()
+        if who and who.state == "here":
+            self.message(IS_EDITING_ON.format(who=who.who(), file=self.call(self.config, False), machine=who.machine or CANT_TELL))
+        elif busy:
+            self.message(ANOTHER_ONE_HAS_EDITS.format(note=self.note).strip(), self.note_good and bool(self.note))
         elif unsure and not self.note:
             self.message(MAY_HOLD_UNSAVED_EDITS.format(unsure=tilde(unsure[0])))
         return True
+
+    def ask_for_ours(self, store: Store, doc: Document) -> None:
+        """If a session of their own went silent on another machine, only taking over gets its edits back."""
+        who = store.editor()
+        if who and who.state == "silent" and who.user == user_name(os.geteuid()):
+            self.may_edit(doc)
 
     def offer(self, parts: list[tuple[Store, Document, Leftover]], nth: str, missing: list[str]) -> None:
         """Ask what to do with the edits of a session that died. Lets go of them, one way or the other.
@@ -16508,7 +16985,7 @@ class App:
         checked, agreed = self.judge(live)[1], self.trust(live)
         self.replace_all(live)
         try:
-            self.store.write(self.doc)
+            self.store.write(self.doc, loading=True)
         except OSError as e:
             self.revert(before, CANT_WRITE_WORKING_COPY.format(strerror=e.strerror))
             return

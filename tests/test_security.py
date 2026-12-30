@@ -129,6 +129,7 @@ class RootTests(FileCase):
         # as if it was theirs
         with mock.patch.object(m.os, "geteuid", return_value=euid), mock.patch.object(m.Store, "check_ours"):
             backup = s.save(doc("Host b\n"))
+            s.close()
         return [stat.S_IMODE(os.stat(p).st_mode) for p in (self.path, backup)]
 
     def test_system_config_stays_readable(self):

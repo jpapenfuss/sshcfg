@@ -14,7 +14,7 @@ class ApplyTests(unittest.TestCase):
         """An App with just enough in it for apply()."""
         app = m.App.__new__(m.App)
         app.doc, app.store, app.note, app.focus = doc("Host a\n"), mock.Mock(), "", None
-        app.problems, app.rows, app.store.behind = [], [], False
+        app.problems, app.rows, app.store.behind, app.store.resting = [], [], False, False
         return app
 
     def test_unexpected_error_undoes_the_edit(self):

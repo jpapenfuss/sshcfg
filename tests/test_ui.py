@@ -43,13 +43,24 @@ class UiCase(unittest.TestCase):
         self.config = os.path.join(self.ssh_dir, "config")
         self.bin = os.path.join(self.home, "bin")
         fake_ssh(self.bin)
+        self.running: list[Tui] = []
 
     def start(self, text: str | None = CONFIG, expect: str | None = "Enter", **env: Any) -> Tui:
-        """Open sshcfg on a config with that text, None leaves the file as it is. Waits for expect. env is for Tui()."""
+        """Open sshcfg on a config with that text, None leaves the file as it is. Waits for expect. env is for Tui().
+
+        With a text, one that's still running goes, and so do its unsaved edits. Only one can edit at a time.
+        """
         if text is not None:
+            running, self.running = [t for t in self.running if t.status is None], []
+            for old in running:
+                old.close()
+            for name in os.listdir(self.ssh_dir) if running else ():
+                if name.startswith(".config.sshcfg"):
+                    os.unlink(os.path.join(self.ssh_dir, name))
             write(self.config, text)
         tui = Tui(self.config, self.home, self.bin, **env)
         self.addCleanup(tui.close)
+        self.running.append(tui)
         if expect:
             tui.wait_for("A add" if text == "" and expect == "Enter" else expect)  # nothing to press Enter on
         return tui
@@ -216,7 +227,7 @@ class ListTests(UiCase):
     def test_signals_clean_up(self):
         for sig in (signal.SIGHUP, signal.SIGTERM):
             t = self.start()
-            self.assertEqual(len(self.temps()), 1)
+            self.assertEqual(self.temps(), [])  # only once there's an edit
             os.kill(t.pid, sig)
             self.assertEqual(t.wait_exit(), 128 + sig)
             self.assertEqual(self.temps(), [])
