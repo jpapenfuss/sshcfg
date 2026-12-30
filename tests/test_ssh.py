@@ -91,6 +91,13 @@ class SshTests(unittest.TestCase):
         fake = m.FIELD["port"]._replace(key="nonsense", name="Nonsense")
         self.assertEqual(m.unsupported([m.FIELD["port"], m.FIELD["identityfile"], fake]), {"nonsense"})
 
+    def test_address_that_a_shell_would_run(self):
+        """ssh -G takes these, and %h in a ProxyCommand goes through a shell."""
+        for bad in ("a;id", "a$(id)", "a|id", "a`id`", "a&id", "a>x", "a'b", 'a"b', "a\\"):
+            self.assertIn("can't contain", m.check_value("HostName", bad), bad)
+        for good in ("%h.example.com", "10.0.0.5", "fe80::1%en0", "web_1.example.com", "a%%b"):
+            self.assertIsNone(m.check_value("HostName", good), good)
+
     def test_check_value(self):
         for key, value in (("hostname", "a b"), ("hostname", "-x"), ("user", "-x"), ("user", "a -b"),
                            ("remotecommand", "a\nb")):

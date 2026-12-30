@@ -414,8 +414,9 @@ def check_value(key: str, value: str) -> str | None:
             return IS_JUST_SERVERS_NAME
         if key.lower() == "hostname" and "@" in value:
             return IS_JUST_ADDRESS_PART_BEFORE
-        # ssh refuses these on its command line, but takes them from the config and may hand them to a shell
-        odd = re.search(r"['`\";&<>|(){}]|\\$", re.sub(r"\$\{\w+\}", "", value)) if key.lower() == "user" else None
+        # ssh refuses these on its command line, but takes them from the config and may hand them to a shell,
+        # as %r and %h in a ProxyCommand say. No host has one of these in its name
+        odd = re.search(r"['`\";&<>|(){}]|\\$", re.sub(r"\$\{\w+\}", "", value) if key.lower() == "user" else value)
         if odd:
             return CANT_CONTAIN.format(odd=odd[0])
     if key.lower() == "preferredauthentications" and re.search(r"\s", value):
