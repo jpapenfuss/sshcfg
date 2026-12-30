@@ -75,7 +75,7 @@ def key_missing(value: str) -> bool:
 
 
 _NOT_KEYS = {"config", "known_hosts", "known_hosts2", "authorized_keys", "authorized_keys2", "environment", "rc"}
-_STANDARD_KEYS = ["id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk"]  # ssh tries these on its own
+STANDARD_KEYS = ("id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk")  # ssh tries these on its own
 
 
 def key_types() -> list[KeyType]:
@@ -519,9 +519,6 @@ def private_files(ssh_dir: str) -> dict[str, KeyFile]:
             if KEY_HEADER.match(key_head(path)):
                 found[path] = _key_file(path)
     return found
-
-
-STANDARD_KEYS = ("id_rsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk")
 
 
 def scan_keys(ssh_dir: str, doc: Document, sources: list[Source], rows: list[Row],

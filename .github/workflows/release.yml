@@ -9,7 +9,20 @@ permissions:
   contents: read
 
 jobs:
+  # the tests take a while, so say this first
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 build.py && test "sshcfg ${TAG#v}" = "$(./sshcfg --version)"
+
   tests:
+    needs: version
     uses: ./.github/workflows/tests.yml
     with:
       image: all
@@ -31,5 +44,4 @@ jobs:
       # checkout leaves out the tag's message
       - run: git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
       - run: python3 build.py
-      - run: test "sshcfg ${TAG#v}" = "$(./sshcfg --version)"
       - run: gh release create "$TAG" sshcfg --verify-tag --title "sshcfg ${TAG#v}" --notes-from-tag

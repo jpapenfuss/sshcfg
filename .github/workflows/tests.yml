@@ -67,12 +67,29 @@ jobs:
           persist-credentials: false
       - run: python3 build.py  # the box can't write here
       - run: docker run -d --init --name box -v "$PWD:/src:ro" -w /src "$IMAGE" sleep 3600
-      - run: docker exec -e DEBIAN_FRONTEND=noninteractive box sh -c "$GET"
+      # their mirrors are in the middle of an update now and then, mostly Tumbleweed's
+      - run: |
+          for wait in 60 120 0; do
+            docker exec -e DEBIAN_FRONTEND=noninteractive box sh -c "$GET" && exit
+            sleep $wait
+          done
+          exit 1
       # useradd isn't everywhere
       - run: |
           docker exec box sh -ec 'echo "me:x:1000:1000::/home/me:/bin/sh" >> /etc/passwd; echo "me:x:1000:" >> /etc/group
             mkdir -p /home/me; chown 1000:1000 /home/me'
       - run: docker exec -u 1000:1000 -e HOME=/home/me -e USER=me box sh -c "ssh -V && $PYTHON -V && $PYTHON -B tests/run.py 8"
+
+  # the others have a fake ssh for all that connects
+  logins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: python3 build.py && docker build -q -t logins -f tests/logins/Dockerfile .
+      - run: docker run --rm --network none logins
 
   types:
     runs-on: ubuntu-latest
