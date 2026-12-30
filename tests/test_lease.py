@@ -28,9 +28,15 @@ def no_locks() -> Any:
     return mock.patch.object(m.fcntl, "flock", side_effect=OSError(errno.ENOTSUP, "Operation not supported"))
 
 
+def swap(path: str, text: str) -> str:
+    """Put another lease there, as a new file like the real thing. Written into the old one, a late renewal undoes it."""
+    os.replace(write(f"{path}~", text, 0o644), path)
+    return path
+
+
 def lease(folder: str, quiet: float = 0, **said: object) -> str:
     """Somebody else's, last renewed that many seconds ago."""
-    path = write(os.path.join(folder, LOCK), json.dumps({**THEIRS, **said}), 0o644)
+    path = swap(os.path.join(folder, LOCK), json.dumps({**THEIRS, **said}))
     os.utime(path, (time.time() - quiet,) * 2)
     return path
 
@@ -197,6 +203,22 @@ class LeaseTests(LeaseCase):
         s.close()
         self.assertFalse(os.path.exists(self.lock))
 
+    def test_renewing_while_somebody_takes_over(self):
+        """It read its own and writes only after theirs is there."""
+        for take_over in (lambda: m.Lease.take(self.lock, anyway=m.Lease.holder(self.lock)).said.decode(),
+                          lambda: read(lease(self.dir))):
+            with self.subTest():
+                self.fresh()
+                self.lock = os.path.join(self.dir, LOCK)
+                s = self.edited()
+                with open(m.Lease._open(self.lock, os.O_RDWR), "r+b") as f:
+                    self.assertEqual(f.read(), s.lease.said)
+                    theirs = take_over()
+                    f.seek(0)
+                    f.write(s.lease.said)
+                self.assertEqual(read(self.lock), theirs)
+                self.assertFalse(s.lease.renew())
+
     def test_junk_counts_until_its_old(self):
         s = self.store()
         for text in ("", "[]", "{}", '{"boot": 1, "pid": "x"}', "nope", "[" * 5000):
@@ -304,14 +326,24 @@ class LeaseTests(LeaseCase):
         self.assertTrue(os.path.exists(s.copy))
 
     def test_renewed_while_the_main_thread_is_busy(self):
-        with mock.patch.object(m.Lease, "EVERY", 0.05):
+        done, sleep = threading.Event(), time.sleep
+
+        def nap(seconds: float) -> None:
+            if done.is_set() and threading.current_thread() is keeper:
+                raise SystemExit  # or it renews once more in the middle of the next test
+            sleep(seconds)
+        keeper = threading.Thread(target=m.Lease._keep, daemon=True)  # an earlier test's is asleep
+        with mock.patch.object(m.time, "sleep", nap), mock.patch.object(m.Lease, "EVERY", 0.05):
             self.edited()
             os.utime(self.lock, (1, 1))
             with m.signals_held():  # it inherits that
-                threading.Thread(target=m.Lease._keep, daemon=True).start()  # an earlier test's is asleep
+                keeper.start()
             end = time.monotonic() + 10
             while os.stat(self.lock).st_mtime < 1000 and time.monotonic() < end:
                 time.sleep(0.02)
+            done.set()
+            keeper.join(10)
+        self.assertFalse(keeper.is_alive())
         self.assertGreater(os.stat(self.lock).st_mtime, 1000)
 
     def test_keeper_takes_no_signals(self):
@@ -348,7 +380,7 @@ class WithLocksTests(LeaseTests):
         now = json.loads(read(self.lock))
         m.Lease.held.clear()
         s._unlock()
-        write(self.lock, json.dumps({**now, "boot": "before", **said}))
+        swap(self.lock, json.dumps({**now, "boot": "before", **said}))
         return s
 
     def test_rebooted(self):
@@ -388,7 +420,7 @@ class JournalTests(LeaseCase):
         """Its process is another one by now."""
         said = json.loads(read(journal.lease.path))
         m.Lease.held.clear()
-        write(journal.lease.path, json.dumps({**said, "started": "another time"}))
+        swap(journal.lease.path, json.dumps({**said, "started": "another time"}))
 
     def test_going_on(self):
         self.cut_off()
