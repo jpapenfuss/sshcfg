@@ -29,8 +29,27 @@ sys.dont_write_bytecode = True  # no .pyc litter. Too late for this file and the
 # a test that forgets to say where our own files go must not end up in the real ones. Nothing can exist below a file
 os.environ["XDG_CONFIG_HOME"] = os.environ["XDG_STATE_HOME"] = "/dev/null/sshcfg-tests"
 
-SCRIPT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sshcfg")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SCRIPT = os.path.join(ROOT, "sshcfg")
 OURS = SCRIPT  # some tests run another one
+
+
+@lru_cache(maxsize=None)
+def builder() -> Any:
+    """build.py as a module. Not on sys.path, others have a build too."""
+    spec = importlib.util.spec_from_file_location("sshcfg_build", os.path.join(ROOT, "build.py"))
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["sshcfg_build"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+# the tests are about the script people get, so it has to be there and up to date
+if os.path.exists(os.path.join(ROOT, "build.py")) and builder().stale(ROOT):
+    try:
+        builder().build(ROOT)
+    except builder().BuildError as e:
+        sys.exit(str(e))
 
 # Python never keeps the compiled code of a script, and compiling this one is most of what starting it takes. So do that
 # once and lend it to every start, in a file without a name

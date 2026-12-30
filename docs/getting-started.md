@@ -59,6 +59,12 @@ That gets the latest release. Run it again to update.
 
 ### From a clone
 
+The script gets put together from the files in `src/`:
+
+```sh
+python3 build.py
+```
+
 Try it with `./sshcfg`, or install it:
 
 ```sh

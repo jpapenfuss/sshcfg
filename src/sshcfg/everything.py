@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
-# Copyright (c) 2026 Jacob P. MIT License, https://github.com/jpapenfuss/sshcfg/blob/main/LICENSE
-"""Manage ~/.ssh/config from the terminal."""
+"""All of it, for now."""
 from __future__ import annotations
 
 import argparse
@@ -40,11 +38,10 @@ from collections import Counter
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, replace
 from functools import lru_cache, partial
-from itertools import chain, count, islice, permutations, takewhile
-from typing import Any, Callable, Container, Dict, Hashable, Iterable, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, \
-    TypedDict, Union
+from itertools import chain, count, permutations, takewhile
+from typing import Any, Callable, Container, Dict, Hashable, Iterable, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-VERSION = "0.2.1"
+from .header import VERSION
 
 # --- text ---
 #
@@ -14694,6 +14691,9 @@ class Undone(NamedTuple):
     problems: list[Problem]  # App.problems with the edit in it
 
 
+Names = set[str]  # App has a method called set, so the hints in there can't say it
+
+
 class App:
     """The whole interface. One per run, it owns the screen, the document being edited and its undo history.
 
@@ -19029,8 +19029,6 @@ class App:
                     self.message(error)
                 elif self.typed(text, key) != text:
                     text, at = self.typed(text, key), 0
-
-    Names = set[str]  # further down set is our own method, so hints can't say it
 
     # forms. index None is the Host * block, which may not exist yet. Targets are the marked hosts
 

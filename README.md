@@ -37,7 +37,7 @@ curl -fsSLo ~/.local/bin/sshcfg https://github.com/jpapenfuss/sshcfg/releases/la
 chmod 755 ~/.local/bin/sshcfg
 ```
 
-That gets the latest release, and running it again updates. From a clone, try it with `./sshcfg` or run `install -m 755 sshcfg ~/.local/bin/sshcfg`.
+That gets the latest release, and running it again updates. From a clone, `python3 build.py` makes the script. Then try it with `./sshcfg`, or run `install -m 755 sshcfg ~/.local/bin/sshcfg`.
 
 If your shell then can't find `sshcfg`, that folder isn't on your `PATH`. Add this line to `~/.zshrc` or `~/.bashrc` and open a new terminal:
 
@@ -90,17 +90,21 @@ The rest is in [Keyboard and mouse](docs/keyboard.md). While the mouse is on, [s
 | [Saving and safety](docs/saving.md) | Undo, backups, crashes, sharing a config, what sshcfg does to your files |
 | [Troubleshooting](docs/troubleshooting.md) | What a message means and what to do about it |
 
+## Working on it
+
+The source is in `src/sshcfg`, and `python3 build.py` puts it together into the one script. Don't change `sshcfg` itself: git ignores it, and the build stops if somebody did. For a line number from a traceback, `python3 build.py --where 18433` says where that is in the source.
+
 ## Tests
 
 ```sh
 python3 tests/run.py
 ```
 
-They drive the real program in a pseudo-terminal, with a fake `ssh` for connecting and the real one for checking configs. Your own `~/.ssh` isn't touched.
+They drive the real program in a pseudo-terminal, with a fake `ssh` for connecting and the real one for checking configs. Your own `~/.ssh` isn't touched. They test the built script, and build it first if they have to.
 
 `run.py` runs several at a time and takes a few minutes: three to seven on GitHub's machines, one and a half on one with 48 cores. `python3 -B -m unittest discover -s tests` does the same one by one and takes longer than that. For a single class: `cd tests && python3 -B -m unittest test_edit.KeyTests`. `-B` keeps Python from leaving `__pycache__` folders behind.
 
-Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy==2.5.0`, the settings are in `mypy.ini`.
+Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy==2.5.0`, after a build. The settings are in `mypy.ini`.
 
 GitHub runs both on every push to `main` and every pull request: the tests on macOS and on one Linux drawn at random from `.github/distros.json`, mypy once. The job is named after the one it got. `gh workflow run tests.yml` runs all of them, and `-f image=debian:12` just that one. Nothing gets uploaded or cached.
 

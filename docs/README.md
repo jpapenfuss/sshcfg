@@ -17,4 +17,4 @@ New here? Start with [Getting started](getting-started.md). Inside sshcfg, `?` s
 | [Connecting](connecting.md) | Test a login, connect another way, find out why it fails, what ssh will really do |
 | [Saving and safety](saving.md) | Undo, backups, crashes, sharing a config, and what sshcfg does to your files |
 
-For working on sshcfg itself, see [Tests](../README.md#tests).
+For working on sshcfg itself, see [Working on it](../README.md#working-on-it).
