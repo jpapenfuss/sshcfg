@@ -12935,6 +12935,19 @@ class Journal:
             os.close(lock)
             raise
         try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:  # no locks there. Two at once could have one finish it and the other take it back
+            try:
+                journal.lease = Lease.take(f"{path}.lease")
+            except Held as e:
+                journal.release()
+                raise BlockingIOError(errno.EWOULDBLOCK, "busy") from e
+            except OSError:
+                pass  # can't write there
+            if not os.path.lexists(path):  # somebody just dealt with it
+                journal.release()
+                return None
+        try:
             states = {s for _, s in journal.states()}
         except OSError as e:
             journal.release()

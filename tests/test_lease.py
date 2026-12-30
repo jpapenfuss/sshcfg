@@ -410,6 +410,8 @@ class JournalTests(LeaseCase):
         self.die(journal)
         found = m.Journal.find(os.path.realpath(self.path))
         self.assertEqual({s for _, s in found.states()}, {"old", "new"})
+        with self.assertRaises(BlockingIOError):  # one of them could finish it and the other take it back
+            m.Journal.find(os.path.realpath(self.path))
         found.settle(True)
         self.assertEqual(read(os.path.join(self.dir, "other")), "Host z\n")
         self.assertEqual(os.listdir(os.path.dirname(journal.path)), [])
