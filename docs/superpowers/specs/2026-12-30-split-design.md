@@ -121,8 +121,8 @@ It stops with file and line if:
 - two modules define the same name at the top level, or two `ui/` classes the same method
 - `ui/app.py` doesn't list every `ui/` class, or a file in `src/` isn't in the list
 - the result doesn't compile
-- `sshcfg` isn't what the last build wrote, so somebody edited it. The build keeps a hash of its last output next to it,
-  untracked. It names the change and stops, `--force` goes ahead. Otherwise a fix made in the wrong file would be gone
+- `sshcfg` isn't what the last build wrote, so somebody edited it. The build keeps a copy of its last output next to it,
+  untracked. It shows the change and stops, `--force` goes ahead and saves the edited one. Otherwise a fix made in the wrong file would be gone
   without a word, and git doesn't show it anymore
 
 **[call]** `python3 build.py --where 18433` says which source file and line that line of the built script comes from,

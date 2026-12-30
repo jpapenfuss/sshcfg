@@ -6,6 +6,7 @@ import io
 import os
 import stat
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -148,17 +149,66 @@ class ScriptTests(BuildCase):
         b.build(self.root)
         edited = BUILT.replace("return KEY", "return KEY * 2")
         write(self.script, edited)
+        self.put("text.py", FILES["text.py"].replace("hi", "hello"))  # that's no reason to point there
+        self.assertTrue(b.stale(self.root), "nobody should test that one")
         with self.assertRaises(b.BuildError) as said:
             b.build(self.root)
-        self.assertIn("somebody edited it. The first difference is on line 49, from src/sshcfg/ui/x.py:13.", str(said.exception))
+        self.assertIn("\n-        return KEY\n+        return KEY * 2\n", str(said.exception))
+        self.assertNotIn("hello", str(said.exception))
         self.assertEqual(self.built(), edited)
         self.assertTrue(b.build(self.root, force=True))
-        self.assertEqual(self.built(), BUILT)
+        self.assertIn("hello", self.built())
+        with open(self.script + ".edited") as f:
+            self.assertEqual(f.read(), edited)
+
+    def test_the_same_change_in_the_source(self) -> None:
+        b.build(self.root)
+        write(self.script, BUILT.replace("return KEY", "return KEY * 2"))
+        self.put("ui/x.py", FILES["ui/x.py"].replace("return KEY", "return KEY * 2"))
+        self.assertFalse(b.build(self.root))
+        self.assertFalse(b.stale(self.root))
 
     def test_one_we_never_built(self) -> None:
         write(self.script, "somebody's\n")
         with self.assertRaises(b.BuildError):
             b.build(self.root)
+
+    def test_killed_halfway(self) -> None:
+        b.build(self.root)
+        self.put("a.py", FILES["a.py"].replace("# why", "# because"))
+        with mock.patch.object(b.os, "replace", side_effect=[None, KeyboardInterrupt]), self.assertRaises(KeyboardInterrupt):
+            b.build(self.root)
+        self.assertTrue(b.build(self.root))
+        real = os.replace
+
+        def last_one(old: str, new: str) -> None:
+            """Dies between the script and its copy."""
+            if new.endswith(b.BUILT):
+                raise KeyboardInterrupt
+            real(old, new)
+        self.put("a.py", FILES["a.py"].replace("# why", "# so"))
+        with mock.patch.object(b.os, "replace", last_one), self.assertRaises(KeyboardInterrupt):
+            b.build(self.root)
+        self.put("a.py", FILES["a.py"])
+        self.assertTrue(b.build(self.root), "nobody edited anything")
+
+    def test_saved_while_it_builds(self) -> None:
+        read = b.read_module
+        for folder, _, names in os.walk(self.root):
+            for name in (".", *names):
+                os.utime(os.path.join(folder, name), (1, 1))
+        os.utime(os.path.join(self.root, "src", "sshcfg", "b.py"))  # some time before that
+        time.sleep(0.02)
+
+        def slow(source: str, name: str) -> object:
+            """Somebody saves a.py right after we read it."""
+            m = read(source, name)
+            if name == "a.py":
+                self.put("a.py", FILES["a.py"].replace("# why", "# because"))
+            return m
+        with mock.patch.object(b, "read_module", slow):
+            b.build(self.root)
+        self.assertTrue(b.stale(self.root))
 
     @unittest.skipIf(os.geteuid() == 0, "root writes everywhere")
     def test_a_read_only_folder(self) -> None:
@@ -166,6 +216,11 @@ class ScriptTests(BuildCase):
         self.addCleanup(os.chmod, self.root, 0o700)
         os.chmod(self.root, 0o500)
         self.assertFalse(b.build(self.root))
+        self.put("a.py", FILES["a.py"].replace("# why", "# because"))
+        err = io.StringIO()
+        with mock.patch.object(b, "ROOT", self.root), contextlib.redirect_stderr(err):
+            self.assertEqual(b.main([]), 1)
+        self.assertIn("Permission denied", err.getvalue())
 
     def test_the_real_one(self) -> None:
         with mock.patch.object(b, "MODULES", REAL), open(SCRIPT, encoding="utf-8") as f:
@@ -238,8 +293,36 @@ class StopTests(BuildCase):
         self.stops("ui/x.py", "return KEY", "return KEY + self.__k", "ui/x.py:13: __k means another name in each class")
         self.stops("ui/x.py", '    """More of it."""\n', "", "ui/x.py:7: X needs a docstring")
         self.stops("ui/x.py", "class X(Core)", "class X(Core, str)", "ui/x.py:7: X has to be a Core")
-        self.stops("ui/app.py", "App(X, Core)", "App(Core, Core)", "ui/app.py:")
+        self.stops("ui/app.py", "from .x import X\n\n\nclass App(X, Core)", "\n\nclass App(Core)", "ui/app.py:5: App needs every class in ui/ once. Look at X")
+        self.stops("ui/app.py", '    """Everything."""', '    """Everything."""\n    more = 1', "ui/app.py:6: this file doesn't get into the script")
+        self.stops("ui/x.py", "class X(Core)", "@print\nclass X(Core)", "ui/x.py:8: X has to be a Core and nothing else")
+        self.stops("ui/x.py", "        return KEY\n", "        return KEY\n\n\nlast = 1\n", "ui/x.py:16: a class has to come last here")
+        self.stops("ui/x.py", "def two(self)", "def two(self, k=one)", "ui/x.py:12: one isn't defined")
         self.stops("ui/app.py", "from .x import X\n", "", "ui/app.py:5: X isn't defined or imported")
+
+    def test_what_only_a_package_can_do(self) -> None:
+        self.stops("a.py", "return _OWN", "return _OWN\n\n\ndef len() -> None:\n    pass", "a.py:18: in the script, this len would be everybody's len")
+        self.stops("a.py", "return _OWN", "return _OWN\n\n\nos = 1", "a.py:18: in the script, this os would be everybody's os")
+        self.stops("a.py", "return _OWN", "global Z\n    Z = 1\n    return _OWN", "a.py:15: no global here")
+        self.stops("a.py", "return _OWN", "from .text import HELLO\n    return _OWN + HELLO", "a.py:15: the script has nothing to import this from")
+        self.stops("b.py", "C = B()", "if TYPE_CHECKING:\n    from .text import _OWN\nC: _OWN = B()", "b.py:18: imports go above the heading")
+        self.stops("end.py", "from .ui.app import App\n", "from .ui.app import App\nfrom .ui.core import Core\n\nif TYPE_CHECKING:\n    from .ui.x import X\n",
+                   "end.py:")
+        self.stops("a.py", "import _OWN", "import _OWN as z", "a.py:6: no as here")
+        self.stops("b.py", "from .a import a", "from .a import *", "b.py:6: import * is for text.py only")
+        self.stops("a.py", "    from .b import B", "    from .b import B\n    x = 1", "a.py:10: only imports go under TYPE_CHECKING")
+
+    def test_the_class_of_a_part(self) -> None:
+        self.stops("end.py", "print(App().one(), VERSION)", "print(App().one(), VERSION, Core)", "end.py:9: Core isn't defined or imported")
+        self.put("end.py", FILES["end.py"].replace("import App\n", "import App\nfrom .ui.core import Core\n").replace("VERSION)", "VERSION, Core)"))
+        with self.assertRaisesRegex(b.BuildError, "end.py:6: the script has no Core, only App"):
+            b.assemble(os.path.join(self.root, "src", "sshcfg"))
+
+    def test_a_default_that_would_find_a_method(self) -> None:
+        self.put("text.py", FILES["text.py"] + "one = 1\n")
+        self.put("ui/x.py", FILES["ui/x.py"].replace("from .core", "from ..text import *\nfrom .core").replace("def two(self)", "def two(self, k=one)"))
+        with self.assertRaisesRegex(b.BuildError, "ui/x.py:13: in the script this one is the one of ui/core.py"):
+            b.assemble(os.path.join(self.root, "src", "sshcfg"))
 
     def test_code_that_isnt(self) -> None:
         self.stops("a.py", "return _OWN", "return (_OWN", "a.py:")

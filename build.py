@@ -2,7 +2,7 @@
 """Put the sshcfg script together from src/sshcfg.
 
 python3 build.py                 writes ./sshcfg, if anything changed
-python3 build.py --force         also if somebody edited ./sshcfg by hand, which is gone then
+python3 build.py --force         also if somebody edited ./sshcfg by hand, that one becomes ./sshcfg.edited
 python3 build.py --where 18433   says which source line that line of ./sshcfg comes from
 
 The sources are a normal package, and this takes its imports out and joins the rest in the order of MODULES. It works on
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import ast
 import builtins
-import hashlib
+import difflib
 import os
 import re
 import sys
@@ -34,7 +34,7 @@ MODULES: tuple[str, ...] = (
 )
 HEADER, CORE, APP = "header.py", "ui/core.py", "ui/app.py"
 BANNER = "# Built from src/sshcfg by build.py. Change it there, a change in here gets lost."
-BUILT = ".sshcfg-built"  # the hash of what we wrote last, to notice if somebody edited that
+BUILT, NEXT = ".sshcfg-built", ".sshcfg-next"  # copies of what we wrote last, to notice if somebody edited that
 HEADING = re.compile(r"# --- .+ ---")
 
 Import = Union[ast.Import, ast.ImportFrom]
@@ -116,6 +116,19 @@ def define(m: Module, name: str, line: int) -> None:
     if name in m.defined:
         raise m.stop(line, f"{name} is on line {m.defined[name]} already")
     m.defined[name] = line
+
+
+def check_scopes(m: Module, library: dict[str, tuple[str, int]]) -> None:
+    """What's fine in a package, but means something else once all of it is one file. library is the header's."""
+    for name, line in m.defined.items():
+        if name in library or hasattr(builtins, name):
+            raise m.stop(line, f"in the script, this {name} would be everybody's {name}")
+    top = {id(n) for node in m.tree.body for n in [node, *(node.body if isinstance(node, ast.If) else [])]}
+    for n in ast.walk(m.tree):
+        if isinstance(n, ast.Global):
+            raise m.stop(n.lineno, "no global here, in the script that's one for all modules")
+        if isinstance(n, ast.ImportFrom) and n.level and id(n) not in top:
+            raise m.stop(n.lineno, "the script has nothing to import this from, put it at the top")
 
 
 def take_import(m: Module, node: Import, hint: bool) -> None:
@@ -271,8 +284,8 @@ def check_app(modules: dict[str, Module]) -> None:
     classes = [top_class(modules[n]) for n in MODULES if n == CORE or is_part(n)]
     names = {c.name for c in classes}
     for m, node in zip([modules[n] for n in MODULES if n == CORE or is_part(n)], classes):
-        if m.name != CORE and [ast.unparse(b) for b in node.bases] != [classes[0].name]:
-            raise m.stop(node.lineno, f"{node.name} has to be a {classes[0].name}")
+        if m.name != CORE and [ast.unparse(b) for b in node.bases] != [classes[0].name] or node.decorator_list or node.keywords:
+            raise m.stop(node.lineno, f"{node.name} has to be a {classes[0].name} and nothing else, the script only has its body")
         for item in node.body:
             for name, line in [(item.name, item.lineno)] if isinstance(item, ast.FunctionDef) else assigned(item):
                 if name in methods and (methods[name] != m.name or not getattr(item, "decorator_list", [])):  # a setter can
@@ -286,7 +299,27 @@ def check_app(modules: dict[str, Module]) -> None:
                     raise m.stop(n.lineno, f"{word} is something else in the script, where all of this is one class")
                 if word.startswith("__") and not word.endswith("__"):
                     raise m.stop(n.lineno, f"{word} means another name in each class")
+    # what a class body looks up as it gets made finds the other parts' methods first, in the script
+    for m, node in zip([modules[n] for n in MODULES if n == CORE or is_part(n)], classes):
+        made = ast.parse("\n".join(m.lines)).body[-1]
+        assert isinstance(made, ast.ClassDef)
+        Blank().visit(made)
+        for item in made.body:
+            if isinstance(item, ast.FunctionDef):
+                item.body = [ast.copy_location(ast.Pass(), item)]
+        for name, line in global_names(ast.Module([made], [])).items():
+            if methods.get(name, m.name) != m.name:
+                raise m.stop(line, f"in the script this {name} is the one of {methods[name]}")
+    for m in modules.values():
+        for name, (_, line) in [*m.ours.items(), *m.hints.items()]:
+            if name in names and m.name != APP and not (is_part(m.name) and name == classes[0].name):
+                raise m.stop(line, f"the script has no {name}, only App")
+    for n in ast.walk(modules[CORE].tree):
+        if isinstance(n, ast.Name) and n.id in names:
+            raise modules[CORE].stop(n.lineno, f"the script has no {n.id}, only App")
     app = modules[APP]
+    if len(top_class(app).body) > 1 or any(not isinstance(n, (ast.ImportFrom, ast.Expr)) for n in app.tree.body[:-1]):
+        raise app.stop(top_class(app).lineno, "this file doesn't get into the script, so it can only have the imports and an empty App")
     bases = [ast.unparse(b) for b in top_class(app).bases]
     if sorted(bases) != sorted(names):
         odd = sorted(names.symmetric_difference(bases)) or bases
@@ -311,7 +344,7 @@ def body(m: Module) -> tuple[int, int]:
                 isinstance(n, ast.If) and ast.unparse(n.test) == "TYPE_CHECKING"):
             raise m.stop(n.lineno, "this wouldn't make it into the script. Only a docstring and imports go up here")
     for n in m.tree.body:
-        if n not in above and isinstance(n, (ast.Import, ast.ImportFrom)):
+        if n not in above and (isinstance(n, (ast.Import, ast.ImportFrom)) or isinstance(n, ast.If) and "TYPE_CHECKING" in ast.unparse(n.test)):
             raise m.stop(n.lineno, "imports go above the heading")
     return first, len(m.lines)
 
@@ -338,6 +371,7 @@ def assemble(source: str) -> tuple[str, list[tuple[str, int]]]:
                 raise m.stop(line, f"{seen[name]} has a {name} too")
             seen[name] = m.name
     for m in modules.values():
+        check_scopes(m, modules[HEADER].library)
         if m.name != HEADER:
             check_names(m, modules)
     check_app(modules)
@@ -389,11 +423,6 @@ def check_library(modules: dict[str, Module]) -> None:
             raise header.stop(line, f"nobody needs this: {what}")
 
 
-def digest(data: bytes) -> str:
-    """What goes in BUILT."""
-    return hashlib.sha256(data).hexdigest()
-
-
 def read_or_none(path: str) -> bytes | None:
     """A file's contents, None if there's no such file."""
     try:
@@ -403,49 +432,72 @@ def read_or_none(path: str) -> bytes | None:
         return None
 
 
+def edits(root: str, old: bytes) -> list[str]:
+    """What somebody changed in the script since we wrote it, as a diff. Empty if nothing."""
+    last = [read_or_none(os.path.join(root, name)) for name in (BUILT, NEXT)]
+    if old in last:
+        return []
+    if last[0] is None:
+        return ["We never built this one."]
+    was, now = (data.decode("utf-8", "replace").splitlines() for data in (last[0], old))
+    return list(difflib.unified_diff(was, now, "built", "sshcfg", "", "", 1, ""))[2:]
+
+
 def build(root: str, force: bool = False) -> bool:
-    """Write the script if it changed. Returns whether it did. force: even if somebody edited the old one."""
-    text, origin = assemble(os.path.join(root, SOURCE))
-    path, mark = os.path.join(root, "sshcfg"), os.path.join(root, BUILT)
-    new, old, last = text.encode(), read_or_none(path), read_or_none(mark)
+    """Write the script if it changed. Returns whether it did. force: even if somebody edited the old one, that's kept as
+    sshcfg.edited then."""
+    since = newest(root)  # the script gets this date, so what somebody saves while we read is newer
+    new = assemble(os.path.join(root, SOURCE))[0].encode()
+    path, last, coming = (os.path.join(root, name) for name in ("sshcfg", BUILT, NEXT))
+    old = read_or_none(path)
     if old == new:
         with suppress(OSError):  # a read-only folder has all it needs
-            os.utime(path)  # or it looks older than the sources, and everybody builds again
-            if last != digest(new).encode():
-                write(mark, digest(new).encode(), 0o644)
+            os.utime(path, ns=(since, since))  # or it looks older than the sources, and everybody builds again
+            if read_or_none(last) != new:
+                write(last, new, 0o644, since)
         return False
-    if old is not None and not force and last != digest(old).encode():
-        ours, theirs = text.split("\n"), old.decode("utf-8", "replace").split("\n")
-        first = next((i for i, (a, b) in enumerate(zip(ours, theirs)) if a != b), min(len(ours), len(theirs)) - 1)
-        name, line = origin[min(first, len(origin) - 1)]
-        raise BuildError(f"{path} isn't what the last build wrote, so somebody edited it. The first difference is on line {first + 1}, "
-                         f"from {os.path.join(SOURCE, name)}:{line}. Put the change there, then build with --force")
-    write(path, new, 0o755)
-    write(mark, digest(new).encode(), 0o644)
+    changed = [] if old is None else edits(root, old)
+    if old is not None and changed:
+        if not force:
+            more = f"\n... and {len(changed) - 60} more lines" if len(changed) > 60 else ""
+            raise BuildError("\n".join([f"Somebody edited {path}, and a build would undo that:", *changed[:60]]) + more
+                             + f"\nPut it in {SOURCE}, then build again. If that comes out the same, all is well. --force builds anyway, and "
+                               "keeps the edited one as sshcfg.edited")
+        write(path + ".edited", old, 0o644, since)
+    # if we die in between, one of the two is still what the script says
+    write(coming, new, 0o644, since)
+    write(path, new, 0o755, since)
+    os.replace(coming, last)
     return True
 
 
-def write(path: str, data: bytes, mode: int) -> None:
-    """Swap a file in whole, others may be building or running it."""
+def write(path: str, data: bytes, mode: int, when: int) -> None:
+    """Swap a file in whole, others may be building or running it. when is the date it gets."""
     fd, temp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".sshcfg-build-")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
         os.chmod(temp, mode)
+        os.utime(temp, ns=(when, when))
         os.replace(temp, path)
     except BaseException:
         os.unlink(temp)
         raise
 
 
-def stale(root: str) -> bool:
-    """Whether there's no script yet, or something it's made of is newer."""
-    try:
-        built = os.stat(os.path.join(root, "sshcfg")).st_mtime
-    except FileNotFoundError:
-        return True
+def newest(root: str) -> int:
+    """The date of the newest thing the script is made of, in nanoseconds. A clock of our own can be ahead of the ones on files."""
     source = os.path.join(root, SOURCE)
-    return any(os.stat(p).st_mtime > built for p in [os.path.abspath(__file__), *(os.path.join(source, n) for n in files_in(source))])
+    # the folders too, one that a file got moved to is newer even if the file isn't
+    parts = [os.path.abspath(__file__), *(os.path.join(source, n) for n in files_in(source)), *(d for d, _, _ in os.walk(source))]
+    return max(os.stat(p).st_mtime_ns for p in parts)
+
+
+def stale(root: str) -> bool:
+    """Whether there's no script yet, something it's made of is newer, or somebody edited it."""
+    path = os.path.join(root, "sshcfg")
+    old = read_or_none(path)
+    return old is None or bool(edits(root, old)) or newest(root) > os.stat(path).st_mtime_ns
 
 
 def main(argv: list[str]) -> int:
@@ -462,7 +514,7 @@ def main(argv: list[str]) -> int:
         else:
             print(__doc__.strip())
             return 0 if argv in (["-h"], ["--help"]) else 2
-    except BuildError as e:
+    except (BuildError, OSError) as e:
         print(e, file=sys.stderr)
         return 1
     return 0
