@@ -375,6 +375,8 @@ class FilterTests(ListCase):
         self.assertEqual(self.names(t)[:5], ["old-web", "myweb", "web-old", "web", "db"])
         t.send("/")
         t.wait_for("Filter: A name, or via:bastion")
+        t.settle()
+        self.assertEqual("".join(t.term.grid[t.term.y][t.term.x:t.term.x + 8]), "  A name")  # a block cursor would hide a letter
         self.assertEqual(self.names(t)[:5], ["old-web", "myweb", "web-old", "web", "db"])
         t.send("web")
         t.wait_for("> web ")
