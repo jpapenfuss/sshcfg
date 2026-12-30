@@ -302,7 +302,7 @@ Pasted text goes into the text you're typing, or nowhere. Of several lines only 
 pasted outside a text field acts as keypresses.
 
 Below 60x10 the screen only says `Terminal too small, needs 60x10`, and only `Ctrl-C` works until there's room. With
-unsaved changes it can't ask about them until then either, so it waits too.
+unsaved changes that says `Unsaved changes. Make it bigger to quit`, and asks about them once there's room.
 
 ## Mouse
 

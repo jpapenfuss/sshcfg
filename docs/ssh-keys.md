@@ -75,7 +75,7 @@ A word behind a key says that something is off. The bottom of the screen says mo
 | `a folder` | The config names a folder | Name the key file itself |
 | `only the .pub` | The private half isn't here. ssh can only use this while your agent holds the private one | Fine if an agent or password manager holds your keys |
 | `no folder` | The path isn't complete, so ssh looks in whatever folder you start it from | Write the whole path |
-| `can't work` | The path has a variable that ssh can't fill in | Set the variable, or write the path out |
+| `can't work` | The path has a variable that ssh can't fill in, or starts with `~name` for a user this machine doesn't have. ssh doesn't connect at all then | Set the variable, or write the path out |
 | `can't tell` | The name depends on the host, so only ssh knows which file it is | Nothing |
 
 Two more things only show at the bottom:

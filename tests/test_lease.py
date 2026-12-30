@@ -561,7 +561,7 @@ class LostLockTests(EditCase):
         t.wait_for("unsaved changes")
         t.settle()
         self.assertTrue(self.locked())
-        t.send("v", "Esc back")  # has ssh look at the copy, and we read it too
+        t.send("v", "what ssh will do")  # has ssh look at the copy, and we read it too. Without the lock until it's done
         t.settle()
         self.assertTrue(self.locked())
 

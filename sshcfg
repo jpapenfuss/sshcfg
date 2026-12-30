@@ -2451,6 +2451,7 @@ SSHCFG_KEPT_YOUR_UNSAVED_EDITS = "sshcfg: kept your unsaved edits, open the conf
 # more that's used all over, and longer ones the code tells apart by name
 NOT_CHECKED = "Not checked by ssh"
 SMALL = "Terminal too small, needs 60x10"
+SMALL_AND_UNSAVED = "Unsaved changes. Make it bigger to quit"
 SHARED = "Shared settings"
 NOTE_HELP = "Anything you want to remember about this host. ssh ignores it."
 HELP = "  ? help"
@@ -6531,8 +6532,11 @@ class KeyFile:
         """Fill in state, why and fixable from what the file is like. Only reads its end, to see if it got cut off."""
         self.state, self.why, self.fixable = "", "", False
         if self.path is None:
+            user = self.value[1:].partition("/")[0]
             if _bad_env(self.value):
                 self.state, self.why = CANT_WORK, _bad_env(self.value)
+            elif self.value.startswith("~") and os.path.expanduser(self.value) == self.value:
+                self.state, self.why = CANT_WORK, STANDS_FOR_HOME_FOLDER.format(user=user, user2=user)
             elif "%" in self.value or "${" in self.value:
                 self.state, self.why = CANT_TELL, ONLY_SSH_KNOWS_WHICH_FILE
             else:
@@ -13038,6 +13042,9 @@ class Journal:
         except (KeyError, TypeError, AttributeError, RecursionError, MemoryError) as e:
             os.close(lock)
             raise ValueError(ITS_DAMAGED) from e
+        except ValueError as e:  # json's and base64's own words help nobody
+            os.close(lock)
+            raise ValueError(NEWER_SSHCFG_WROTE if e.args[:1] == (NEWER_SSHCFG_WROTE,) else ITS_DAMAGED) from e
         except BaseException:
             os.close(lock)
             raise
@@ -15510,6 +15517,8 @@ class App:
                 layer.paint()
         else:
             self.put(0, SMALL)
+            if self.quitting:  # its question can't show
+                self.put(1, SMALL_AND_UNSAVED)
         self.cursor(1 if self.caret else 0)
         if self.caret:
             self.scr.move(*self.caret)
@@ -19348,7 +19357,7 @@ class App:
         ours = doc is self.doc
         self.floor, find, typing = len(self.undos), "", False
         self.ceiling = self.redos, len(self.redos)
-        again = None if at or readonly or goto else self.changed  # doing the same to several hosts is common
+        again = None if at or goto else self.changed  # doing the same to several hosts is common. See open_setting() too
         at = at or int(isinstance(index, tuple))  # past Address, that's the one thing hosts never have in common
         had: list[Line] = []  # every Host line this block has had: an edit or undo can take a block away above it
 

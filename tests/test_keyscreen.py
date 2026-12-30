@@ -222,6 +222,7 @@ class StateTests(Case):
     def test_what_is_wrong(self):
         self.assertEqual(self.state("~/.ssh/gone"), ("not found", False))
         self.assertEqual(self.state("work"), ("no folder", False))
+        self.assertEqual(self.state("~nobody-by-that-name/key"), ("can't work", False))
         self.assertEqual(self.state("~/.ssh"), ("a folder", False))
         self.assertEqual(self.state(write(self.home + "/text", "hello")), ("not a key", False))
         self.assertEqual(self.state(write(self.home + "/x.ppk", "PuTTY-User-Key-File-3: x")), ("not a key", False))
