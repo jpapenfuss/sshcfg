@@ -42,7 +42,7 @@ BAD = {
 
 
 def temp(data: bytes, where: str | None) -> str:
-    """Stands in for Store.temp(). Ignores where."""
+    """Stands in for Store._temp(). Ignores where."""
     fd, path = tempfile.mkstemp()
     with os.fdopen(fd, "wb") as f:
         f.write(data)
@@ -247,7 +247,7 @@ class WidgetTests(WidgetCase):
         self.assertEqual(self.result(t), "Host a\n  CanonicalDomains a.com b.com c.com\n")
 
     def test_list_keeps_its_last_entry(self):
-        """An empty list can't go on the line, so D doesn't claim to have removed what stays."""
+        """An empty list can't go on the line, so d doesn't claim to have removed what stays."""
         text = "Host a\n  CanonicalDomains a.com b.com\n"
         t = self.edit("a", text)
         self.pick(t, "CanonicalDomains")
@@ -255,6 +255,9 @@ class WidgetTests(WidgetCase):
         t.send("d", "Removed a.com.")
         t.send("d", "b.com is the only entry. To unset CanonicalDomains, press Esc, then x in the form.")
         self.assertNotIn("Removed b.com", t.screen())
+        t.send("\r", "Enter accept")
+        t.send("\x15\r", "b.com is the only entry.")
+        self.assertNotIn("d removes it", t.redraw())
         t.send("\x1b", "> CanonicalDomains b.com")
         self.assertNotIn("Left as it was", t.screen())
         self.assertEqual(self.result(t), "Host a\n  CanonicalDomains b.com\n")

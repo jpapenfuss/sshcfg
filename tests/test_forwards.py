@@ -378,7 +378,7 @@ class FormTests(EditCase):
         t.wait_for("localhost:8080 here opens h:80")  # the server's 0 is no use here
         self.pick(t, "Port here")
         self.type(t, "0")
-        t.wait_for("0 only works for a port on the server")
+        t.wait_for("0 only works for a port that opens on the server")
 
     def test_sockets(self):
         t = self.list()

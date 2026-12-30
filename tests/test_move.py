@@ -183,7 +183,7 @@ class MoveTests(unittest.TestCase):
                 have = [Counter(ln.raw for ln in x.lines if ln.kind != "blank") for x in (d, new)]
                 self.assertEqual(*have, text)
                 self.assertEqual([b.patterns for b in new.blocks()], [b.patterns for b in p.order(at)])
-                # get_note() counts what's right above a heading too, but that's not about the host below it
+                # only the notes right above a host. get_note() leaves out a heading and what's on top of it by itself
                 notes = [[[n for n in m.get_note(x, b) if n.startswith("note")] for b in blocks]
                          for x, blocks in ((new, new.blocks()), (d, p.order(at)))]
                 self.assertEqual(*notes, text)

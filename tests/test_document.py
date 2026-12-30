@@ -333,7 +333,7 @@ class Fuzz:
 
     @staticmethod
     def owned(d: m.Document, skip: set[m.Line]) -> list[list[str]]:
-        """Every block's lines, minus some, with line endings only where a line follows."""
+        """Every block's lines, minus some, without their line endings."""
         return [[ln.raw.rstrip("\r\n") for ln in d.lines[b.first:b.end] if ln not in skip] for b in d.blocks()]
 
     def run(self) -> None:

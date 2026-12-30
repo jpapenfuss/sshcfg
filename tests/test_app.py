@@ -93,10 +93,10 @@ class PolishTests(EditCase):
 
     def test_late_replies_after_ssh(self):
         # the rest of one can show up a moment after ssh is gone
-        t = self.start(FAKE_DO="echo hi")
+        t = self.start(FAKE_DO="sleep 5.2; echo hi")  # any shorter and it waits for a key first, which takes them too
         t.send("\r")
-        end = time.monotonic() + 5
-        while b"hi" not in t.out and time.monotonic() < end:  # until() would wait for the list to be back
+        end = time.monotonic() + 15
+        while b"hi" not in t.out and time.monotonic() < end:  # until() would read on until it's quiet
             t.pump()
         for piece in ("\x1b]l", "d", "y"):
             t.send(piece)

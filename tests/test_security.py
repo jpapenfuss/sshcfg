@@ -296,10 +296,6 @@ class HostileTextTests(UiCase):
         self.assertNotIn("\u202e".encode(), t.out)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class HonestScreenTests(EditCase):
     """What somebody else wrote has to be visible as what it is."""
 
@@ -327,3 +323,7 @@ class HonestScreenTests(EditCase):
             os.umask(old)
         for part in ("x", "x/y", "x/y/z"):
             self.assertEqual(os.stat(os.path.join(self.home, part)).st_mode & 0o777, 0o700, part)
+
+
+if __name__ == "__main__":
+    unittest.main()

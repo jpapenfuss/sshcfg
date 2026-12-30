@@ -71,6 +71,14 @@ class KeyTests(EditCase):
                 self.assertIn(f"ProxyJump {typed}\n", self.text())
                 t.close()
 
+    def test_an_address_that_starts_another_one(self):
+        t = self.edit("nas", "Host nas\nHost 10.0.0.10\n")
+        self.pick(t, "Jump through")
+        t.send("/10.0.0.1", "Use")
+        t.send("\r", "Esc back")
+        self.save(t)
+        self.assertIn("ProxyJump 10.0.0.1\n", self.text())
+
     def test_other_keys_in_two_parts(self):
         t = self.start("Host a\nHost b\n")
         for rest in (b"OH", b"OP", b"[H"):
@@ -80,7 +88,7 @@ class KeyTests(EditCase):
     def test_enter_when_nothing_matches(self):
         t = self.start("Host a\n")
         t.send("/zz\t", "Nothing matches")
-        t.send("\r", "Esc shows all hosts")
+        t.send("\r", "/ starts a new one")
 
     def test_a_long_hint_is_all_there(self):
         t = self.edit("a", "Host a\n  RekeyLimit 1G\n")

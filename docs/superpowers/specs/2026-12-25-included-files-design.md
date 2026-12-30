@@ -1,6 +1,8 @@
 # Editing included files
 
-The user picked approach B, everything else here is our call. Builds on [the main design](2026-12-24-sshcfg-design.md), whose rules all still hold.
+The user picked approach B, everything else here is our call. Builds on [the main design](2026-12-24-sshcfg-design.md), whose rules all still held then.
+
+Since then, as of 2026-12-30: command keys are small letters now, so read `e` for `E` and so on. See the note at the top of the main design.
 
 ## Intent
 

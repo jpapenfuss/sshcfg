@@ -320,7 +320,7 @@ class Tui:
         env = {**ours, "HOME": home, "TERM": "vt100", "FAKE_LOG": self.log, "LC_ALL": UTF8,
                "XDG_STATE_HOME": os.path.join(home, "state"), "XDG_CONFIG_HOME": os.path.join(home, "config"),
                "PATH": path_dir + ":/usr/bin:/bin:/usr/sbin:/sbin",
-               # these lead to the real shell history
+               # these lead to the real shell history, the last one to the real agent
                "HISTFILE": "", "ZDOTDIR": "", "XDG_DATA_HOME": "", "SSH_AUTH_SOCK": "",
                "VISUAL": "/nowhere", **env}  # or it offers to open theirs
         for name in ("LINES", "COLUMNS", "ESCDELAY"):

@@ -254,7 +254,7 @@ class EffectiveTests(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir), before)
 
     def test_line_of_a_value_without_a_newline_at_the_end(self):
-        """L in V. Behind the system-wide file our last line gets a newline it didn't have."""
+        """l in v. Behind the system-wide file our last line gets a newline it didn't have."""
         path = self.file("sys", "Host *\n  Compression yes\n")
         for text in ("Host a\n  Port 2222\n", "Host a\n  Port 2222", "Host a\r\n  Port 2222"):
             app = m.App.__new__(m.App)

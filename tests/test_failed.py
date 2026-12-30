@@ -366,6 +366,9 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(read(START + "Connection closed by 10.0.0.5 port 22\n").kind, "closed")
         self.assertEqual(read(START, late=True).kind, "timeout")
         self.assertEqual(read(hello(), late=True).kind, "silent")
+        # as long as listen() waits: once for the host and once for each stop before it
+        self.assertEqual(read(START, late=True).said, "Nothing more after 25 seconds.")
+        self.assertEqual(read(START + JUMP.format("gw"), late=True).said, "Nothing more after 50 seconds.")
         f = read(START + "something new\n")
         self.assertEqual((f.kind, f.said), ("other", "something new"))
         self.assertEqual(read("").kind, "other")
@@ -666,7 +669,7 @@ class HostKeyTests(FailedCase):
         write(self.known, self.before)
 
     def open(self, file: str | None = None) -> Tui:
-        """In the first thing to try after the host key changed. file is where ssh found the old one."""
+        """In the second thing to try after the host key changed, forgetting the old one. file is where ssh found it."""
         t = self.explain(hello(port=2222) + changed(file or self.known, 2, "[10.0.0.5]:2222"), "different key")
         t.send("j\r")
         return t
@@ -684,7 +687,7 @@ class HostKeyTests(FailedCase):
     def test_forget(self):
         t = self.open()
         t.wait_for("Forget the old key of web1?")
-        for part in ("line 2: ED25519 SHA256:", "also for friend", "my known.old", PRINT[:30]):
+        for part in ("line 2: ED25519 SHA256:", "also saved for friend", "my known.old", PRINT[:30]):
             self.assertIn(part, t.redraw())
         self.assertEqual(self.read("my known"), self.before)
         t.send("f", "Forgotten")

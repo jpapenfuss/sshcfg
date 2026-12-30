@@ -76,7 +76,7 @@ class FormTests(EditCase):
         self.assertEqual(self.text(), "Host x\n  HostName 10.0.0.5\n")
 
     def through_l(self, rest: str = "") -> Any:
-        """z1's form, back from the one L went to, where an alias went and Host a b folded into Host a above z1."""
+        """z1's form, back from the one l went to, where an alias went and Host a b folded into Host a above z1."""
         t = self.edit("z1", "Host b z*\n  Port 2222\n\nHost a\n  HostName 1.1.1.1\n\nHost a b\n  User shared\n\n"
                       "Host z1\n  HostName 9.9.9.9\n" + rest)
         self.pick(t, "Port", "l")
@@ -293,7 +293,7 @@ class EffectiveTests(unittest.TestCase):
 
 class AddressTests(unittest.TestCase):
     def split(self, value: str) -> str:
-        """The file after the fix for an address with a user or port in it. Checks that ssh agrees."""
+        """The file after the fix for an address with a user or port in it, "" if there's no fix. ssh isn't asked."""
         d = doc(f"Host web*\n  HostName {value}\n")
         found = [f for f in m.find_mistakes(d, [], set()) if "can't work" in f.what]
         self.assertEqual(len(found), 1)

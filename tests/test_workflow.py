@@ -450,7 +450,7 @@ class ReviewTests(EditCase):
         t.wait_for("Port 12")
         t.send("s", "Save these changes?")
         write(self.config, "Host theirs\n")
-        t.send("y", "changed again")
+        t.send("y", "while you were looking")
         self.assertEqual(self.text(), "Host theirs\n")
 
     def test_unset_takes_the_right_duplicate(self):

@@ -276,6 +276,8 @@ class ListTests(UiCase):
 
     def test_no_config_yet(self):
         t = self.start(None, "No hosts yet")
+        for hint in "e edit", "c copy", "d delete":
+            self.assertNotIn(hint, t.redraw(), "there's nothing to do that to")
         t.send("q")
         self.assertEqual(t.wait_exit(), 0)
         self.assertFalse(os.path.exists(self.config))

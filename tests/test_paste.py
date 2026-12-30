@@ -26,7 +26,7 @@ class PasteCase(EditCase):
     def untouched(self, t: Tui) -> None:
         """Still on the list with nothing opened or changed."""
         screen = t.redraw()
-        for word in ("Delete web1", "unsaved", "u undo", "New host"):
+        for word in ("Delete web1", "unsaved", "u undo", "New host", "Caps Lock"):
             self.assertNotIn(word, screen)
         self.assertIn("q quit", screen)
         self.assertIn("web1", screen)
@@ -179,7 +179,7 @@ class EscTests(PasteCase):
         t = self.start()
         t.send("/bas\t", "Filter: bas")
         t.send("\x1b")
-        t.until(lambda: "Filter:" not in t.screen(), "still filtered")  # any sooner and it's Alt-A
+        t.until(lambda: "Filter:" not in t.screen(), "still filtered")  # any sooner and it's Alt-a
         t.send("a", "New host")
 
     def test_alt_key_on_the_list(self):
@@ -194,7 +194,7 @@ class EscTests(PasteCase):
         self.assertEqual(t.wait_exit(), 0)
 
     def test_linux_console_function_keys(self):
-        # F1 to F5 there are ESC [ [ A to E, and vt100 doesn't list them. D would ask to delete, A add a host
+        # F1 to F5 there are ESC [ [ A to E, and vt100 doesn't list them. The letter is part of the code, no key of its own
         t = self.start()
         for letter in "ADE":
             with self.subTest(letter):
@@ -238,7 +238,7 @@ class LimitTests(unittest.TestCase):
         for rest in (b"[A", b"[E"):
             app = self.app(*rest)
             self.assertEqual(app.code(), "")
-            self.assertEqual(app.scr.getch(), -1, "the letter is still waiting, it would run as a command")
+            self.assertEqual(app.scr.getch(), -1, "the letter is still waiting, it would count as a key")
 
     def test_second_bracket_and_then_nothing(self):
         app = self.app(*b"[")

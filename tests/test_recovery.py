@@ -188,7 +188,7 @@ class MergeTests(unittest.TestCase):
         self.assertEqual(m.merge(base, mine, theirs), mine.replace(b"Port 3", b"Port 30"))
 
     def test_random(self):
-        """Edits to separate hosts always both land, in whatever order. To the same host they never do."""
+        """Edits to separate hosts always both land, in whatever order."""
         def change(t: str, n: int) -> str:
             return "" if n == 0 else t + f"  User u{n}\n"
 
@@ -347,6 +347,30 @@ class LeftoverTests(SaveCase):
         dead = self.die()
         os.chmod(dead._base(dead.copy), 0o666)
         self.assertIsNone(self.look()[1][0].base)
+
+    @no_root
+    def test_says_what_it_cant_open(self):
+        dead = self.die()
+        os.chmod(dead.copy, 0o644)
+        s, found, _ = self.look()
+        self.assertEqual((found, s.shut), ([], [(dead.copy, m.OTHERS_HAVE_ACCESS)]))
+        os.chmod(dead.copy, 0)
+        self.assertEqual(self.look()[0].shut, [(dead.copy, "Permission denied")])
+        os.chmod(dead.copy, 0o600)
+        os.link(dead.copy, os.path.join(self.dir, "twin"))
+        self.assertEqual(self.look()[0].shut, [(dead.copy, m.HAS_ANOTHER_NAME)])
+        os.unlink(os.path.join(self.dir, "twin"))
+        us = os.geteuid()
+        with mock.patch.object(m.os, "geteuid", return_value=us + 1), mock.patch.object(m.Store, "_owner_in", return_value=us + 1):
+            s.leftovers()
+            # those of the other sessions in here too
+            self.assertIn((dead.copy, m.IT_BELONGS_TO.format(owner=m.user_name(us))), s.shut)
+            s.shut = []
+            s._cant_open(dead.copy, OSError(), True)
+            self.assertEqual(s.shut, [], "what others have in the temp folder is their business")
+        self.assertEqual(len(self.look()[1]), 1)
+        self.assertEqual(s.leftovers(), ([], True))
+        self.assertEqual(s.shut, [])
 
     def test_similar_names(self):
         other = write(os.path.join(self.dir, "config.d"), "Host z\n")
@@ -514,6 +538,19 @@ class ScreenTests(EditCase):
                 t.send("u", "Undid: bringing back unsaved edits")
                 self.assertNotIn("unsaved changes", t.redraw())
                 self.quit(t)
+
+    @no_root
+    def test_edits_it_cant_open(self):
+        """Nobody would know they're there."""
+        self.kill(self.edited())
+        copy, = [n for n in self.litter() if n.startswith(".config.sshcfg-")]
+        os.chmod(os.path.join(self.ssh_dir, copy), 0o644)
+        t = self.start(None, "may hold unsaved edits, but sshcfg can't open it: other users have access to it.")
+        self.assertIn(copy, t.redraw())
+        os.chmod(os.path.join(self.ssh_dir, copy), 0o600)
+        t.send("q")
+        self.assertEqual(t.wait_exit(), 0)
+        self.start(None, "Unsaved edits from")
 
     def test_terminal_goes_away(self):
         t = self.edited()

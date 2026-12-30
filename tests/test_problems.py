@@ -95,9 +95,9 @@ class IgnoredTests(Case):
         self.assertEqual(m.odd_character("a-b"), "")
 
     def test_what_it_says_about_such_a_name(self):
-        self.assertEqual(m.name_refused("a,b"), "ssh refuses to connect to a name with a comma in it. Rename a,b with e.")
-        self.assertEqual(m.name_refused("-a"), "ssh refuses to connect to a name that starts with -. Rename -a with e.")
-        self.assertEqual(m.name_refused("a b"), "ssh refuses to connect to a name with a space in it. Rename a b with e.")
+        self.assertEqual(m.name_refused("a,b"), "ssh refuses to connect to a name with a comma in it. Rename a,b with e in the host list.")
+        self.assertEqual(m.name_refused("-a"), "ssh refuses to connect to a name that starts with -. Rename -a with e in the host list.")
+        self.assertEqual(m.name_refused("a b"), "ssh refuses to connect to a name with a space in it. Rename a b with e in the host list.")
         self.assertEqual(self.one("Host -a\n  Port 5\n").what, "has - at the start of its alias")
         self.none("Host a-b\n  Port 5\n")
 
@@ -599,7 +599,7 @@ class LookTests(Case):
         return app
 
     def test_no_jump_host_is_in_the_list(self):
-        # what P shows, ProxyJump has a row in the form and still has to get there
+        # what p shows, ProxyJump has a row in the form and still has to get there
         app = self.app("Host a\n  HostName h\n  ProxyJump none\n")
         for old, there in ((True, True), (False, False)):
             with mock.patch.object(m, "jumps_to_none", return_value=old):
@@ -610,7 +610,7 @@ class LookTests(Case):
         app.undos, app.redos, app.layers, app.scr = [], [], [], mock.Mock(getmaxyx=lambda: (24, 80))
 
         def looks(*keys: Any, **does: Any) -> int:
-            """How often P goes through the config when these keys are pressed in it."""
+            """How often p goes through the config when these keys are pressed in it."""
             with mock.patch.object(app, "mistakes", wraps=app.mistakes) as look, \
                     mock.patch.object(app, "menu", side_effect=[(0, k) for k in (*keys, m.ESC)]), \
                     mock.patch.multiple(app, create=True, save=mock.DEFAULT, undo=mock.DEFAULT, redo=mock.DEFAULT,
@@ -835,6 +835,7 @@ class ScreenTests(EditCase):
     def test_name_ssh_would_refuse(self):
         t = self.start("Host a,b\n  Port 5\n")
         t.send("p", "has a comma in its alias")
+        self.assertRegex(t.redraw(), r"\bf\s+replaces\b", "that's the key")
         t.send("f", "Replaced the commas. u undoes it.")
         t.send("\x1b", "q quit")
         self.save(t)
@@ -864,7 +865,7 @@ class ScreenTests(EditCase):
     @since(9, 6)
     def test_nor_to_one_that_starts_with_a_dash(self):
         t = self.start("Host -web1\n  HostName 10.0.0.2\n")
-        t.send("\r", "ssh refuses to connect to a name that starts with -. Rename -web1 with e.")
+        t.send("\r", "ssh refuses to connect to a name that starts with -. Rename -web1 with e in the host list.")
 
     def test_jumping_through_itself(self):
         t = self.edit("a", "Host a\n  User x\n")

@@ -187,7 +187,7 @@ class NoteUiTests(EditCase):
         self.assertNotIn("   b ", "\n".join(t.lines()))
         t.send("\x1b", "g defaults")
         t.send("ej", "> Note billing server, ask Sam")
-        self.assertIn("1 other comment here looks like", t.redraw())
+        self.assertIn("1 comment here: it isn't part of the note", t.redraw())
 
     def test_edit_clear_undo_save(self):
         t = self.edit("web", self.TEXT)
