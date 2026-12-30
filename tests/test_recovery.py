@@ -303,11 +303,32 @@ class LeftoverTests(SaveCase):
 
     def test_someone_elses(self):
         self.die()
-        with mock.patch.object(m.os, "geteuid", return_value=os.geteuid() + 1):
+        with mock.patch.object(m.os, "geteuid", return_value=os.geteuid() + 1), \
+                mock.patch.object(m.Store, "_owner_in", return_value=os.geteuid() + 1):
             s = m.Store.__new__(m.Store)
             s.__dict__.update(path=self.path, copy="", original=b"", locks=True)
             s.resolve()
             self.assertEqual(s.leftovers()[0], [])
+
+    @no_root
+    def test_drive_where_one_user_owns_everything(self):
+        """NFS with all_squash. New files of ours there aren't ours either, so that's how to tell."""
+        dead = self.die()
+        us = os.geteuid()
+        with mock.patch.object(m.os, "geteuid", return_value=us + 1):
+            self.assertEqual([f.path for f in self.look()[1]], [dead.copy])
+        with mock.patch.object(m.os, "geteuid", return_value=0):
+            self.assertEqual(m.Store._owner_in(self.dir), -1)
+
+    @no_root
+    def test_nor_can_it_be_written_to_by_then(self):
+        s = self.store()
+        s.write(doc("Host b\n"))
+        os.chmod(self.dir, 0o500)
+        self.addCleanup(os.chmod, self.dir, 0o700)
+        with mock.patch.object(m.os, "geteuid", return_value=os.geteuid() + 1):
+            s.write(doc("Host c\n"))
+        self.assertEqual(read(s.copy), "Host c\n")
 
     def test_planted_base_is_ignored(self):
         dead = self.die()
