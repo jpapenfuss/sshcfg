@@ -262,7 +262,7 @@ Both read your config each time you press Tab, so a new host is there right away
 | `VISUAL`, `EDITOR` | The editor sshcfg offers for a config that ssh rejects. The first one that's set, or else `vi` |
 | `XDG_CONFIG_HOME` | Where sshcfg's settings go, instead of `~/.config` |
 | `XDG_STATE_HOME` | Where recent hosts and unfinished saves go, instead of `~/.local/state` |
-| `TERM` | Has to fit your terminal. If it says the terminal can't move the cursor, sshcfg won't start. With `linux` or `dumb` it doesn't try the clipboard |
+| `TERM` | Has to fit your terminal. If it says the terminal can't move the cursor, sshcfg won't start. With `linux` it doesn't try the clipboard |
 | `ESCDELAY` | How many milliseconds to wait after `Esc`, since arrow keys start with the same code. sshcfg uses 25 if it's not set. Try 100 if arrow keys act like `Esc` on a slow line |
 | `LANG`, `LC_ALL` | The character set. If your system doesn't have the one they name, sshcfg uses UTF-8 |
 | `TMPDIR` | The system's temp folder, for copies that ssh checks, and for unsaved edits if the config's folder isn't writable |

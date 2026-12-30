@@ -101,8 +101,8 @@ If you have a config already, one of these can come up before the list does:
 
 - `ssh rejects ~/.ssh/config, fix it in an editor first`, with your own path in it. The file has a mistake that stops
   ssh too. sshcfg names the line and offers to open your editor there. After that it looks again.
-- `Bad owner or permissions`: other users could write to the file, so ssh won't read it. The message has the command
-  that fixes it.
+- `Bad owner or permissions`: other users could write to the file, or it isn't yours, so ssh won't read it. Look through
+  it before you run the command in the message, see [Troubleshooting](troubleshooting.md#bad-owner-or-permissions).
 - `Check it? [y/N]`: the config has a `Match exec` in it, which runs a command. See [Saving](saving.md).
 
 ## The host list

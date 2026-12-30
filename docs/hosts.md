@@ -54,6 +54,9 @@ What a config has no place for is left out, and sshcfg says what: `-v`, or a com
 A key without a folder, like `-i work.pem`, is looked for in the current folder, in `~/.ssh` and in your home folder. If
 it isn't there it's left out, and you can pick one under `Private keys`.
 
+If the jump hosts in the command lead in a circle, sshcfg adds the host and says that ssh can't connect like that.
+Change `Jump through`, or go back to the list and press `u` to take the host out again.
+
 Pasting a command under `Address` in a host you already have works the same way. sshcfg asks before it splits it up.
 
 ## Find hosts in your shell history

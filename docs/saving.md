@@ -113,8 +113,9 @@ config that didn't exist makes no backup, there's nothing to keep.
 - **ssh has the last word.** Each edit is checked with `ssh -G`, which prints settings and doesn't connect. sshcfg won't
   open a broken config either: it prints ssh's error and the line, offers to open `$VISUAL`, `$EDITOR` or vi there, and
   checks again after.
-- **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. Of your private keys it reads
-  only the beginning and the end, to recognize them and to see if one got cut off.
+- **It never handles passwords.** Connecting runs plain `ssh`, which does its own asking. It opens your private keys
+  only to recognize them and to see if one is damaged, see
+  [What sshcfg reads of a private key](ssh-keys.md#what-sshcfg-reads-of-a-private-key).
 
 ## What it reaches into
 
@@ -205,7 +206,8 @@ done.
 
 Some network drives give every file to one user, like NFS with `all_squash`. ssh then refuses `~/.ssh/config` and
 included files there with `Bad owner or permissions`, because they aren't yours. It takes a config like that only with
-`-F`, and so does sshcfg. Included files there are read-only in sshcfg.
+`-F`, and so does sshcfg. That doesn't help with included files there, see
+[Troubleshooting](troubleshooting.md#bad-owner-or-permissions).
 
 Other editors don't know about the lock file. If one of those changes the config, [sshcfg notices that
 too](#if-something-else-edits-the-config).
@@ -245,4 +247,4 @@ To edit another user's config, run sshcfg as that user.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which
   most do. Without it, text pasted outside a field acts as keypresses.
 - `b` can delete backups over 1 MB, but not show or restore them.
-- The smallest usable terminal is 60x10. The help text needs a few more rows than that.
+- The smallest usable terminal is 60x10. The help scrolls if it doesn't fit.

@@ -54,7 +54,7 @@ Developed on macOS with OpenSSH 10.2, and tested on Ubuntu 24.04 with real login
 1. Press `a` and make up a short name, `web1` say.
 2. Press `Enter` on `Address` and paste what you give ssh now, like `ssh -p 2222 deploy@10.0.0.5`.
 3. `Esc` goes back to the list, `s` shows what will change and `y` saves it.
-4. `Enter` connects. If that doesn't work, `w` finds out why.
+4. `Enter` connects. If ssh gives up, press `w` right there to find out why.
 
 [Getting started](docs/getting-started.md) goes through it step by step, with keys and jump hosts.
 
