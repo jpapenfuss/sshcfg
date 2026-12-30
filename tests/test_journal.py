@@ -320,6 +320,15 @@ class KilledTests(JournalCase):
         for old in found:
             again.forget(old)
 
+    @no_root
+    def test_not_ours_on_a_drive_where_one_user_owns_everything(self):
+        """It isn't next to the config, so whoever put it there may not be able to write that."""
+        self.cut_off(finish=1)
+        with mock.patch.object(m.os, "geteuid", return_value=os.geteuid() + 1):
+            with self.assertRaises(PermissionError):
+                self.find()
+            self.assertTrue(m.Journal.names(f"{self.dir}/work"))  # can't tell
+
     def test_no_save_over_one_that_got_cut_off(self):
         self.cut_off(finish=1)
         before = self.now()
