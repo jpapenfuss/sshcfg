@@ -20,6 +20,7 @@ from .text import *
 # ssh takes the first value it finds, so moving a line can change a host nobody was thinking of. That's why nothing
 # here argues about whether a move is safe. We make the new config and compare what every host gets before and after.
 
+ONLY_SSH = set("%[\\")  # an Include with one of these isn't for us to follow, or not all of it
 SHARE_ASK = 64  # hosts ssh gets asked about before a move, twice each. Our own comparison covers all of them
 Got = Tuple[Tuple[str, ...], str, Union[str, Tuple[str, ...]]]  # the Match lines it depends on, option and value
 GETS = Dict[str, Tuple[Got, ...]]  # what counts for a name, by option, in the order ssh comes across it
@@ -44,12 +45,16 @@ class Ledger:
     could look at or decide on: moving one of these past them counts as a change, whatever ssh would make of it.
     """
 
-    def __init__(self, doc: Document, sources: list[Source]) -> None:
-        """sources are the included files. They still fit after an edit, as long as no Include line changed."""
-        self.doc, self.pulled = doc, pulled_in(sources)
+    def __init__(self, doc: Document, sources: list[Source], matches: bool = True) -> None:
+        """sources are the included files. They still fit after an edit, as long as no Include line changed.
+
+        Without matches it leaves out Match blocks.
+        """
+        self.doc, self.pulled, self.matches = doc, pulled_in(sources), matches
         self.known: dict[int, tuple[Reach, list[Block]]] = {}  # by document: how to find blocks, and the Match ones
         # by the id() of an Include line, see behind(): its files, the ones to always look in, and where the blocks are
-        self.behinds: dict[int, tuple[list[Source], set[int], Reach, dict[int, int]]] = {}
+        self.behinds: dict[int, tuple[list[Source], set[int], Reach, dict[int, set[int]]]] = {}
+        self.belows: dict[int, list[Block]] = {}  # by document, for below()
         self.canonical = full_names(doc, sources)
         self.twice = self.canonical or any(ln.key == "match" and "final" in ln.value.lower()
                                            for d in [doc] + [s.doc for s in sources] for ln in d.lines)
@@ -73,7 +78,7 @@ class Ledger:
         doc = doc or self.doc
         if id(doc) not in self.known:
             blocks = doc.blocks()
-            self.known[id(doc)] = Reach(blocks), [b for b in blocks if b.kind == "match" and b.options]
+            self.known[id(doc)] = Reach(blocks), [b for b in blocks if b.kind == "match" and b.options and self.matches]
         reach, matches = self.known[id(doc)]
         found = reach.blocks(name)
         for b in sorted(found + matches, key=lambda b: b.index) if matches else found:
@@ -88,7 +93,7 @@ class Ledger:
                     continue
                 for s in self.behind(line, name):
                     yield from self.one_pass(name, s.doc, inner)
-                if set(line.value) & set("%[\\"):
+                if set(line.value) & ONLY_SSH:
                     yield b, line, inner
 
     def behind(self, line: Line, name: str) -> list[Source]:
@@ -96,16 +101,40 @@ class Ledger:
         a file per host."""
         if id(line) not in self.behinds:
             files = self.pulled.get(id(line), [])
-            always, blocks, home = set(), [], {}
+            always: set[int] = set()
+            found: dict[int, Block] = {}
+            home: dict[int, set[int]] = {}
             for n, s in enumerate(files):
-                for b in (b for b in s.doc.blocks() if b.options):
-                    if b.kind == "match" or any(ln.key == "include" for ln in b.options):
-                        always.add(n)
-                    home[id(b)] = n
-                    blocks.append(b)
-            self.behinds[id(line)] = files, always, Reach(blocks), home
+                blocks, open_end = self.below(s.doc, set())
+                if open_end:
+                    always.add(n)
+                for b in blocks:
+                    found[id(b)] = b
+                    home.setdefault(id(b), set()).add(n)
+            self.behinds[id(line)] = files, always, Reach([*found.values()]), home
         files, always, reach, home = self.behinds[id(line)]
-        return [files[n] for n in sorted(always | {home[id(b)] for b in reach.blocks(name)})]
+        return [files[n] for n in sorted(always.union(*(home[id(b)] for b in reach.blocks(name))))]
+
+    def below(self, doc: Document, seen: set[int]) -> tuple[list[Block], bool]:
+        """The blocks in a file and all that it includes, and whether something in there counts whatever the name is."""
+        if id(doc) in seen:
+            return [], False
+        seen.add(id(doc))
+        if id(doc) not in self.belows:
+            self.belows[id(doc)] = [b for b in doc.blocks() if b.options and (self.matches or b.kind != "match")]
+        # an Include at the top of a file is there for every host, but only what it reads matters
+        out = [b for b in self.belows[id(doc)] if any(ln.key != "include" for ln in b.options)]
+        open_end = False
+        for b in self.belows[id(doc)]:
+            open_end = open_end or b.kind == "match"
+            for ln in b.options:
+                if ln.key == "include":
+                    open_end = open_end or bool(set(ln.value) & ONLY_SSH)
+                    for s in self.pulled.get(id(ln), []):
+                        more, end = self.below(s.doc, seen)
+                        out += more
+                        open_end = open_end or end
+        return out, open_end
 
     def gets(self, name: str) -> GETS:
         """What counts for name. Two configs where this is the same do the same for it."""

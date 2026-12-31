@@ -86,6 +86,8 @@ class Others:
             for ln in b.options:
                 self.keys.setdefault(ln.key, set()).add(d)
         self.matches = [(d, b) for d, b in self.blocks if b.kind == "match"]
+        self.match_keys = {ln.key for _, b in self.matches for ln in b.options}
+        self.final = any("final" in match_words(b.header) for _, b in self.matches if b.header)
         self.domains = [d for doc in docs for ln in doc.lines if ln.key == "canonicaldomains" for d in split_args(ln.value)]
         self.full = full_names(docs[0], [Source("", d, True) for d in docs[1:]]) if docs else False
 
@@ -117,8 +119,8 @@ class Survey:
         self.sources, self.included = sources, But(others, doc)
         self.matched = [b for b in self.blocks if b.kind == "match"] + [b for d, b in others.matches if d != id(doc)]
         self.domains = others.domains if others.full else []
-        self.twice = others.full or any("final" in match_words(b.header) for b in self.matched if b.header)
-        self.anywhere = {ln.key for b in self.matched for ln in b.options} | {
+        self.twice = others.full or others.final
+        self.anywhere = others.match_keys | {
             k for k, where in others.keys.items() if len(where) > 1 or id(doc) not in where}  # in a Match or an included file
         self.setting: dict[str, tuple[Reach, bool]] = {}  # see elsewhere()
         self.names = list(dict.fromkeys(p for b in self.blocks for p in b.patterns if is_concrete(p)))
@@ -985,7 +987,8 @@ def find_beaten(root: Document, sources: list[Source], name_of: Callable[[Docume
     name_of gives a file's name for the user.
     """
     docs = {id(d): d for d in [root] + [s.doc for s in sources]}
-    ledger = Ledger(root, sources)
+    # what's in a Match counts as used. Without an Include in one we needn't go there, for a host in thousands of files
+    ledger = Ledger(root, sources, any(ln.key == "include" for d in docs.values() for b in d.blocks() if b.kind == "match" for ln in b.options))
     if len(docs) < 2 or ledger.twice:
         return []
     at = {id(ln): (d, n) for d in docs.values() for n, ln in enumerate(d.lines, 1)}

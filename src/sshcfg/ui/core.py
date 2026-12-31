@@ -196,6 +196,7 @@ class Core:
     stores: dict[str, Store] = {}  # the included files we may have edits in, by real path. See open_file()
     files: dict[str, Document] = {}  # the included files by real path, see read_file()
     locks: dict[int, str] = {}  # see locked()
+    lock_order: Order  # reading()'s, from when locks was last empty
     order: tuple[list[list[Line]], Order] | None = None  # get it from reading(). The lines are what it's for
     redos: list[Undone] = []  # what undo took back, a new list whenever an edit clears it
     saved = 0  # how many undos there were at the last save. Fewer now means they undid past it
@@ -375,7 +376,9 @@ class Core:
         if doc is self.main:
             return ""
         if id(doc) not in self.locks:
-            self.locks[id(doc)] = self.why_locked(doc)
+            if not self.locks:
+                self.lock_order = self.reading()  # once for all of them, it compares every file with what it was
+            self.locks[id(doc)] = self.why_locked(doc, self.lock_order)
         return self.locks[id(doc)]
 
     def file_name(self, doc: Document) -> str:
@@ -383,12 +386,12 @@ class Core:
         return tilde(self.config.target if doc is self.main else
                      next((s.path for s in self.sources if s.doc is doc), ""))
 
-    def why_locked(self, doc: Document) -> str:
-        """locked(), looked up fresh."""
+    def why_locked(self, doc: Document, order: Order) -> str:
+        """locked(), looked up fresh. order is reading()'s."""
         path = next((p for p, d in self.files.items() if d is doc), "")
         if not path or not any(s.doc is doc and s.listed for s in self.sources):
             return SSH_ONLY_READS
-        if not self.reading().reads(doc):
+        if not order.reads(doc):
             return MATCH_BLOCK_INCLUDES
         folder, name = os.path.split(path)
         try:
@@ -404,11 +407,10 @@ class Core:
         # our own files next to it start with a dot, and those would turn into live config
         # what they're called, see Store. The x's stand for mkstemp's eight letters
         ours = [f".{name}.sshcfg-x", f".{name}.sshcfg.lock", f".{name}.sshcfg-xxxxxxxx.tmp", f".{name}.sshcfg.base-xxxxxxxx.tmp"]
-        for arg in self.reading().args:
+        for arg in order.dotted:
             pattern = os.path.join(ssh_home(), ".ssh", os.path.expanduser(arg))
             where, last = os.path.split(pattern)
-            if last[:1] == "." and set(last) & set("*?[") and any(fnmatch.fnmatchcase(o, last) for o in ours) \
-                    and fnmatch.fnmatchcase(folder, os.path.realpath(where)):
+            if any(fnmatch.fnmatchcase(o, last) for o in ours) and fnmatch.fnmatchcase(folder, os.path.realpath(where)):
                 return SSH_WOULD_READ_SSHCFGS_OWN.format(arg=arg)
         return ""
 
