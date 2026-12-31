@@ -209,6 +209,25 @@ class SeveralFilesTests(unittest.TestCase):
         wins = m.OrderCheck(d, sources).wins(d.blocks(), "x")
         self.assertEqual(len(wins["localforward"]), 2)
 
+    def test_only_looks_in_files_that_lead_to_the_host(self):
+        for n in range(3):
+            self.file(f"inner{n}", f"Host in{n}\n  Port {n + 1}\n")
+            self.file(f"outer{n}", f"Include inner{n}\nHost out{n}\n  User u{n}\n")
+        d = doc("Include outer*\n")
+        ledger = m.Ledger(d, m.load_includes(d, self.dir)[0])
+        for name, want in ("in1", ["outer1"]), ("out2", ["outer2"]), ("nobody", []):
+            self.assertEqual([os.path.basename(s.path) for s in ledger.behind(d.lines[0], name)], want, name)
+        self.assertEqual([ln.value for _, ln, _ in ledger.lines("in1")], ["2"])
+
+    def test_always_looks_where_a_match_or_ssh_decides(self):
+        self.file("plain", "Host a\n  Port 1\n")
+        for text in "Match user x\n  Port 2\n", "Include %h.conf\n":
+            self.file("deep", text)
+            self.file("outer", "Include deep\n")
+            d = doc("Include plain outer\n")
+            ledger = m.Ledger(d, m.load_includes(d, self.dir)[0])
+            self.assertEqual([os.path.basename(s.path) for s in ledger.behind(d.lines[0], "nobody")], ["outer"], text)
+
 
 class ReadFileTests(unittest.TestCase):
     """App.read_file() hands out the same Document while the file says the same, and never an old one."""

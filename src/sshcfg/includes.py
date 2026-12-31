@@ -218,7 +218,9 @@ class Order:
         self.names[id(doc)] = path
         self.known: dict[int, tuple[list[Block], Reach]] = {}  # by document
         self.plain: set[int] = set()  # see reads()
-        self.args = [arg for d in [doc] + [s.doc for s in sources] for ln in d.lines if ln.key == "include" for arg in split_args(ln.value)]
+        args = [arg for d in [doc] + [s.doc for s in sources] for ln in d.lines if ln.key == "include" for arg in split_args(ln.value)]
+        # the ones that can match a name with a dot in front, see App.why_locked()
+        self.dotted = [arg for arg in dict.fromkeys(args) if re.match(r"\.[^/]*[*?[]", arg.rpartition("/")[2])]
         # by the id() of an Include line, see behind(): files to always look in, the blocks of all, which file each is in,
         # and the files by id()
         self.behinds: dict[int, tuple[dict[int, Source], Reach, dict[int, tuple[int, Source]], dict[int, dict[int, Source]]]] = {}

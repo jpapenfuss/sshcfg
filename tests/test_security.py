@@ -210,14 +210,30 @@ class RootTests(FileCase):
         real = write(self.dir + "/real", "Host b\n")
         os.symlink("real", self.dir + "/link")
         app, inside = self.app(), doc("Host b\n")
-        app.files = {real: inside}
+        app.doc, app.files = doc(""), {real: inside}
         app.sources = [m.Source(self.dir + "/link", inside, True)]
         with mock.patch.object(app, "reading") as reading:
             reading.return_value.reads.return_value = True
-            reading.return_value.args = []
-            self.assertEqual(app.why_locked(inside), "")
+            reading.return_value.dotted = []
+            app.locks = {}
+            self.assertEqual(app.locked(inside), "")
+            app.locks = {}
             with mock.patch.object(m.os, "geteuid", return_value=0):
-                self.assertIn("link is a symlink, and sshcfg doesn't follow those as root", app.why_locked(inside))
+                self.assertIn("link is a symlink, and sshcfg doesn't follow those as root", app.locked(inside))
+
+    def test_compares_the_files_once_for_all_locks(self):
+        """It does that line by line, so once for each of a thousand files took seconds."""
+        app = self.app()
+        app.doc, app.files, app.sources, app.locks = doc(""), {}, [], {}
+        for n in range(3):
+            d, path = doc(f"Host h{n}\n"), write(f"{self.dir}/f{n}", f"Host h{n}\n")
+            app.files[path] = d
+            app.sources.append(m.Source(path, d, True))
+        with mock.patch.object(app, "reading") as reading:
+            reading.return_value.reads.return_value = True
+            reading.return_value.dotted = []
+            self.assertEqual([app.locked(s.doc) for s in app.sources], [""] * 3)
+            reading.assert_called_once_with()
 
     def test_nothing_others_could_swap_as_root(self):
         """While it asks they'd have all the time to put a link there."""

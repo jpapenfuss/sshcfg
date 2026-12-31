@@ -486,6 +486,7 @@ class JumpTests(ListCase):
         inc = doc("Port 1\n\nHost b\n  User x\n")
         app.doc = doc("Match user git\n  Port 22\n")
         app.stores, app.open_file = {}, lambda d: False
+        app.store, app.locks = mock.Mock(target="/config"), {}
         app.sources, app.floor, app.ceiling = [m.Source("/work", inc, True)], 3, ([], 0)
         seen = []
         app.edit_block = lambda *a, **k: seen.append((*a, k["source"], k["goto"]))
