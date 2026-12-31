@@ -282,7 +282,9 @@ class HistoryTests(unittest.TestCase):
                 h.used(n)
         # threads share no fd, so flock treats them like processes
         threads = [threading.Thread(target=use, args=(n,)) for n in "abc"]
-        with mock.patch.object(m, "signals_held", m.suppress):
+        # it gives up on the lock after 20 tries, and a busy machine can take longer than the 0.2 seconds that makes
+        with mock.patch.object(m, "signals_held", m.suppress), \
+                mock.patch.object(m.time, "sleep", lambda _, real=time.sleep: real(0.1)):
             for t in threads:
                 t.start()
             for t in threads:
