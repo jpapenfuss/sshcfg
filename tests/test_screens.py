@@ -263,6 +263,12 @@ class RowTests(ScreenCase):
         got = self.rows(f"Include {self.top}/team\n\nHost *.lan\n  User x\n", "*.lan", team="Host *.lan\n  User team\n  Port 5\n")
         self.assertEqual((got["User"], got["Port"]), (("x", "ignored, see line 2 of ~/team"), ("5", "")))
 
+    def test_a_jump_behind_a_none(self) -> None:
+        """That one doesn't count in any ssh, so it can't take the place of a command either."""
+        text = "ProxyJump none\n\nHost a\n  Port 5\n\nHost a*\n  ProxyJump j1\n\nHost *\n  ProxyCommand x1\n"
+        got, uses = self.rows(text, "a"), m.none_lets_by()
+        self.assertEqual((got["Jump through"], got.get("Proxy command")), (("none", ""), ("x1", "") if uses else None))
+
     def test_several_marked(self) -> None:
         self.rows("Host a\n  ConnectTimeout none\n\nHost b\n  ConnectTimeout none\n\nMatch user q\n  User m\n\nHost *\n  ConnectTimeout 5\n", "a")
         self.t.send("\x1b", "q quit")
