@@ -89,6 +89,9 @@ Some things don't follow the rule of the first one:
 - **Private keys, forwards, `Send variables` and `CertificateFile` add up.** ssh uses all of them, so nothing there gets
   ignored, and you can't take one away for a single host.
 - **`Jump through` and `Proxy command` count as one setting.** Whichever comes first wins, and the other does nothing.
+  The exception is `none` for `Jump through`: on macOS that stops a `Proxy command` from the defaults too, the ssh of
+  other systems still uses it. sshcfg asks yours which one it is. To get rid of the command everywhere, set
+  `Proxy command` to `none`.
 - **`none` for `Connect timeout` or `Keepalive interval` is the same as not set**, and ssh goes on looking. `0` turns
   `Keepalive interval` off.
 
@@ -338,7 +341,7 @@ change it, or undo what you did.
 | `has a comma in its alias` | Aliases are separated by spaces. ssh takes the comma as part of the name | `f` replaces it. If one of the names exists already, take that one out |
 | `has a user in its alias` | ssh takes the part before `@` as the user and looks for the rest, so `Host deploy@web1` never applies | Rename it and set `User` |
 | `has - at the start of its alias`, or some other character in it | ssh refuses to connect to a name like that since OpenSSH 9.6. Apple's ssh also refuses some letters | Rename it. `f` takes curly quotes off |
-| `Address ... can't work` | There's a user, a port, `https://`, a space, brackets or something like `;` in it that a shell would act on. It takes just the name or IP | `f` splits it into `Address`, `User` and `Port`, or takes the brackets off |
+| `Address ... can't work` | There's a user, a port, `https://`, a space or brackets in it. It takes just the name or IP | `f` splits it into `Address`, `User` and `Port`, or takes the brackets off |
 | `User ...`, `Method order ...` or `Shared socket path ... can't work` | A user that starts with `-`, a login method ssh doesn't know, or a `$NAME` that needs braces | The bottom of the screen says which. Change it |
 
 ### Doesn't work: keys

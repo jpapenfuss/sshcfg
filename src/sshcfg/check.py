@@ -395,8 +395,11 @@ def add_values(key: str, own: list[str], more: list[str]) -> list[str]:
 METHODS = ("publickey", "keyboard-interactive", "password", "hostbased", "none", "gssapi-with-mic", "gssapi-keyex")
 
 
-def check_value(key: str, value: str) -> str | None:
-    """What's wrong with a value that ssh -G lets through but can't work. None if it's fine."""
+def check_value(key: str, value: str, new: bool = True) -> str | None:
+    """What's wrong with a value that ssh -G lets through but can't work. None if it's fine.
+
+    new also stops what can work but isn't worth the risk, for when they're only just typing it.
+    """
     if "\n" in value or "\r" in value:
         return CANT_CONTAIN_LINE_BREAK
     if option_key(key) in EQUALS_KEYS and value.startswith("="):
@@ -417,7 +420,7 @@ def check_value(key: str, value: str) -> str | None:
         # ssh refuses these on its command line, but takes them from the config and may hand them to a shell,
         # as %r and %h in a ProxyCommand say. No host has one of these in its name
         odd = re.search(r"['`\";&<>|(){}]|\\$", re.sub(r"\$\{\w+\}", "", value) if key.lower() == "user" else value)
-        if odd:
+        if odd and new:
             return CANT_CONTAIN.format(odd=odd[0])
     if key.lower() == "preferredauthentications" and re.search(r"\s", value):
         return CANT_CONTAIN_SPACES_SSH_WOULD

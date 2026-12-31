@@ -273,3 +273,5 @@ def is_concrete(pattern: str) -> bool:
 
 _IPV6 = r"[0-9A-Fa-f.]*:[0-9A-Fa-f.]*:[0-9A-Fa-f:.]*(?:%[\w.-]+)?"
 _BRACKETS = re.compile(rf"\[({_IPV6})\]")
+# user, IP and port, or a name with a port. Nothing's missing from these, so they aren't the start of a longer one
+_WHOLE_ADDRESS = re.compile(rf"(?:[^@\s]*@)?(?:\d+(?:\.\d+){{3}}|\[{_IPV6}\]|{_IPV6}|[^@:\s]+(?=:))(?::\d+)?")

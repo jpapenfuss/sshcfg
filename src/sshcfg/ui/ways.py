@@ -369,7 +369,7 @@ class WaysPart(Core):
             out["identitiesonly"] = ["yes"]
         others = [b for b in self.near(row.doc, row.block, row.alias) if b.index != row.block.index]
         if way.jump == "none" and (jumps_to_none() or any(get_values(b, "proxycommand") for b in others)):
-            out["proxycommand"] = ["none"]  # ProxyJump none doesn't stop those in OpenSSH 9.6
+            out["proxycommand"] = ["none"]  # ProxyJump none doesn't stop those, see none_lets_by()
             if has("proxyjump"):
                 out["proxyjump"] = []
         elif way.jump:

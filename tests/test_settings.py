@@ -403,9 +403,9 @@ class FileTests(FileCase):
             for last, times in h.hosts.values():
                 self.assertGreater(last, 0)
                 self.assertGreater(times, 0)
-            was = h.on
+            was, there = h.on, "z" in h.hosts  # one of ours can have turned into that
             h.used("z")
-            self.assertEqual("z" in self.history().hosts, was, bytes(data))
+            self.assertEqual("z" in self.history().hosts, was or there, bytes(data))
             self.assertEqual(h.settings.set("mouse", True), "")
             self.assertEqual(h.sort("recent"), "")
             again = self.history()

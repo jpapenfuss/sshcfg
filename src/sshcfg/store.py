@@ -995,7 +995,7 @@ class Store:
         """Note a copy for shut. shared: it's in the system's temp folder, and what others have there is their business."""
         with suppress(OSError):
             st = os.lstat(path)
-            theirs = st.st_uid != os.geteuid()
+            theirs = st.st_uid != os.geteuid() and (shared or st.st_uid != self._owner_in(os.path.dirname(path)))
             if stat.S_ISREG(st.st_mode) and not (theirs and shared):
                 self.shut.append((path, IT_BELONGS_TO.format(owner=user_name(st.st_uid)) if theirs else
                                   OTHERS_HAVE_ACCESS if st.st_mode & 0o077 else HAS_ANOTHER_NAME if st.st_nlink > 1 else
@@ -1334,7 +1334,7 @@ class Journal:
             said = json.loads(Store._slurp(lock))
             if said["version"] != 1:
                 raise ValueError(NEWER_SSHCFG_WROTE)
-            if said.get("sum", said) not in (said, cls.checksum(said["files"])):  # builds before 0.1.0 came out had none
+            if said["sum"] != cls.checksum(said["files"]):
                 raise ValueError(ITS_DAMAGED)
             swaps = [Swap(str(f["path"]), None if f["old"] is None else base64.b64decode(f["old"], validate=True),
                           base64.b64decode(f["new"], validate=True), int(f["mode"])) for f in said["files"]]

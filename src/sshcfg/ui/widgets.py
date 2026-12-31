@@ -12,6 +12,7 @@ from contextlib import contextmanager, suppress
 from typing import Callable, Iterator, Sequence
 
 from ..finding import Settings
+from ..model import _WHOLE_ADDRESS
 from ..screen import cells, clean, fit, pad, spaced
 from ..testing import TEST_TICK
 from ..text import *
@@ -807,8 +808,8 @@ class WidgetsPart(Core):
             """Whether text looks like the start of that option. An address has to match from its beginning, or
             10.0.0.1 would mean the host at 10.0.0.10."""
             name = option.partition("  ")[0]
-            if re.fullmatch(r"\d+(\.\d+){3}", text) and re.match(r"\d", name[len(text):]):
-                return False
+            if _WHOLE_ADDRESS.fullmatch(text):
+                return name.lower() == text.lower()
             return name.lower().startswith(text.lower()) or not re.search("[.:@,]", text) and bool(
                 re.search(r"(?<![^\W_])" + re.escape(text), name, re.I))
 

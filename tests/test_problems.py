@@ -381,6 +381,7 @@ class AddressTests(Case):
         self.assertIsNone(self.one("Host a\n  HostName https://h.com/\n").fix)
 
     def test_fine_ones(self):
+        self.none("Host a\n  HostName team{1}\n  ProxyCommand nc gate 22\n")  # odd, but it can work
         self.none("Host a\n  HostName ::1\nHost b\n  HostName fe80::1%en0\nHost c\n  HostName %h.example.com\n")
 
 
@@ -713,9 +714,33 @@ class AgreesWithSsh(Case):
 
     @since(7, 8)
     def test_random_configs(self):
-        for seed in range(int(os.environ.get("SEEDS", 12))):
+        for seed in range(int(os.environ.get("SEEDS", 40))):
             with self.subTest(seed):
                 self.compare(random.Random(seed))
+
+
+class NoneTests(Case):
+    """ProxyJump none in front of a ProxyCommand. The ssh in macOS stops there, others use the command."""
+    TEXT = "Host a\n  ProxyJump none\nHost *\n  ProxyCommand x\n"
+
+    @since(7, 8)
+    def test_both_ways(self) -> None:
+        d = doc(self.TEXT)
+        for by, value, shadow in (True, ["x"], None), (False, [], "ProxyJump"):
+            with self.subTest(by), mock.patch.object(m, "none_lets_by", lambda by=by: by):
+                self.assertEqual(m.inherited(d, d.blocks()[1], "proxycommand", "a")[0], value)
+                line = m.find_shadow(d, d.blocks()[2], "proxycommand", "a")
+                self.assertEqual(line and line.keyword, shadow)
+                self.assertEqual(m.Survey(d, []).value("a", "proxycommand"), "x" * by)
+                out = m.Ledger(d, []).gets("a")["proxyjump"]
+                self.assertEqual(len(out), 1 + by, "both have a say")
+
+    @since(7, 8)
+    def test_what_ssh_does(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = subprocess.run(["ssh", "-T", "-G", "-F", write(os.path.join(tmp, "c"), self.TEXT), "a"], stdin=subprocess.DEVNULL,
+                                 capture_output=True, text=True).stdout.splitlines()
+        self.assertEqual("proxycommand x" in out, m.none_lets_by())
 
 
 class SpeedTests(Case):

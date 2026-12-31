@@ -141,8 +141,9 @@ class Survey:
         for line in (ln for b in blocks for ln in b.options if ln.key != "include"):
             # ProxyCommand and ProxyJump fight over one place
             slot = "proxyjump" if line.key in RIVAL else line.key
-            if slot in got and got[slot] is not line and not beats(got[slot], got[slot]):
-                got[slot] = line  # what was there doesn't count
+            if slot in got and got[slot] is not line and (not beats(got[slot], got[slot]) or
+                                                          got[slot].key != line.key and not beats(got[slot], line)):
+                got[slot] = line  # what was there doesn't count, or not for this
             first = got.setdefault(slot, line)
             if first is line or adds_up(line.key) or not beats(first, line):
                 self.uses.setdefault(id(line), []).append(name)
@@ -454,7 +455,7 @@ def _find_addresses(s: Survey) -> Iterator[Finding]:
     """Values that can't work, like a whole user@host:port as the address."""
     for line in s.active("hostname", "user", "preferredauthentications", "controlpath"):
         value, block, fix = _decode(line, "single"), s.home[id(line)], None
-        error = check_value(line.key, value)
+        error = check_value(line.key, value, new=False)
         if line.key == "user" and not value.startswith("-"):
             error = None  # odd ones are worth stopping while they type, but they can work
         login = None

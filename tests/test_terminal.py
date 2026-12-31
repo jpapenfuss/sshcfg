@@ -11,7 +11,7 @@ import sys
 import termios
 import time
 
-from helpers import SCRIPT, UTF8, Term, Tui, fake_ssh, write
+from helpers import SCRIPT, UTF8, Term, Tui, fake_ssh, load, write
 from test_edit import EditCase
 
 
@@ -70,6 +70,20 @@ class KeyTests(EditCase):
                 self.save(t)
                 self.assertIn(f"ProxyJump {typed}\n", self.text())
                 t.close()
+
+    def test_whole_addresses(self):
+        for whole in ("10.0.0.1", "root@10.0.0.1", "10.0.0.1:22", "fe80::1", "[2001:db8::1]", "[2001:db8::1]:22", "gw:22", "root@gw:22"):
+            self.assertTrue(load()._WHOLE_ADDRESS.fullmatch(whole), whole)
+        for part in ("10.0.0", "gw", "gw.exa", "root@gw", "root@", "10.0.0.1.example"):
+            self.assertFalse(load()._WHOLE_ADDRESS.fullmatch(part), part)
+
+    def test_a_shorter_address_than_the_one_there(self):
+        t = self.edit("nas", "Host nas\n  ProxyJump root@10.0.0.10\n")
+        self.pick(t, "Jump through")
+        t.send("/root@10.0.0.1", "Use")
+        t.send("\r", "Esc back")
+        self.save(t)
+        self.assertIn("ProxyJump root@10.0.0.1\n", self.text())
 
     def test_an_address_that_starts_another_one(self):
         t = self.edit("nas", "Host nas\nHost 10.0.0.10\n")
