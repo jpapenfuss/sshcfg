@@ -8,7 +8,7 @@ from ..includes import Source
 from ..keys import KeyFile
 from ..model import FIELD, Document, is_concrete
 from ..notes import _GENERATED
-from ..problems import NO_JUMP, Finding, Others, Place, find_beaten, find_mistakes, jumps_to_none, outdated
+from ..problems import NO_JUMP, Finding, Others, Place, find_beaten, find_mistakes, find_passed, jumps_to_none, outdated
 from ..screen import cells, clean, pad, tilde
 from ..text import *
 from .core import ENTER, ESC, LABEL, REDO, UNDO, Core, Item, wrap
@@ -55,7 +55,7 @@ class ProblemsPart(Core):
             # what another program writes only gets a mention if it doesn't work
             made = _GENERATED.search(d.top_comment()) if d is not self.main else None
             more += [f._replace(doc=d) for f in find_mistakes(d, rest, old, others) if f.broken or not made]
-        more += [f for f in find_beaten(self.main, self.sources, self.file_name) if id(f.doc) in docs]
+        more += [f for find in (find_beaten, find_passed) for f in find(self.main, self.sources, self.file_name) if id(f.doc) in docs]
         found += sorted(more, key=lambda f: not f.broken)
         self.counted = self.rows, sum(f.broken for f in found), sum(not f.broken for f in found)
         return found

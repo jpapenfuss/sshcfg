@@ -21,8 +21,9 @@ SINGLE = ["user", "port", "hostname", "serveralivecountmax", "controlpath", "con
 class Tree:
     """Writes a config and the files it includes. No two lines have the same value, so ssh's answer says which one it was."""
 
-    def __init__(self, folder: str, rng: random.Random) -> None:
-        self.dir, self.rng, self.n = folder, rng, 0
+    def __init__(self, folder: str, rng: random.Random, more: tuple[str, ...] = (), match: float = 0) -> None:
+        """more are extra settings to pick from, with {n} for a number. match is how many of the blocks are a Match."""
+        self.dir, self.rng, self.n, self.more, self.match = folder, rng, 0, more, match
         self.sparse = rng.random() < 0.6  # nearly only plain hosts. With wildcards all over nobody notices a skipped file
         self.tops = [f"f{i}" for i in range(rng.randint(1, 5))]
         self.leaves = [f"d/{i}.conf" for i in range(rng.randint(0, 3))] + ["sp ace/x"] * (rng.random() < 0.4)
@@ -41,7 +42,8 @@ class Tree:
         return self.rng.choice([
             f"User u{n}", f'"User" u{n}', f"Port {1000 + n}", f"port={1000 + n}", f"HostName h{n}.lan",
             f"ServerAliveCountMax {n + 3}", f"ControlPath /tmp/c{n}", f"IdentityFile /k/k{n}", f"IdentityFile /k/k{n}",
-            f"ConnectTimeout {n + 100}", "ConnectTimeout none", f"LocalForward {2000 + n} x:{n}"])
+            f"ConnectTimeout {n + 100}", "ConnectTimeout none", f"LocalForward {2000 + n} x:{n}",
+            *(o.replace("{n}", str(n)) for o in self.more)])
 
     def include(self, i: int) -> str:
         """An Include for file i, which only leads to later ones so that they don't go in circles."""
@@ -57,7 +59,8 @@ class Tree:
         out += [self.include(i) for _ in range(rng.randint(i < 0, 2) * (not leaf))]
         for _ in range(rng.randint(0, 4)):
             plain = self.sparse and rng.random() < 0.9
-            out.append("Host " + " ".join(rng.sample(NAMES if plain else PATTERNS, rng.choice([1, 1, 1, 2]))))
+            out.append("Match " + rng.choice(["all", "host a", "originalhost a*", "user nobody-x", "final all"]) if self.match and rng.random() < self.match else
+                       "Host " + " ".join(rng.sample(NAMES if plain else PATTERNS, rng.choice([1, 1, 1, 2]))))
             out += ["  " + (self.include(i) if not leaf and rng.random() < 0.3 else self.option()) for _ in range(rng.randint(0, 4))]
         return "".join(ln + rng.choice(["\n"] * 9 + ["\r\n"]) for ln in out)
 

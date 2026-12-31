@@ -243,7 +243,8 @@ To edit another user's config, run sshcfg as that user.
 ## Limits
 
 - `Match` blocks are read-only, and so are [some included files](hosts.md).
-- The "from" and "ignored" notes in the form, and the filter, don't take `Match` blocks into account. `v` does.
+- The filter doesn't take `Match` blocks into account. The form only says `not certain` where one may change something,
+  and `v` asks ssh.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which
   most do. Without it, text pasted outside a field acts as keypresses.
 - `b` can delete backups over 1 MB, but not show or restore them.

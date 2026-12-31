@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import stat
@@ -126,8 +127,15 @@ class TermTests(unittest.TestCase):
         d = doc("Port 1\n" + self.CHAIN + "\nHost a in.1 !b\n  Port 2\n\nHost * !a\n  Port 3\n")
         f = m.Finder(m.host_rows(d, []), m.Order(d, "config", []))
         for r in f.rows:
-            self.assertEqual([b.index for b in f.reach(r)],
-                             [b.index for b in m.relevant(d.blocks(), r.block, r.alias)], r.label)
+            if r.alias:
+                self.assertEqual([b.index for b in f.reach(r)],
+                                 [b.index for b in m.relevant(d.blocks(), r.block, r.alias)], r.label)
+
+    def test_reach_of_a_wildcard(self):
+        """What's sure to be there for every name it stands for."""
+        d = doc("Port 1\nHost *.lan\n  Port 2\nHost x*\n  Port 3\nHost * !a\n  Port 4\nHost * !a.lan\n  Port 5\nHost *.lan !b\n  Port 6\n")
+        f = m.Finder(m.host_rows(d, []), m.Order(d, "config", []))
+        self.assertEqual([b.index for b in f.reach(next(r for r in f.rows if r.label == "*.lan"))], [0, 1, 3, 5])
 
 
 class MarkTests(unittest.TestCase):
@@ -586,11 +594,11 @@ class SpeedTests(unittest.TestCase):
             d = doc(f"Host b\n  Port 1\n\nHost *\n  Include {home}/inc/*\n  User last\n")
             sources = m.load_includes(d, home)[0]
             quick, slow = m.Order(d, "config", sources), m.Order(d, "config", sources)
-            slow.behind = lambda line, home, alias: slow.pulled.get(id(line), [])
+            slow.behind = lambda line, home, alias, *_: slow.pulled.get(id(line), [])
             for home_doc in [d] + [s.doc for s in sources]:
                 for block in home_doc.blocks():
-                    for alias in ("a", "b", "x", "c.lan", "a.lan", "nobody", None):
-                        got, want = (o.near(home_doc, block, alias) for o in (quick, slow))
+                    for alias, unsure in itertools.product(("a", "b", "x", "c.lan", "a.lan", "nobody", None), (False, True)):
+                        got, want = (o.near(home_doc, block, alias, unsure) for o in (quick, slow))
                         self.assertEqual([[id(ln) for ln in b.options] for b in got if b.options],
                                          [[id(ln) for ln in b.options] for b in want if b.options])
 

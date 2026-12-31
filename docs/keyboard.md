@@ -340,7 +340,8 @@ scrolls. Everywhere else a double click is always `Enter`. In tmux the mouse nee
 | `[ ]` | Form | No |
 | `[-]` | Form | Not set here, which isn't the same as no. The defaults decide |
 | `from ...` | Anywhere | Set there, and counts here too |
-| `ignored` | Anywhere | Does nothing. The line it names already set this. ssh takes the first one |
+| `ignored` | Anywhere | Does nothing. ssh goes by the line it names, usually because that comes first |
+| `not certain` | Anywhere | The line it names may change this when you connect, and only ssh can tell. `v` asks it |
 | `ssh rejects this` | Form | ssh can't use it. Fix it or you can't save |
 | `can't save` | Top right | ssh rejects something. `s` says what and where |
 | `Not checked by ssh` | Top right, and in questions | ssh didn't get to look for mistakes |

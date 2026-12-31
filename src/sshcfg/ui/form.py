@@ -14,10 +14,10 @@ from ..effective import _next_stop, reach, system_config, with_system
 from ..groups import match_names
 from ..hosts import (
     _NOT_YET, Edit, MarkedBlock, _decode, _spot, adds_up, beats, defaults_block, drop_line, few, find_shadow,
-    get_values, hops, host_matches, inherited, line_diff, origins, point_jump, replace_value, set_patterns, set_values,
-    typed_values,
+    get_values, hops, host_matches, inherited, leaves_out, line_diff, loses_to, origins, point_jump, replace_value,
+    set_patterns, set_values, settles, typed_values,
 )
-from ..includes import Row, Source, load_includes, ssh_home
+from ..includes import ONLY_SSH, Row, Source, load_includes, ssh_home
 from ..keys import find_keys, key_missing, known_users
 from ..model import (
     FIELD, _BRACKETS, Block, Document, Line, describe, is_concrete, option_key, parse_line, quote_arg, split_args,
@@ -194,7 +194,7 @@ class FormPart(Core):
 
     def place(self, line: Line, doc: Document | None = None) -> str:
         """Host prod-* on line 470. doc is as for line_name()."""
-        block = next(b for b in self.file_of(line).blocks() if line in b.options)
+        block = next(b for b in self.file_of(line).blocks() if line is b.header or line in b.options)
         if block.kind == "preamble":
             return AT_TOP_OF_FILE_LINE.format(line_name=self.line_name(line, doc))
         assert block.header  # only the preamble has none
@@ -212,12 +212,14 @@ class FormPart(Core):
         blocks = self.near(doc, own, alias)
         if isinstance(block, MarkedBlock) and own.kind != "preamble":
             found = self.marked_causes(block, key)
-        elif not line or adds_up(key):
+        elif not line or adds_up(key) and not leaves_out(own, alias):
             found = origins(doc, own, key, alias, blocks)
         else:
-            first = next(ln for ln in own.options if ln.key == key)
-            winner = find_shadow(doc, own, key, alias, blocks) or (first if first is not line else None)
+            winner = loses_to(doc, own, line, alias, blocks)
             found = [winner] if winner else []
+        if not isinstance(block, MarkedBlock) and (not found or found[0] is not line and not line):
+            doubt = self.reading().doubt(doc, own, key, alias)
+            found += [doubt] if doubt else []
         if not found:
             self.message(NOWHERE_TO_GO_FROM_HERE)
             return None
@@ -232,8 +234,9 @@ class FormPart(Core):
         found: dict[int, Line] = {}
         for alias, b in block.each:
             others = block.others(alias, b)
-            if get_values(b, key) and not adds_up(key):
-                winner = find_shadow(self.doc, b, key, alias, others)
+            own = next((ln for ln in b.options if ln.key == key), None)
+            if own and (not adds_up(key) or leaves_out(b, alias)):
+                winner = loses_to(self.doc, b, own, alias, others)
                 lines = [winner] if winner else []
             else:
                 lines = origins(self.doc, b, key, alias, others)
@@ -269,9 +272,41 @@ class FormPart(Core):
         if line:
             self.message(self.shadow_text(line, key))
 
-    def ignored(self, line: Line | None, doc: Document | None = None) -> Text:
-        """A row's status when line beats it. Empty without one. doc is as for line_name()."""
-        return [(IGNORED, self.warn), (Detail(SEE_LINE_NAME.format(line_name=self.line_name(line, doc))), self.warn)] if line else ""
+    def ignored(self, line: Line, winner: Line, doc: Document, pattern: str = "", alias: str = "") -> tuple[Text, str]:
+        """standing() for a line when ssh goes by winner instead. pattern is what leaves alias out, if that's why."""
+        name = self.line_name(winner, doc)
+        if pattern:
+            more, why = LEAVES_IT_OUT.format(pattern=pattern), PATTERN_LEAVES_HOST_OUT.format(pattern=pattern, alias=alias)
+        elif not beats(line, line):
+            more = SSH_USES_SEE_LINE.format(value=winner.value, line_name=name)
+            why = NONE_IS_LIKE_NOT_SET.format(place=self.place(winner, doc), keyword=winner.keyword, value=winner.value)
+        else:
+            more, why = SEE_LINE_NAME.format(line_name=name), self.shadow_text(winner, line.key, doc)
+        return [(IGNORED, self.warn), (Detail(more), self.warn)], SHADOW_TEXT_L_GOES_THERE.format(shadow_text=why)
+
+    def standing(self, doc: Document, block: Block, key: str, line: Line | None, alias: str | None,
+                 blocks: list[Block]) -> tuple[Text, str]:
+        """What's behind a value in a row, and why. Both empty if nothing's wrong with it.
+
+        line is the row's own, None if the value comes from elsewhere or there's none. block is the one of doc it's in,
+        and blocks is near()'s.
+        """
+        winner = loses_to(doc, block, line, alias, blocks) if line else None
+        doubt = self.reading().doubt(doc, block, key, alias)
+        pattern = leaves_out(block, alias)
+        if line and winner and (pattern or not doubt or beats(line, line)):  # else what comes behind our none isn't settled
+            return self.ignored(line, winner, doc, pattern, alias or "")
+        if not doubt or block.kind == "match":  # that one says itself that it's a Match
+            return "", ""
+        place = self.place(doubt, doc)
+        if doubt.key == "include":
+            why = INCLUDE_MAY_SET_IT.format(place=place) if set(doubt.value) & ONLY_SSH else MAY_NOT_GET_HERE.format(place=place)
+        elif settles(doubt, key):
+            why = MATCH_MAY_SET_IT.format(place=place, keyword=doubt.keyword, value=doubt.value)
+        else:
+            why = SECOND_PASS_MAY_SET_IT.format(place=place)
+        return [(NOT_CERTAIN, self.warn), (Detail(SEE_LINE_NAME.format(line_name=self.line_name(doubt, doc))), self.warn)], \
+            SHADOW_TEXT_L_GOES_THERE.format(shadow_text=why)
 
     def field_row(self, doc: Document, block: Block, field: Field, alias: str | None, known: bool,
                   blocks: list[Block]) -> tuple[Text, Text, str]:
@@ -284,31 +319,34 @@ class FormPart(Core):
 
         values = get_values(block, field.key)
         others, where = inherited(doc, block, field.key, alias, blocks) if known else ([], "")
+        own = next((ln for ln in block.options if ln.key == field.key), None)
+        status, why = self.standing(doc, block, field.key, own, alias, blocks)
         if not values:
             mark = "[-] " if field.type == "bool" else ""
             help = field.help
-            if mark and known:
+            if mark and known and not alias and not others and block.kind == "host":
+                help = NOT_SET_HERE_OTHERS_MAY.format(help=help)
+            elif mark and known:
                 behind = "" if others else self.system_wide(alias).get(field.key, "")
                 help = NOT_SET_HERE_SO_SSH.format(behind=VALUE_FROM_BLOCK.format(value=others[0], block=where) if others else behind or ITS_DEFAULT, l_goes_there=L_GOES_THERE if others else '', help=help)
             elif others:
                 help = L_GOES.format(help=help)
-            return [(MARK_OTHERS.format(mark=mark, others=show(others), where=where) if others else mark, self.dim)], "", help
+            return [(MARK_OTHERS.format(mark=mark, others=show(others), where=where) if others else mark, self.dim)], status, why + help
         shown = show(values)
         if field.type == "bool":
             shown = {"yes": "[*] ", "no": "[ ] "}.get(values[0], "") + shown
         text: Text = [(shown, curses.A_BOLD)]
         missing = [v for v in values if key_missing(v)] if field.type == "keys" else []
         if adds_up(field.key):
-            tail: list[tuple[str, int]] = [(NOT_FOUND_PART, self.bad)] if missing else []
+            tail = [] if isinstance(status, str) else list(status)
+            tail += [(NOT_FOUND_PART, self.bad)] * bool(missing)
             if missing and len(values) > 1:
                 tail.append((Detail(MISSING_ONES.format(missing=show(missing))), self.bad))
             if others:
                 tail += [(N_OTHERS.format(others=len(others)), self.dim), (Detail(OTHERS_FROM_WHERE.format(where=where)), self.dim)]
-            return text, tail, \
-                (L_GOES_TO_OTHERS if others else "") + field.help
-        winner = find_shadow(doc, block, field.key, alias, blocks) if known else None
-        why = SHADOW_TEXT_L_GOES_THERE.format(shadow_text=self.shadow_text(winner, field.key, doc)) if winner else ""
-        return text, self.ignored(winner, doc), why + field.help
+            return text, tail, why + \
+                (L_GOES_TO_OTHERS if others and not why else "") + field.help
+        return text, status, why + field.help
 
     def system_wide(self, alias: str | None) -> dict[str, str]:
         """What the machine's own config sets for a host, as value and where, by option. Without what's below a Match."""
@@ -415,21 +453,26 @@ class FormPart(Core):
                             self.edit_field(0, field, None)
                         else:
                             self.edit_line(i, line, alias)
-                    winner = None
-                    if known and not adds_up(line.key):
-                        if isinstance(own, MarkedBlock):
-                            winner = next(iter(self.marked_causes(own, line.key)), None)
-                        else:
-                            winner = find_shadow(doc, own, line.key, alias, blocks)
-                        winner = winner or (same[0] if line is not same[0] else None)
+                    status: Text = ""
+                    why = ""
+                    if isinstance(own, MarkedBlock):
+                        winner = None if adds_up(line.key) else next(iter(self.marked_causes(own, line.key)), None) or (
+                            same[0] if line is not same[0] else None)
+                        doubted = [a for a, b in own.each if self.reading().doubt(doc, b, line.key, a)]
+                        if winner:
+                            status, why = self.ignored(line, winner, doc)
+                        elif doubted:
+                            status = [(NOT_CERTAIN_ON.format(names=len(doubted)), self.warn)]
+                            why = ON_MATCH_MAY_CHANGE_IT.format(which=self.which(doubted, own.each))
+                    else:
+                        status, why = self.standing(doc, own, line.key, line, alias, blocks)
                     row(field.label if field else line.keyword, line.value, field.name if field else line.keyword,
-                        (SHADOW_TEXT_L_GOES_THERE.format(shadow_text=self.shadow_text(winner, line.key, doc)) if winner else "")
-                        + describe(line.keyword.replace('"', "")),
+                        why + describe(line.keyword.replace('"', "")),
                         edit,
                         lambda: self.removed(
                             self.remove(i, line.key, next(n for n, ln in enumerate(same) if ln is line), alias),
                             f"{line.keyword} {line.value}"),
-                        self.ignored(winner, doc), [line])
+                        status, [line])
 
                 title, sub = " ".join(block.patterns) or (
                     f"{block.header.keyword} {block.header.value}".strip() if block.header else TOP_OF_FILE_4), ""

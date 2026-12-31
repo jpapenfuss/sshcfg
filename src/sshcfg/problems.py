@@ -16,7 +16,7 @@ from .groups import match_words
 from .hosts import (
     CURLY, RIVAL, _HOP, Forward, Reach, _decode, _indent, _insert, _label, _put_value, _rules, _setting, _spot, adds_up,
     alias_error, applies, beats, command_hop, count_hosts, delete_block, drop_line, few, get_values, hops, host_matches,
-    name_character, odd_character, read_forward, same_spot, set_patterns, set_values, settles, unquoted,
+    leaves_out, name_character, odd_character, read_forward, same_spot, set_patterns, set_values, settles, unquoted,
 )
 from .includes import Source, _BadInclude, fills_includes, included_files, ssh_home
 from .keys import STANDARD_KEYS, _bad_env, key_damage, key_head
@@ -426,6 +426,10 @@ def _find_names(s: Survey) -> Iterator[Finding]:
                           MACS_SSH_REFUSES_TO_CONNECT if odd_character(bad).isalpha() else
                           SSH_REFUSES_TO_CONNECT_TO, place,
                           Fix(TAKES_QUOTES_OFF, TOOK_QUOTES_OFF, unquote) if plain != b.patterns and fine else None)
+        elif any(leaves_out(b, p) for p in b.patterns if is_concrete(p)):
+            out = [p for p in b.patterns if is_concrete(p) and leaves_out(b, p)]
+            yield Finding(True, name, DOESNT_APPLY_TO.format(names=few(out)),
+                          PATTERN_LEAVES_IT_OUT_WHATEVER.format(pattern=leaves_out(b, out[0]), name=out[0]), place)
         elif len(b.patterns) == 1 and is_concrete(name):
             twins.setdefault(name, []).append(b)
     tries = 0  # each one still costs two looks at what's left of the file
@@ -1024,6 +1028,39 @@ def find_beaten(root: Document, sources: list[Source], name_of: Callable[[Docume
         out.append(Finding(
             True, names, IS_IGNORED.format(line=_setting(lines[0])) if len(lines) == 1 else THEIR_IS_IGNORED.format(label=_label(lines[0])),
             IN_ALREADY_SETS_ON_LINE.format(where=where, name_of=name_of(other), wins=_setting(wins), n=n), places, None, doc))
+    return out
+
+
+def find_passed(root: Document, sources: list[Source], name_of: Callable[[Document], str]) -> list[Finding]:
+    """A none that was meant to switch something off, but ssh passes over it and goes by a later line. name_of is as for find_beaten()."""
+    docs = {id(d): d for d in [root] + [s.doc for s in sources]}
+    if all(beats(ln, ln) for d in docs.values() for ln in d.lines if ln.kind == "option"):
+        return []
+    ledger = Ledger(root, sources, any(ln.key == "include" for d in docs.values() for b in d.blocks() if b.kind == "match" for ln in b.options))
+    passed: dict[int, tuple[Line, Line]] = {}
+    for name in every_name(root, sources):
+        waiting: dict[str, list[Line]] = {}
+        done: set[str] = set()
+        for _, ln, when in ledger.lines(name):
+            if ln.kind != "option" or when or ln.key in done:
+                continue
+            if beats(ln, ln):
+                done.add(ln.key)
+                for none in waiting.get(ln.key, []):
+                    passed.setdefault(id(none), (none, ln))
+            else:
+                waiting.setdefault(ln.key, []).append(ln)
+    out = []
+    for none, wins in passed.values():
+        (doc, block), (other, there) = ((d, b) for ln in (none, wins) for d in docs.values() for b in d.blocks() if ln in b.options)
+        n = other.lineno(wins)
+        where = TOP_OF_FILE_3 if not there.header else _spot(there)
+        place = Place(block.index, none.key, doc.lineno(none), next(filter(is_concrete, block.patterns), None), f"{_label(none)} {none.value}")
+        out.append(Finding(
+            True, _spot(block), LINE_DOES_NOTHING.format(line=_setting(none)),
+            TO_SSH_NONE_IS_LIKE_NOT_SET.format(wins=_setting(wins), n=n, where=where if other is doc else WHERE_IN_FILE.format(where=where, file=name_of(other))),
+            [place], Fix(REMOVES_IGNORED_LINE, REMOVED_IGNORED_LINE, _drop(none)) if block is there or doc is other and block.index == there.index else
+            Fix(TURNS_IT_OFF_WITH_ZERO, TURNED_IT_OFF, _swap(none, "0")), doc))
     return out
 
 
