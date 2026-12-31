@@ -293,8 +293,8 @@ def effective(path: str, doc: Document, name: str, agreed: bool | None = None, u
         key = RENAMED.get(origin.line.key, origin.line.key)
         if key in settled:
             continue
-        if certain and origin.line.value.lower() == "none":
-            settled.add(key)
+        if not certain or origin.line.value.lower() == "none":
+            settled.add(key)  # a Match that has it first may have said none
         if key not in values and not adds_up(key) and key not in RIVAL and certain and not notes \
                 and origin.line.value.lower() != "none" and all(s.key != key for s in settings):
             settings.append(Setting(key, origin.line.value, origin, []))

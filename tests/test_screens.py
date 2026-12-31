@@ -67,6 +67,29 @@ class ScreenCase(unittest.TestCase):
             return said if value not in ("none", "yes", "no") and [value] == got else ""
         return "" if got == ([value] if value and value != "none" else usual) else said
 
+    def wrong_view(self, folder: str, name: str, row: screens.Row) -> str:
+        """The same for a row of what ssh will do, and whether the line it names has that value."""
+        key = KEYS.get(row.label)
+        if not key or key == "proxyjump":  # that one has more to it, see test_effective
+            return ""
+        value = re.sub(r"^(\d+) seconds$", r"\1", row.value)
+        got = self.ssh(name).get(key, ["none"])
+        if value not in got:
+            return f"{row.label} {row.value}, ssh uses {', '.join(got)}"
+        at = re.search(r"from (.*), line (\d+)$", row.status)
+        if not at:
+            return ""
+        path = f"{folder}/{at[1][2:]}" if at[1].startswith("~/") else self.config
+        with open(path) as f:
+            line = f.read().split("\n")[int(at[2]) - 1]
+        return "" if value in re.split(r"[\s=\"]+", line) else f"{row.label} {row.value} isn't on line {at[2]} of {path}: {line}"
+
+    def wrong_problem(self, line: str) -> bool:
+        """Whether the list of problems calls a line ignored that ssh uses for somebody."""
+        said = re.search(r"  (\S.*) (\S+) is ignored$", line.rstrip())
+        key = KEYS.get(said[1]) if said else None
+        return bool(said and key and any(said[2] in self.ssh(n).get(key, []) for n in NAMES) and not said[2].isalpha())
+
     def look(self, seed: int, match: float) -> list[str]:
         """Everything the list, the forms and v get wrong about one tree."""
         folder = f"{self.top}/{seed}"
@@ -112,7 +135,17 @@ class ScreenCase(unittest.TestCase):
                         out += [f"form, {label} as {name}: {r.label} {said}"] * bool(said)
                 t.send("\x1b")
                 t.wait_for("q quit")
+                if name in NAMES:
+                    t.send("v")
+                    t.wait_for("what ssh will do")
+                    out += [f"v, {name}: {said}" for r in screens.form(t)[1] for said in [self.wrong_view(folder, name, r)] if said]
+                    t.send("\x1b")
+                    t.wait_for("q quit")
                 t.send("j")
+            t.send("p")
+            t.wait_for("Problems")
+            t.redraw()
+            out += [f"problems: {ln.strip()}" for ln in t.lines() if self.wrong_problem(ln)]
         finally:
             t.close()
         return out
