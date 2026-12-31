@@ -667,6 +667,22 @@ def adds_up(key: str) -> bool:
 _NOT_YET = {"connecttimeout", "serveraliveinterval", "forwardx11timeout"}
 
 
+@lru_cache(maxsize=None)
+def none_lets_by() -> bool:
+    """Whether this ssh still uses a ProxyCommand that comes after ProxyJump none. All but the one macOS has."""
+    try:
+        return "proxycommand x" in _ssh_g(["-F", "/dev/null", "-o", "ProxyJump=none", "-o", "ProxyCommand=x", "--",
+                                           "sshcfg-check"]).stdout.splitlines()
+    except (OSError, NotChecked):
+        return True
+
+
+def settles(line: Line, key: str) -> bool:
+    """Whether a line keeps later ones for key from counting: it's for that option or for its rival."""
+    return line.key == key or line.key == RIVAL.get(key) and not (
+        line.key == "proxyjump" and line.value.strip().strip('"').lower() == "none" and none_lets_by())
+
+
 def beats(first: Line, line: Line) -> bool:
     """Whether a line that comes first really makes ssh ignore a later one for the same option. Nearly always.
 
@@ -676,8 +692,10 @@ def beats(first: Line, line: Line) -> bool:
     words = split_args(first.value)
     if key in _NOT_YET:
         return [w.lower() for w in words] != ["none"]
-    if first is line or key != line.key:
+    if first is line:
         return True
+    if key != line.key:
+        return settles(first, line.key) if key in RIVAL else True
     if key == "streamlocalbindmask":
         return False  # the last one wins
     if key == "forwardagent":  # yes leaves it open which agent. ssh -G shows the path after a no too, but doesn't use it
@@ -703,13 +721,13 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None,
     for n, other in enumerate(blocks):
         if other.index == block.index:
             # only a rival above our own line can beat it here
-            line = next((ln for ln in other.options if ln.key in (key, RIVAL.get(key))), None)
+            line = next((ln for ln in other.options if settles(ln, key)), None)
             if line or n == last:  # an Include cuts it in pieces, see Order
                 return line if line and line.key != key else None
             continue
         if applies(other, alias):
             for line in other.options:
-                if line.key in (key, RIVAL.get(key)) and beats(line, own or line):
+                if settles(line, key) and beats(line, own or line):
                     return line
     return None
 
@@ -736,7 +754,7 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None,
     found, places = [], []
     for other in doc.blocks() if blocks is None else blocks:
         if key in RIVAL and (other.index == block.index or applies(other, alias)):
-            if next((ln.key for ln in other.options if ln.key in (key, RIVAL[key])), key) != key:
+            if next((ln.key for ln in other.options if settles(ln, key)), key) != key:
                 break  # nothing after this counts
         values = get_values(other, key) if other.index != block.index and applies(other, alias) else []
         if values and key in _NOT_YET:  # ssh passes over a none, and the next line can be right below it
@@ -754,7 +772,7 @@ def origins(doc: Document, block: Block, key: str, alias: str | None,
     """The lines inherited() gets its values from, one per block. blocks is relevant()'s, if you have it."""
     found = []
     for other in relevant(doc.blocks(), block, alias) if blocks is None else blocks:
-        first = next((ln for ln in other.options if ln.key in (key, RIVAL.get(key)) and beats(ln, ln)), None)  # not a none ssh passes over
+        first = next((ln for ln in other.options if settles(ln, key) and beats(ln, ln)), None)  # not a none ssh passes over
         if first and first.key != key:
             break  # the rival wins from here on
         if first and other.index != block.index:

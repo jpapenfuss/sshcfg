@@ -323,13 +323,17 @@ class Fuzz:
         value = rng.choice(VALUES[name])
         text = m.quote_arg(value) if name in ("IdentityFile", "SetEnv", "UserKnownHostsFile") else value
         m.replace_value(d, block, name, same.index(line), text)
-        after = d.lines[next(i for i, ln in enumerate(self.before) if ln is line)]
+        at = next(i for i, ln in enumerate(self.before) if ln is line)
+        after = d.lines[at]
+        if after.kind == "comment":  # some ssh take a comment behind a none for part of it, so that went on a line of its own
+            assert text == "none" and after.raw.strip() == line.trail.strip(), (line, after)
+            line, after = dataclasses.replace(line, trail=""), d.lines[at + 1]
         if not line.value:
             assert after.trail == " " + line.trail, (line, after)
             line = dataclasses.replace(line, trail=after.trail)
         assert (after.indent, after.keyword, after.sep.strip(" \t"), after.value, after.trail, after.eol) == \
             (line.indent, line.keyword, line.sep.strip(" \t"), text, line.trail, line.eol), (line, after)
-        return op, {self.before[d.lines.index(after)]}, None, {}
+        return op, {self.before[at]}, None, {}
 
     @staticmethod
     def owned(d: m.Document, skip: set[m.Line]) -> list[list[str]]:
@@ -434,7 +438,7 @@ class Fuzz:
         murky = any(b.kind == "match" or any(ln.key == "include" for ln in b.options) for b in above + [block])
         beaten = {ln.key for b in above if m.applies(b, alias) for ln in b.options}
         for key, values in want.items():
-            said = [ln.split(" ", 1)[1] for ln in got if ln.startswith(key + " ")]
+            said = ["QUIET" if v == "SILENT" else v for v in (ln.split(" ", 1)[1] for ln in got if ln.startswith(key + " "))]
             if key in m.RIVAL:
                 said = said or ["none"]  # -G leaves that out
             if key not in IN_G or not values:
@@ -453,6 +457,7 @@ class Fuzz:
             got = ask(self.out, alias)
             for key in IN_G - {"identityfile", "certificatefile"}:
                 said = [ln.split(" ", 1)[1] for ln in got if ln.startswith(key + " ")] or ["none"]
+                said = ["QUIET" if v == "SILENT" else v for v in said]  # its two names for that
                 for b in d.blocks():
                     if not m.applies(b, alias):
                         continue

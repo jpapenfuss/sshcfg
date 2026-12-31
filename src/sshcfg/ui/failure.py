@@ -18,7 +18,7 @@ from ..failures import (
     old_algorithm, probe_config, read_failure,
 )
 from ..files import root_check, scratch_dir
-from ..hosts import get_values, inherited, name_refused, refuses_name
+from ..hosts import applies, get_values, inherited, name_refused, refuses_name
 from ..includes import Row
 from ..model import FIELD, Document
 from ..problems import _some
@@ -266,8 +266,14 @@ class FailurePart(Core):
             self.open_setting(row, t.key)
 
     def open_setting(self, row: Row, key: str) -> None:
-        """Open a host's form at one setting. key is lowercase."""
+        """Open a host's form at one setting, or the one it gets that from if there's no row for it here. key is lowercase."""
         field = FIELD.get(key) if key not in self.hidden else None
+        if not field and not get_values(row.block, key):
+            line = next((ln for b in self.near(row.doc, row.block, row.alias) if applies(b, row.alias)
+                         for ln in b.options if ln.key == key), None)
+            if line:
+                self.show_line(self.file_of(line), line, row.alias, WHY_NOT)
+                return
         head = field.group if field else OTHER_OPTIONS
         label = field.label if field else next((ln.keyword for ln in row.block.options if ln.key == key), key)
         # the form opens at the last setting changed, so borrow that

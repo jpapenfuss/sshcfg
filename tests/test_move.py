@@ -179,7 +179,11 @@ class MoveTests(unittest.TestCase):
             hosts = [b.index for b in d.blocks()[1:]]
             p = m.MovePlan(d, set(r.sample(hosts, r.randint(1, min(3, len(hosts))))))
             for at in p.places():
-                new = m.Document(p.take(at))
+                try:
+                    new = m.Document(p.take(at))
+                except ValueError as e:  # the screen says so and they pick another one
+                    self.assertIn("mixing up the comments", str(e))
+                    continue
                 have = [Counter(ln.raw for ln in x.lines if ln.kind != "blank") for x in (d, new)]
                 self.assertEqual(*have, text)
                 self.assertEqual([b.patterns for b in new.blocks()], [b.patterns for b in p.order(at)])

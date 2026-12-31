@@ -626,6 +626,15 @@ class ScreenTests(FailedCase):
         t.send("y")
         t.until(lambda: "  User deploy\n  KexAlgorithms +diffie-hellman-group1-sha1\n" in self.text(), "not saved")
 
+    @since(8, 8)
+    def test_a_list_that_cant_take_more_is_elsewhere(self):
+        t = self.explain(hello() + "Unable to negotiate with 10.0.0.5 port 22: no matching key exchange method found. "
+                         "Their offer: diffie-hellman-group1-sha1\n", "can't just add that",
+                         WEB + "\nHost *\n  KexAlgorithms ^curve25519-sha256\n")
+        t.send("\r", "Esc goes back to why it didn't connect")
+        self.assertIn("> KexAlgorithms", t.redraw())
+        t.send("\x1b", "can't just add that")
+
     def test_jump_host(self):
         write(os.path.join(self.home, "around"), START + "ssh: connect to host 10.0.0.1 port 22: Connection refused\n")
         t = self.explain(START + JUMP.format("gate") + HUNG_UP, "gate refuses connections")

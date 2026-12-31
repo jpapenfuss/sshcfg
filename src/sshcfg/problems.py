@@ -16,7 +16,7 @@ from .groups import match_words
 from .hosts import (
     CURLY, RIVAL, _HOP, Forward, Reach, _decode, _indent, _insert, _label, _put_value, _rules, _setting, _spot, adds_up,
     alias_error, applies, beats, command_hop, count_hosts, delete_block, drop_line, few, get_values, hops, host_matches,
-    name_character, odd_character, read_forward, same_spot, set_patterns, set_values, unquoted,
+    name_character, odd_character, read_forward, same_spot, set_patterns, set_values, settles, unquoted,
 )
 from .includes import Source, _BadInclude, fills_includes, included_files, ssh_home
 from .keys import STANDARD_KEYS, _bad_env, key_damage, key_head
@@ -141,8 +141,9 @@ class Survey:
         for line in (ln for b in blocks for ln in b.options if ln.key != "include"):
             # ProxyCommand and ProxyJump fight over one place
             slot = "proxyjump" if line.key in RIVAL else line.key
-            if slot in got and got[slot] is not line and not beats(got[slot], got[slot]):
-                got[slot] = line  # what was there doesn't count
+            if slot in got and got[slot] is not line and (not beats(got[slot], got[slot]) or
+                                                          got[slot].key != line.key and not beats(got[slot], line)):
+                got[slot] = line  # what was there doesn't count, or not for this
             first = got.setdefault(slot, line)
             if first is line or adds_up(line.key) or not beats(first, line):
                 self.uses.setdefault(id(line), []).append(name)
@@ -159,7 +160,14 @@ class Survey:
     def ignored(self) -> list[tuple[Line, Line]]:
         """Lines that do nothing for anyone, and what beats them. Not ones that say the same."""
         return [(line, first) for key, (line, first) in self.lost.items()
-                if key not in self.uses and not self.same(line, first)]
+                if key not in self.uses and not self.same(line, first) and not self.unsure(line, first)]
+
+    def unsure(self, line: Line, first: Line) -> bool:
+        """Whether some name may still get to use line, one that two wildcards have in common. A ProxyJump none higher up
+        can rule out first there, and lets a ProxyCommand by."""
+        return line.key == "proxycommand" and first.key == "proxyjump" and any(
+            ln.key == "proxyjump" and not settles(ln, "proxycommand")
+            for b in self.blocks if b.index < self.home[id(first)].index for ln in b.options)
 
     def active(self, *keys: str) -> list[Line]:
         """Lines for these options that work for somebody. Leaves out Match blocks."""
@@ -454,7 +462,7 @@ def _find_addresses(s: Survey) -> Iterator[Finding]:
     """Values that can't work, like a whole user@host:port as the address."""
     for line in s.active("hostname", "user", "preferredauthentications", "controlpath"):
         value, block, fix = _decode(line, "single"), s.home[id(line)], None
-        error = check_value(line.key, value)
+        error = check_value(line.key, value, new=False)
         if line.key == "user" and not value.startswith("-"):
             error = None  # odd ones are worth stopping while they type, but they can work
         login = None
