@@ -223,7 +223,7 @@ class MarkedPart(Core):
             else:
                 theirs, where = inherited(self.doc, b, field.key, alias, block.others(alias, b))
                 text = THEIRS_FROM.format(theirs=show(theirs), where=where) if theirs else ""
-            if alias not in beaten and self.reading().doubt(self.doc, b, field.key, alias):
+            if alias not in beaten and self.reading().doubts(self.doc, b, field.key, alias):
                 doubted.append(alias)
             groups.setdefault((bool(values), text), []).append(alias)
         tail, why = [(NOT_FOUND_PART, self.bad), (Detail(MISSING_ONES.format(missing=show(list(missing)))), self.bad)] if missing else [], ""

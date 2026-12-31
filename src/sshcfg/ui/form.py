@@ -13,9 +13,9 @@ from ..commands import literal_user, read_command, user_fills_in
 from ..effective import _next_stop, reach, system_config, with_system
 from ..groups import match_names
 from ..hosts import (
-    _NOT_YET, Edit, MarkedBlock, _decode, _spot, adds_up, beats, defaults_block, drop_line, few, find_shadow,
+    _NOT_YET, RIVAL, Edit, MarkedBlock, _decode, _spot, adds_up, beats, defaults_block, drop_line, few, find_shadow,
     get_values, hops, host_matches, inherited, leaves_out, line_diff, loses_to, origins, point_jump, replace_value,
-    set_patterns, set_values, settles, typed_values,
+    set_patterns, set_values, typed_values,
 )
 from ..includes import ONLY_SSH, Row, Source, load_includes, ssh_home
 from ..keys import find_keys, key_missing, known_users
@@ -212,14 +212,10 @@ class FormPart(Core):
         blocks = self.near(doc, own, alias)
         if isinstance(block, MarkedBlock) and own.kind != "preamble":
             found = self.marked_causes(block, key)
-        elif not line or adds_up(key) and not leaves_out(own, alias):
-            found = origins(doc, own, key, alias, blocks)
         else:
-            winner = loses_to(doc, own, line, alias, blocks)
-            found = [winner] if winner else []
-        if not isinstance(block, MarkedBlock) and (not found or found[0] is not line and not line):
-            doubt = self.reading().doubt(doc, own, key, alias)
-            found += [doubt] if doubt else []
+            winner, doubt = self.verdict(doc, own, key, line, alias, blocks)
+            found = origins(doc, own, key, alias, blocks) if not winner and (not line or adds_up(key)) else []
+            found += [ln for ln in (winner, doubt) if ln]
         if not found:
             self.message(NOWHERE_TO_GO_FROM_HERE)
             return None
@@ -284,6 +280,19 @@ class FormPart(Core):
             more, why = SEE_LINE_NAME.format(line_name=name), self.shadow_text(winner, line.key, doc)
         return [(IGNORED, self.warn), (Detail(more), self.warn)], SHADOW_TEXT_L_GOES_THERE.format(shadow_text=why)
 
+    def verdict(self, doc: Document, block: Block, key: str, line: Line | None, alias: str | None,
+                blocks: list[Block]) -> tuple[Line | None, Line | None]:
+        """The line that's sure to beat this one, or else one that may change what counts here. As for standing()."""
+        winner = loses_to(doc, block, line, alias, blocks) if line else None
+        doubts = self.reading().doubts(doc, block, key, alias)
+        if not line or not winner:  # if it's this line itself that a Match leads to, it's the same either way
+            return None, next((ln for ln in doubts if ln is not line), None)
+        # what comes behind a none of ours isn't settled if a Match has a say
+        if leaves_out(block, alias) or not doubts or beats(line, line) and all(ln is not line and ln.key == key for ln in doubts):
+            return winner, None
+        # it can win after all if a Match leads to it earlier, or to one that beats the winner and not ours
+        return None, winner if doubts[0] is line else doubts[0]
+
     def standing(self, doc: Document, block: Block, key: str, line: Line | None, alias: str | None,
                  blocks: list[Block]) -> tuple[Text, str]:
         """What's behind a value in a row, and why. Both empty if nothing's wrong with it.
@@ -291,17 +300,17 @@ class FormPart(Core):
         line is the row's own, None if the value comes from elsewhere or there's none. block is the one of doc it's in,
         and blocks is near()'s.
         """
-        winner = loses_to(doc, block, line, alias, blocks) if line else None
-        doubt = self.reading().doubt(doc, block, key, alias)
-        pattern = leaves_out(block, alias)
-        if line and winner and (pattern or not doubt or beats(line, line)):  # else what comes behind our none isn't settled
-            return self.ignored(line, winner, doc, pattern, alias or "")
+        winner, doubt = self.verdict(doc, block, key, line, alias, blocks)
+        if line and winner:
+            return self.ignored(line, winner, doc, leaves_out(block, alias), alias or "")
         if not doubt or block.kind == "match":  # that one says itself that it's a Match
             return "", ""
         place = self.place(doubt, doc)
         if doubt.key == "include":
             why = INCLUDE_MAY_SET_IT.format(place=place) if set(doubt.value) & ONLY_SSH else MAY_NOT_GET_HERE.format(place=place)
-        elif settles(doubt, key):
+        elif line and doubt is loses_to(doc, block, line, alias, blocks):
+            why = THAT_COUNTS_UNLESS_MATCH.format(place=place, keyword=doubt.keyword, value=doubt.value)
+        elif doubt.kind == "option" and doubt.key in (key, RIVAL.get(key)):
             why = MATCH_MAY_SET_IT.format(place=place, keyword=doubt.keyword, value=doubt.value)
         else:
             why = SECOND_PASS_MAY_SET_IT.format(place=place)
@@ -328,8 +337,8 @@ class FormPart(Core):
                 help = NOT_SET_HERE_OTHERS_MAY.format(help=help)
             elif mark and known:
                 behind = "" if others else self.system_wide(alias).get(field.key, "")
-                help = NOT_SET_HERE_SO_SSH.format(behind=VALUE_FROM_BLOCK.format(value=others[0], block=where) if others else behind or ITS_DEFAULT, l_goes_there=L_GOES_THERE if others else '', help=help)
-            elif others:
+                help = NOT_SET_HERE_SO_SSH.format(behind=VALUE_FROM_BLOCK.format(value=others[0], block=where) if others else behind or ITS_DEFAULT, l_goes_there=L_GOES_THERE if others and not why else '', help=help)
+            elif others and not why:
                 help = L_GOES.format(help=help)
             return [(MARK_OTHERS.format(mark=mark, others=show(others), where=where) if others else mark, self.dim)], status, why + help
         shown = show(values)
@@ -458,7 +467,7 @@ class FormPart(Core):
                     if isinstance(own, MarkedBlock):
                         winner = None if adds_up(line.key) else next(iter(self.marked_causes(own, line.key)), None) or (
                             same[0] if line is not same[0] else None)
-                        doubted = [a for a, b in own.each if self.reading().doubt(doc, b, line.key, a)]
+                        doubted = [a for a, b in own.each if self.reading().doubts(doc, b, line.key, a)]
                         if winner:
                             status, why = self.ignored(line, winner, doc)
                         elif doubted:

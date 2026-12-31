@@ -14,7 +14,7 @@ from functools import cached_property, lru_cache
 from typing import Callable, Iterable, Mapping, NamedTuple
 
 from .hosts import (
-    Reach, _common_name, _decode, adds_up, applies, beats, get_values, host_matches, leaves_out, settler, settles,
+    RIVAL, Reach, _common_name, _decode, adds_up, applies, beats, get_values, host_matches, leaves_out, settler,
 )
 from .model import Block, Document, FarBlock, Line, is_concrete, quote_arg, split_args
 from .notes import block_groups, get_note
@@ -351,7 +351,9 @@ class Order:
         def add(doc: Document, b: Block, options: list[Line], maybe: bool) -> None:
             """Add a block, or a piece of one."""
             if doc is home and not maybe:
-                out.append(b if len(options) == len(b.options) else replace(b, options=options))
+                part = b if len(options) == len(b.options) else replace(b, options=options)
+                part.sure = b.sure  # replace() leaves that behind
+                out.append(part)
             else:
                 far = FarBlock(-2 - len(out), "match" if maybe else b.kind, b.header, b.first, b.start, b.end, options,
                                tilde(self.names[id(doc)]))
@@ -397,10 +399,10 @@ class Order:
         return next((ln for d in self.docs for ln in d.lines if ln.key == "match" and "final" in ln.value.lower() or
                      ln.key == "canonicalizehostname" and ln.value.strip('"').lower() not in ("no", "false")), None)
 
-    def doubt(self, home: Document, block: Block, key: str, alias: str | None) -> Line | None:
-        """A line that can change what alias gets for an option when they connect, and only ssh knows if it will.
+    def doubts(self, home: Document, block: Block, key: str, alias: str | None) -> list[Line]:
+        """The lines that can change what alias gets for an option when they connect, and only ssh knows if they will.
 
-        block is the one of home that the form is about. None if what we work out ourselves is sure to be right.
+        block is the one of home that the form is about. Empty if what we work out ourselves is sure to be right.
         """
         at = id(home), block.index, alias
         if at not in self.unsure:
@@ -408,18 +410,18 @@ class Order:
             if self.near(home, block, alias) is None:
                 self.unsure[at] = []
         if not self.unsure[at]:
-            return self.through.get(id(home))  # ssh may not even get to this file
-        stops = settler(key)
+            led = self.through.get(id(home))
+            return [led] if led else []  # ssh may not even get to this file
+        stops, found = settler(key), []
         for b in self.unsure[at]:
             ours = b.index == block.index and not isinstance(b, FarBlock)
             if b.kind == "match" and not ours:
-                line = next((ln for ln in b.options if ln.key == "include" or settles(ln, key) and beats(ln, ln)), None)
-                if line:
-                    return line
+                # a ProxyJump none settles nothing for a command, but can keep the jump from counting that would
+                found += [ln for ln in b.options if ln.key == "include" or ln.key in (key, RIVAL.get(key)) and beats(ln, ln)]
             elif not adds_up(key) and (ours and not leaves_out(b, alias) or applies(b, alias)) and \
                     any(stops(ln) and beats(ln, ln) for ln in b.options):
-                return None  # the first one counts, and nothing takes that away
-        return self.again
+                return found  # the first one counts, and nothing takes that away
+        return [*found, self.again] if self.again else found
 
     def reads(self, doc: Document) -> bool:
         """Whether ssh gets to a file without going through a Match block."""

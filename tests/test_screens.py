@@ -97,13 +97,17 @@ class ScreenCase(unittest.TestCase):
         Tree(folder, random.Random(seed), MORE, match)
         os.makedirs(folder + "/bin")
         self.patterns: set[str] = set()
+        self.nearly: set[str] = set()  # what lines set that hold for all but some
         for where, _, names in os.walk(folder):
             for path in (os.path.join(where, n) for n in names):
                 with open(path) as f:
-                    hosts = [ln.split()[1:] for ln in f if ln.startswith("Host ")]
-                    self.patterns.update(p for ps in hosts for p in ps)
-                    # that's nearly everybody, but a wildcard's form can't count on it
-                    self.patterns.update("q*" for ps in hosts if "*" in ps and len(ps) > 1 and any(p[0] == "!" for p in ps))
+                    nearly = False
+                    for words in (re.split(r"[\s=]+", ln.strip()) for ln in f):
+                        if words[0] == "Host":
+                            self.patterns.update(words[1:])
+                            nearly = any(p[0] == "!" for p in words[1:]) and any(set(p) & set("*?") for p in words[1:] if p[0] != "!")
+                        elif nearly:
+                            self.nearly.add(words[0].strip('"').lower())
         out: list[str] = []
         t = Tui(self.config, folder, folder + "/bin")
         try:
@@ -121,7 +125,7 @@ class ScreenCase(unittest.TestCase):
                 if name:
                     for key, value, status in screens.preview(t):
                         where = status[5:] if status.startswith("from ") else ""
-                        if key.lower() in KEYS.values() and key.lower() != "identityfile":
+                        if key.lower() in KEYS.values() and key.lower() != "identityfile" and (name in NAMES or not self.blurred(key.lower())):
                             said = self.wrong(name, key.lower(), value, where, "" if where else status)
                             out += [f"list, {label} as {name}: {key} {said}"] * bool(said)
                 t.send("e")
@@ -129,8 +133,8 @@ class ScreenCase(unittest.TestCase):
                 title, rows = screens.form(t)
                 for r in rows if name else []:
                     if r.label in KEYS:
-                        if not r.value and name not in NAMES:
-                            continue  # that's no claim, others can still set it for some
+                        if name not in NAMES and (not r.value or self.blurred(KEYS[r.label])):
+                            continue  # nothing there is no claim, others can still set it for some
                         said = self.wrong(name, KEYS[r.label], r.value, r.where, r.status)
                         out += [f"form, {label} as {name}: {r.label} {said}"] * bool(said)
                 t.send("\x1b")
@@ -150,6 +154,10 @@ class ScreenCase(unittest.TestCase):
             t.close()
         return out
 
+    def blurred(self, key: str) -> bool:
+        """Whether some line sets this for all but a few. A wildcard's form can't count on those, and Include leads anywhere."""
+        return bool(self.nearly & {key, "include", *(("proxyjump", "proxycommand") if key.startswith("proxy") else ())})
+
     def probe(self, label: str) -> str:
         """A name to ask ssh about for a row of the list, "" if there's none that settles it."""
         if label in NAMES:
@@ -158,8 +166,8 @@ class ScreenCase(unittest.TestCase):
             return "qz"
         own = label.split(" ")
         wild = next((p for p in own if set(p) & set("*?") and p[0] != "!"), "")
-        if not wild or own[0] == "Match":
-            return ""  # that, or several hosts at once
+        if not wild or own[0] == "Match" or sum(p[0] != "!" for p in own) > 1:
+            return ""  # that, or several at once
         name = wild.replace("*", "qz").replace("?", "q")
 
         def hit(pattern: str) -> bool:
@@ -237,9 +245,13 @@ class RowTests(ScreenCase):
         got = self.rows(self.MATCH.format("user root"), "a")
         self.assertEqual(got, {"Port": ("5", ""), "User": ("x", "not certain, see line 6"), "Connect timeout": ("5", ""),
                                "Private keys": ("", "not certain, see line 7")})
-        self.t.send("/user\r", "sets User m if its Match applies, and only ssh can tell when you connect")
-        self.t.send("l")
-        self.assertIn("Match user root", self.t.redraw())
+        self.t.send("/user\r", "sets User m if its Match applies. l goes there.")
+        self.assertEqual(self.t.redraw().count(" l goes "), 1)
+        self.t.send("l", "User: go to")  # it could be either
+        for place in "Defaults on line 10: x", "Match user root on line 6: m":
+            self.assertIn(place, self.t.redraw())
+        self.t.send("\x1b", "Esc back")
+        self.t.send("/private\rl", "This is line 7")
 
     def test_a_match_for_somebody_else(self) -> None:
         for other in "originalhost b*", "host b,c user root":
@@ -258,6 +270,33 @@ class RowTests(ScreenCase):
     def test_a_file_behind_a_match(self) -> None:
         got = self.rows(f"Host b\n  Port 1\n\nMatch all\n  Include {self.top}/more\n", "a", more="Host a\n  Port 5\n")
         self.assertEqual(got["Port"], ("5", f"not certain, see line 5 of {self.top}/config".replace(self.top, "~")))
+
+    def test_a_none_in_another_file_takes_the_jump_away(self) -> None:
+        text = f"Include {self.top}/more\n\nHost a\n  ProxyJump j1\n\nHost a*\n  ProxyCommand x1\n"
+        self.rows(text, "a", more="ProxyJump none\n")
+        self.t.send("\x1b", "q quit")
+        self.t.send("p", "Problems")
+        self.assertEqual("Proxy command x1 is ignored" in self.t.redraw(), not m.none_lets_by())
+
+    def test_the_same_wildcard_with_an_include_in_it(self) -> None:
+        text = f"Host *.lan\n  Port 5\n\nHost *.lan\n  Include {self.top}/more\n  IdentityFile /k/one\n  User x\n"
+        got = self.rows(text, "*.lan", more="User more\n")
+        self.assertEqual((got["User"], got["Private keys"]), (("more", ""), ("one", "")))
+
+    def test_a_match_that_takes_the_winner_away(self) -> None:
+        got = self.rows("Match user root\n  ProxyJump none\n\nHost a\n  ProxyJump j1\n\nHost a*\n  ProxyCommand x\n", "a*")
+        self.assertEqual(got["Proxy command"], ("x", "not certain, see line 2"))
+        got = self.rows("Match user root\n  ProxyJump none\n\nHost a\n  ProxyJump j1\n  ProxyCommand x\n", "a")
+        self.assertEqual(got["Proxy command"], ("x", "not certain, see line 2"))
+
+    def test_a_file_that_a_match_reads_first(self) -> None:
+        more, text = "Host a\n  User x\n  Port 5\n", f"Match user root\n  Include {self.top}/more\n\nHost *\n  User top\n  Include {self.top}/more\n"
+        got = self.rows(text, "a", more=more)
+        self.assertEqual((got["User"], got["Port"]), (("x", "not certain, see line 5 of ~/config"), ("5", "")))
+        self.t.send("/user\r", "sets User top, and that counts unless a Match leads here first. l goes there.")
+        self.t.send("l", "This is line 5")
+        got = self.rows(text.replace("  User top\n", "").replace("\n\n", "\n  User top\n\n"), "a", more=more)  # the Match has both
+        self.assertEqual((got["User"], got["Port"]), (("x", "not certain, see line 3 of ~/config"), ("5", "")))
 
     def test_the_same_wildcard_in_two_places(self) -> None:
         got = self.rows(f"Include {self.top}/team\n\nHost *.lan\n  User x\n", "*.lan", team="Host *.lan\n  User team\n  Port 5\n")

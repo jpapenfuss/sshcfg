@@ -111,7 +111,9 @@ certain`, and names the line that decides:
 
 `v` asks ssh and shows what it would do right now, on this machine. Next time it can be something else.
 
-For a wildcard like `web*`, the form shows what holds for every name it matches. A host can still have something else.
+For a wildcard like `web*`, the form counts the lines that hold for every name it matches. Entries that are only about
+some of them, or about all but one, aren't in there, so a host can still get something else. Look at the host itself
+for that, or press `v` and type its name.
 
 ## Defaults
 
