@@ -117,6 +117,8 @@ GitHub runs both on every push to `main` and every pull request: the tests on ma
 
 `tests/logins` has a container with real ssh servers, and logs in there by password, by key and through a jump host. GitHub runs that too.
 
+`tests/shares` puts a config on real NFS and SMB shares, and saves, crashes and loses the server there. That needs a privileged container, so GitHub doesn't run it. How to is at the top of its `Dockerfile`.
+
 `tests/scale` builds a Docker image of a client with 20,000 hosts and 10,000 keys, to see where sshcfg gets slow. The keys get made during the build. It can also make a config that includes thousands of small files of every kind. How to run it is at the top of its `Dockerfile`.
 
 To keep credentials out of the repository, turn on the git hooks once per clone:

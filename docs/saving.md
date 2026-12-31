@@ -197,7 +197,7 @@ at a time, and that goes for two windows of your own too.
 
 With your first unsaved edit sshcfg puts `.config.sshcfg.lock` next to the config, with your user name and the
 machine's, readable for everybody who can read that folder. It's gone as soon as you save, undo everything or quit. It
-also works on network drives that have no file locks.
+also works on network drives that have no file locks, or none that help here, like SMB shares on Linux.
 
 While it's there, others can look around and connect, and sshcfg tells them who is editing. It renews the file every 30
 seconds. After about two minutes without that, it asks the next one who wants to edit whether to take over. If your
@@ -243,7 +243,8 @@ To edit another user's config, run sshcfg as that user.
 ## Limits
 
 - `Match` blocks are read-only, and so are [some included files](hosts.md).
-- The "from" and "ignored" notes in the form, and the filter, don't take `Match` blocks into account. `v` does.
+- The filter doesn't take `Match` blocks into account. The form only says `not certain` where one may change something,
+  and `v` asks ssh.
 - Pasted text goes into the current field, or nowhere. That relies on the terminal supporting bracketed paste, which
   most do. Without it, text pasted outside a field acts as keypresses.
 - `b` can delete backups over 1 MB, but not show or restore them.

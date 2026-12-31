@@ -190,6 +190,11 @@ class EffectiveTests(unittest.TestCase):
         self.assertFalse([s for s in self.ask(text, "a").settings if s.key in ("controlpath", "remotecommand")])
         self.assertTrue([s for s in self.ask(text, "b").settings if s.key == "remotecommand"])
 
+    def test_none_in_a_match_that_applies(self):
+        text = "Match host a\n  ControlPath none\nHost *\n  ControlPath ~/.ssh/%C\n"
+        self.assertFalse([s for s in self.ask(text, "a").settings if s.key == "controlpath"])
+        self.assertTrue([s for s in self.ask(text, "b").settings if s.key == "controlpath"])
+
     def test_no_timeout_yet(self):
         got = next(s for s in self.ask("Host a\n  ConnectTimeout none\nHost *\n  ConnectTimeout 5\n", "a").settings
                    if s.key == "connecttimeout")

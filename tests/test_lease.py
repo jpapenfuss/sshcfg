@@ -21,6 +21,7 @@ from test_saving import SaveCase, no_root, read
 
 m = load()
 FLOCK = m.fcntl.flock
+SHUTS_OUT = m.shuts_out
 LOCK = ".config.sshcfg.lock"
 THEIRS = {"user": "dana", "machine": "laptop", "boot": "x", "pid": 1, "started": "", "token": "aaaaaaaa", "id": "1"}
 
@@ -40,6 +41,53 @@ def lease(folder: str, quiet: float = 0, **said: object) -> str:
     path = swap(os.path.join(folder, LOCK), json.dumps({**THEIRS, **said}))
     os.utime(path, (time.time() - quiet,) * 2)
     return path
+
+
+class SharedDriveTests(SaveCase):
+    """An SMB share on Linux: whoever locks a file keeps everybody from reading it, and one that's open can't be replaced."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        patch = mock.patch.object(m, "shuts_out", return_value=True)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.addCleanup(m.Lease.held.clear)
+
+    def test_keeps_nothing_open(self) -> None:
+        s = self.store()
+        for text in "Host b\n", "Host c\n":
+            s.write(doc(text))
+            self.assertEqual((s.lock, s.locks, read(s.copy)), (-1, False, text))
+        with open(s.copy, "r+b") as f:
+            FLOCK(f, m.fcntl.LOCK_EX | m.fcntl.LOCK_NB)  # nobody has it
+
+    def test_the_lease_says_somebody_is_there(self) -> None:
+        s = self.store()
+        s.write(doc("Host b\n"))
+        other = self.store()
+        self.assertEqual(other.leftovers(), ([], True))
+        s.lease.end()  # as if it had died
+        found, busy = other.leftovers()
+        self.assertEqual(([old.data for old in found], busy), ([b"Host b\n"], False))
+        other.release(found[0])
+
+    def test_saves(self) -> None:
+        s = self.store()
+        s.write(doc("Host b\n"))
+        s.save(doc("Host b\n"))
+        self.assertEqual(read(self.path), "Host b\n")
+
+    def test_only_for_smb(self) -> None:
+        with open(self.path) as f:
+            dev = os.fstat(f.fileno()).st_dev
+            line = "36 35 {} / /mnt rw,noatime shared:1 - {} //server/s rw\n"
+            here, there = f"{os.major(dev)}:{os.minor(dev)}", "0:9999"
+            for text, want in ((line.format(here, "cifs"), True), (line.format(here, "smb3"), True), (line.format(here, "nfs4"), False),
+                               (line.format(there, "cifs"), False), ("", False), ("junk\n", False)):
+                with self.subTest(text), mock.patch("builtins.open", mock.mock_open(read_data=text)):
+                    self.assertEqual(SHUTS_OUT(f.fileno()), want)
+            with mock.patch("builtins.open", side_effect=FileNotFoundError):  # a Mac
+                self.assertFalse(SHUTS_OUT(f.fileno()))
 
 
 class LeaseCase(SaveCase):

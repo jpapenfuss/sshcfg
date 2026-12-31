@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import takewhile
 
@@ -159,6 +159,7 @@ class Block:
     start: int | None  # where the header is
     end: int  # one past the last line that's ours
     options: list[Line]
+    sure: bool = field(default=False, init=False)  # applies() takes it for everybody then, see surely()
 
     @property
     def patterns(self) -> list[str]:

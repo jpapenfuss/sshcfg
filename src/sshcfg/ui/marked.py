@@ -8,7 +8,7 @@ from typing import Callable
 from ..check import add_values, check_value
 from ..hosts import (
     Edit, MarkedBlock, Targets, adds_up, common_options, count_hosts, delete_block, delete_lines, few, find_shadow,
-    get_values, hops, host_matches, inherited, jumpers, replace_value, set_patterns, set_values,
+    get_values, hops, host_matches, inherited, jumpers, loses_to, replace_value, set_patterns, set_values,
 )
 from ..includes import Row, name_lists
 from ..keys import key_missing
@@ -209,23 +209,32 @@ class MarkedPart(Core):
 
         groups: dict[tuple[bool, str], list[str]] = {}  # who has it, by whether it's their own and what it says
         beaten: list[str] = []
+        doubted: list[str] = []
         missing: dict[str, int] = {}  # only the keys count, a set would lose the order
         for alias, b in block.each:
             values, text = get_values(b, field.key), ""
             if values:
                 text = show(values)
-                if find_shadow(self.doc, b, field.key, alias, block.others(alias, b)):
+                line = next(ln for ln in b.options if ln.key == field.key)
+                if loses_to(self.doc, b, line, alias, block.others(alias, b)):
                     beaten.append(alias)
                 if field.type == "keys":
                     missing.update((v, 1) for v in values if v not in missing and key_missing(v))
             else:
                 theirs, where = inherited(self.doc, b, field.key, alias, block.others(alias, b))
                 text = THEIRS_FROM.format(theirs=show(theirs), where=where) if theirs else ""
+            if alias not in beaten and self.reading().doubts(self.doc, b, field.key, alias):
+                doubted.append(alias)
             groups.setdefault((bool(values), text), []).append(alias)
         tail, why = [(NOT_FOUND_PART, self.bad), (Detail(MISSING_ONES.format(missing=show(list(missing)))), self.bad)] if missing else [], ""
         if beaten:
             tail = [(IGNORED_ON.format(beaten=len(beaten)), self.warn)]
-            why = ON_EARLIER_LINE_ALREADY_SETS.format(which=self.which(beaten, block.each))
+            earlier = set(beaten) <= set(block.shadowed(self.doc, field.key))
+            which = self.which(beaten, block.each)
+            why = ON_EARLIER_LINE_ALREADY_SETS.format(which=which) if earlier else ON_SSH_GOES_BY_ANOTHER_LINE.format(which=which)
+        elif doubted:
+            tail = [*tail, (NOT_CERTAIN_ON.format(names=len(doubted)), self.warn)]
+            why = ON_MATCH_MAY_CHANGE_IT.format(which=self.which(doubted, block.each))
         if len(groups) == 1:
             own, text = next(iter(groups))
             box = {"yes": "[*] ", "no": "[ ] "}.get(text, "") if own else "[-] "

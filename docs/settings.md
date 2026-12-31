@@ -70,15 +70,18 @@ which:
 | nothing, or `[-]` | Not set here. The help at the bottom of a yes/no row says what ssh uses then, also when that's from the system-wide config. With `-F` ssh doesn't read that one, so it isn't counted then |
 | `yes, from Defaults` | Not set here, the host inherits it. It can also say `from Host web*`, `from top of file`, or name another file |
 | `2222  ignored, see line 2` | Set here, but an earlier line has it already. Yours does nothing |
+| `none  ignored, ssh uses 5, see line 9` | To ssh this `none` is the same as not set, so it went on to the next line that has something |
+| `2222  ignored, !web1 leaves it out` | The `Host` line has `!web1` on it, so nothing in this block counts for `web1` |
+| `2222  not certain, see line 12` | Something may change this when you connect, and only ssh can tell. See below |
 | `id_work  +1 from Defaults` | Set here, and there's one more from the defaults. Both count |
 | `id_work  not found` | There's no such key file |
 | `ssh rejects this` | It has to be fixed before you can save |
 
-The list under the hosts marks ignored lines too.
+The list under the hosts marks these lines too.
 
-`l` goes to the line behind it: the one that wins if yours is ignored, or the one the value comes from. That opens the
-block it's in, on the right row, and `Esc` brings you back to where you were. If several lines have a part in it, it
-asks which one. On a row that's only set here, `l` has nowhere to go and says so.
+`l` goes to the line behind it: the one that wins if yours is ignored, the one the value comes from, or the one that
+makes it uncertain. That opens the block it's in, on the right row, and `Esc` brings you back to where you were. If
+several lines have a part in it, it asks which one. On a row that's only set here, `l` has nowhere to go and says so.
 
 `x` on a value that comes from elsewhere changes nothing, there's no line to remove here. It says where the value is
 set. To get rid of it for one host, set another value, `none` for `Jump through` say. That doesn't work if the other
@@ -92,10 +95,25 @@ Some things don't follow the rule of the first one:
   The exception is `none` for `Jump through`: on macOS that stops a `Proxy command` from the defaults too, the ssh of
   other systems still uses it. sshcfg asks yours which one it is. To get rid of the command everywhere, set
   `Proxy command` to `none`.
-- **`none` for `Connect timeout` or `Keepalive interval` is the same as not set**, and ssh goes on looking. `0` turns
-  `Keepalive interval` off.
+- **`none` for `Connect timeout`, `Keepalive interval` or `ForwardX11Timeout` is the same as not set**, and ssh goes on
+  looking. `0` turns them off.
 
-`from` and `ignored` don't take `Match` blocks into account, since only ssh knows when one applies. `v` does.
+### When it's not certain
+
+Some things are only settled when you connect, and sshcfg makes no promises about those. The row then says `not
+certain`, and names the line that decides:
+
+- **A `Match` block** can depend on your user, the network, or what a command says. One that sets this option before any
+  other line does may win. If it's only about other hosts, by `host` or `originalhost`, it doesn't count here.
+- **An `Include` with `%h` or `[1-3]` in it**, because only ssh can tell which files that is.
+- **A file that ssh only gets to through a `Match`**, or through a `Host` that may not fit.
+- **`Match final` and `CanonicalizeHostname`** make ssh go over the config a second time, and then more lines can count.
+
+`v` asks ssh and shows what it would do right now, on this machine. Next time it can be something else.
+
+For a wildcard like `web*`, the form counts the lines that hold for every name it matches. Entries that are only about
+some of them, or about all but one, aren't in there, so a host can still get something else. Look at the host itself
+for that, or press `v` and type its name.
 
 ## Defaults
 
@@ -325,6 +343,7 @@ change it, or undo what you did.
 | It says | What's wrong | What to do |
 |---|---|---|
 | `Port 2222 is ignored` | An earlier line has the setting already, in the same block, in another one or in another file | Remove the one you don't want. In the same block `f` removes the ignored line. If it's your defaults that come too early, `f` moves them to the end |
+| `Connect timeout none does nothing` | `none` was probably meant to turn off a value from the defaults. To ssh it's the same as not set, so it uses that value | `f` sets it to `0`, which does turn it off. If the other value is in the same block, `f` removes the `none` |
 | `Port 22 overrides 3 hosts` | The same, seen from the line that wins: it's above several hosts that set their own | Remove or move it. `f` moves it if it's your defaults |
 | `Jump through ... is ignored`, with a `Proxy command` in the same block | The two can't be used together | Unset one |
 | `Set variables ... is ignored`, or `Known hosts files` | Several values have to go on one line, and the second line doesn't count | `f` puts them on one line |
@@ -338,6 +357,7 @@ change it, or undo what you did.
 | It says | What's wrong | What to do |
 |---|---|---|
 | `applies to no host at all` | The `Host` line has only `!` names, and those only take hosts out of the others on the line | `f` adds a `*`, for every host but these |
+| `doesn't apply to web1` | The same line has `web1` and something like `!web1` or `!web*`, and the one with the `!` wins | Remove one of the two |
 | `has a comma in its alias` | Aliases are separated by spaces. ssh takes the comma as part of the name | `f` replaces it. If one of the names exists already, take that one out |
 | `has a user in its alias` | ssh takes the part before `@` as the user and looks for the rest, so `Host deploy@web1` never applies | Rename it and set `User` |
 | `has - at the start of its alias`, or some other character in it | ssh refuses to connect to a name like that since OpenSSH 9.6. Apple's ssh also refuses some letters | Rename it. `f` takes curly quotes off |

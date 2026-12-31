@@ -16,7 +16,7 @@ from typing import Callable, Iterator
 from ..check import ssh_command
 from ..effective import Rejected, reach
 from ..finding import Finder, ago
-from ..hosts import adds_up, find_shadow, get_values, inherited
+from ..hosts import get_values, inherited
 from ..includes import Row
 from ..model import FIELD, Document, is_concrete, split_args
 from ..screen import pad, tilde
@@ -230,22 +230,20 @@ class HostListPart(Core):
         if row.alias and not get_values(row.block, "proxyjump"):
             via, where = inherited(row.doc, row.block, "proxyjump", row.alias, blocks)
             if via:
-                extra = [[(PROXYJUMP_FROM.format(via=via[0], where=where), self.dim)]]
+                extra = [[(PROXYJUMP_FROM.format(via=via[0], where=where), self.dim), *self.standing(row.doc, row.block, "proxyjump", None, row.alias, blocks)[0]]]
         room = PREVIEW - len(extra) - len(note)
         lines = []
         for ln in options[:room]:
-            winner = None
-            if not adds_up(ln.key):
-                first = next(o for o in options if o.key == ln.key)
-                winner = find_shadow(row.doc, row.block, ln.key, row.alias, blocks)
-                winner = winner or (first if first is not ln else None)
-            lines.append([(ln.keyword + " ", self.dim), (ln.value, 0), *self.ignored(winner, row.doc)])
+            status = self.standing(row.doc, row.block, ln.key, ln, row.alias, blocks)[0] if ln.key != "include" else ""
+            lines.append([(ln.keyword + " ", self.dim), (ln.value, 0), *status])
         if len(options) > room:
             lines[-1] = [(MORE_PRESS_E_TO_SEE.format(options=len(options) - room + 1), self.dim)]
         for key in ("user", "identityfile") if row.alias else ():
             if len(options) < room and not get_values(row.block, key):
                 got, where = inherited(row.doc, row.block, key, row.alias, blocks)
-                extra += [[(NAME_GOT.format(name=FIELD[key].name, got=', '.join(got), where=where), self.dim)]] * bool(got)
+                if got:
+                    extra.append([(NAME_GOT.format(name=FIELD[key].name, got=', '.join(got), where=where), self.dim),
+                                  *self.standing(row.doc, row.block, key, None, row.alias, blocks)[0]])
                 room -= bool(got)
         return note + (lines + extra or [[(NOTHING_SET, self.dim)]])
 

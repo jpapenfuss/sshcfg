@@ -283,6 +283,20 @@ class Lease:
 
 # --- the working copy ---
 
+def shuts_out(fd: int) -> bool:
+    """Whether a lock on this open file would keep everybody else from even reading it, ssh and ourselves included.
+
+    On an SMB share Linux does that. Trying it out is no good, what's still in its cache can be read all the same.
+    """
+    dev = os.fstat(fd).st_dev
+    try:
+        with open("/proc/self/mountinfo", encoding="utf-8", errors="replace") as f:
+            mounts = f.read()
+    except OSError:  # a Mac has no such file, and there others can read it
+        return False
+    return bool(re.search(rf"^\S+ \S+ {os.major(dev)}:{os.minor(dev)} .* - (cifs|smb3) ", mounts, re.M))
+
+
 @contextmanager
 def signals_held() -> Iterator[None]:
     """SIGHUP, SIGTERM and ctrl-c wait until this is done, so they can't leave half a save behind. Nests fine."""
@@ -347,7 +361,7 @@ class Store:
         self.strays: set[str] = set()  # copies on a drive that went away, for when it's back
         self.resting = False  # there's no file at that path, nothing's been edited
         self.lock = -1  # open file that holds the copy's lock, -1 for none
-        self.locks = True  # whether the drive has any
+        self.locks = True  # whether the drive has any we can use, see shuts_out()
         self.lease: Lease | None = None  # what tells everybody else that we have unsaved edits
         self.finished = False  # the user saved or gave up what's in the copy
         self.behind = False  # the last write() failed, so the copy still has what was there before
@@ -737,12 +751,7 @@ class Store:
         """
         temp, lock = self._temp(data, where), -1
         try:
-            lock = os.open(temp, os.O_RDWR)
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                self.locks = True
-            except OSError:  # some network drives can't
-                self.locks = False
+            lock, self.locks = self._lock(temp)
             if not copy:
                 copy = temp[:-len(".tmp")]
                 same = copy[:-len(self.token(copy))] + self.wanted
@@ -788,6 +797,22 @@ class Store:
             return _read_or_none(self.copy)
         os.lseek(self.lock, 0, os.SEEK_SET)
         return self._slurp(self.lock)
+
+    @staticmethod
+    def _lock(path: str) -> tuple[int, bool]:
+        """Open a file of ours and lock it. False if its drive can't, or only in a way that's no use to us.
+
+        Then it can also be -1 for the file: an SMB share won't let us replace one that's still open.
+        """
+        fd = os.open(path, os.O_RDWR)
+        if shuts_out(fd):
+            os.close(fd)
+            return -1, False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return fd, False
+        return fd, True
 
     def relock(self) -> None:
         """After something here had to open the copy by its name, see _written()."""
@@ -1248,6 +1273,7 @@ class Journal:
     """A save of several files that's going on or got cut off. Locked for as long as we have it."""
 
     def __init__(self, path: str, lock: int, swaps: list[Swap], lease: Lease | None = None) -> None:
+        # lock is the open file that holds it, -1 on a drive where that's no use
         self.path, self.lock, self.swaps, self.lease = path, lock, swaps, lease
 
     @staticmethod
@@ -1290,10 +1316,8 @@ class Journal:
         temp = store._temp(json.dumps({"version": 1, "sum": cls.checksum(files), "files": files}).encode(), os.path.dirname(path))
         lease = None
         try:
-            lock = os.open(temp, os.O_RDWR)
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except OSError:  # some network drives can't
+            lock, locked = store._lock(temp)
+            if not locked:
                 with suppress(OSError):
                     lease = Lease.take(f"{path}.lease")
             store._move(temp, path)

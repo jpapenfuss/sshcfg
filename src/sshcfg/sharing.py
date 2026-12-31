@@ -10,7 +10,7 @@ from .hosts import (
     RIVAL, Reach, _common_name, _decode, _indent, _insert, _insert_header, _label, _rules, _setting, _spot, adds_up,
     alias_error, applies, beats, delete_block, hops,
 )
-from .includes import Source, load_includes, name_lists, pulled_in
+from .includes import ONLY_SSH, Source, load_includes, name_lists, pulled_in
 from .model import RENAMED, _WS, Block, Document, Line, is_concrete, parse_line, quote_arg, split_args
 from .notes import _above, note_lines
 from .text import *
@@ -20,7 +20,6 @@ from .text import *
 # ssh takes the first value it finds, so moving a line can change a host nobody was thinking of. That's why nothing
 # here argues about whether a move is safe. We make the new config and compare what every host gets before and after.
 
-ONLY_SSH = set("%[\\")  # an Include with one of these isn't for us to follow, or not all of it
 SHARE_ASK = 64  # hosts ssh gets asked about before a move, twice each. Our own comparison covers all of them
 Got = Tuple[Tuple[str, ...], str, Union[str, Tuple[str, ...]]]  # the Match lines it depends on, option and value
 GETS = Dict[str, Tuple[Got, ...]]  # what counts for a name, by option, in the order ssh comes across it

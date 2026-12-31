@@ -653,6 +653,8 @@ def insert_index(doc: Document, alias: str) -> int:
 
 def applies(block: Block, alias: str | None) -> bool:
     """Whether a block's options reach alias, or every host without one. No idea about Match."""
+    if block.sure:
+        return True
     if block.kind == "host" and not alias:
         return "*" in block.patterns and not any(p.startswith("!") for p in block.patterns)
     return block.kind == "preamble" or (block.kind == "host" and host_matches(block.patterns, alias or ""))
@@ -681,6 +683,23 @@ def settles(line: Line, key: str) -> bool:
     """Whether a line keeps later ones for key from counting: it's for that option or for its rival."""
     return line.key == key or line.key == RIVAL.get(key) and not (
         line.key == "proxyjump" and line.value.strip().strip('"').lower() == "none" and none_lets_by())
+
+
+def settler(key: str) -> Callable[[Line], bool]:
+    """settles() for the lines of a config one after the other, in ssh's order. Behind a ProxyJump none that lets a
+    ProxyCommand by, no other ProxyJump gets a say."""
+    passed = False
+
+    def check(line: Line) -> bool:
+        """Whether this one keeps later ones for key from counting."""
+        nonlocal passed
+        if key != "proxycommand" or line.key != "proxyjump":
+            return settles(line, key)
+        if passed:
+            return False
+        passed = not settles(line, key)
+        return not passed
+    return check
 
 
 def beats(first: Line, line: Line) -> bool:
@@ -718,18 +737,45 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None,
     blocks = doc.blocks() if blocks is None else blocks
     last = max((n for n, b in enumerate(blocks) if b.index == block.index), default=-1)
     own = next((ln for b in blocks if b.index == block.index for ln in b.options if ln.key == key), None)
+    stops = settler(key)
     for n, other in enumerate(blocks):
         if other.index == block.index:
             # only a rival above our own line can beat it here
-            line = next((ln for ln in other.options if settles(ln, key)), None)
+            line = next((ln for ln in other.options if stops(ln)), None)
             if line or n == last:  # an Include cuts it in pieces, see Order
                 return line if line and line.key != key else None
             continue
         if applies(other, alias):
             for line in other.options:
-                if settles(line, key) and beats(line, own or line):
+                if stops(line) and beats(line, own or line):
                     return line
     return None
+
+
+def leaves_out(block: Block, alias: str | None) -> str:
+    """The pattern on a block's own Host line that keeps it from a host it names, like !a in Host a !a. Empty if none does."""
+    if not alias or block.kind != "host" or host_matches(block.patterns, alias):
+        return ""
+    return next((p for p in block.patterns if p.startswith("!") and host_matches([p[1:]], alias)), "")
+
+
+def loses_to(doc: Document, block: Block, line: Line, alias: str | None, blocks: list[Block] | None = None) -> Line | None:
+    """The line ssh goes by instead of this one of block's, None if this one counts. blocks is as for find_shadow().
+
+    That's an earlier one, or a later one if this is a none that ssh passes over. The block's header if that leaves alias out.
+    """
+    if leaves_out(block, alias):
+        return block.header
+    if adds_up(line.key):
+        return None
+    winner = find_shadow(doc, block, line.key, alias, blocks)
+    if winner:
+        return winner
+    same = [ln for ln in block.options if ln.key == line.key]
+    first = next((ln for ln in same if beats(ln, ln)), None)
+    if first:
+        return first if first is not line else None
+    return next(iter(origins(doc, block, line.key, alias, blocks)), None)
 
 
 def relevant(blocks: list[Block], block: Block, alias: str | None) -> list[Block]:
@@ -752,9 +798,10 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None,
     key is lowercase, top is as for _whence(). Values from several places add up if the option does, otherwise it's the first that has any.
     """
     found, places = [], []
+    stops, out = settler(key), leaves_out(block, alias)
     for other in doc.blocks() if blocks is None else blocks:
-        if key in RIVAL and (other.index == block.index or applies(other, alias)):
-            if next((ln.key for ln in other.options if settles(ln, key)), key) != key:
+        if key in RIVAL and (other.index == block.index and not out or applies(other, alias)):
+            if next((ln.key for ln in other.options if stops(ln)), key) != key:
                 break  # nothing after this counts
         values = get_values(other, key) if other.index != block.index and applies(other, alias) else []
         if values and key in _NOT_YET:  # ssh passes over a none, and the next line can be right below it
@@ -771,8 +818,11 @@ def origins(doc: Document, block: Block, key: str, alias: str | None,
             blocks: list[Block] | None = None) -> list[Line]:
     """The lines inherited() gets its values from, one per block. blocks is relevant()'s, if you have it."""
     found = []
+    stops, out = settler(key), leaves_out(block, alias)
     for other in relevant(doc.blocks(), block, alias) if blocks is None else blocks:
-        first = next((ln for ln in other.options if settles(ln, key) and beats(ln, ln)), None)  # not a none ssh passes over
+        if out and other.index == block.index:
+            continue
+        first = next((ln for ln in other.options if stops(ln) and beats(ln, ln)), None)  # not a none ssh passes over
         if first and first.key != key:
             break  # the rival wins from here on
         if first and other.index != block.index:

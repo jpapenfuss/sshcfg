@@ -10,10 +10,12 @@ import tempfile
 import unicodedata
 from collections import Counter
 from dataclasses import replace
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from typing import Callable, Iterable, Mapping, NamedTuple
 
-from .hosts import Reach, applies, get_values
+from .hosts import (
+    RIVAL, Reach, _common_name, _decode, adds_up, applies, beats, get_values, host_matches, leaves_out, settler,
+)
 from .model import Block, Document, FarBlock, Line, is_concrete, quote_arg, split_args
 from .notes import block_groups, get_note
 from .screen import tilde
@@ -23,6 +25,7 @@ from .text import *
 # --- included files ---
 
 MAX_NESTING = 16  # same as ssh
+ONLY_SSH = set("%[\\")  # an Include with one of these isn't for us to follow, or not all of it
 
 
 class Source(NamedTuple):
@@ -208,14 +211,23 @@ def load_includes(doc: Document, ssh_dir: str,
     return sources, errors, notes
 
 
+def surely(block: Block) -> Block:
+    """A copy of a block that applies() takes for any name, because it covers all the ones somebody asked about."""
+    out = replace(block)
+    out.sure = True
+    return out
+
+
 class Order:
     """relevant() across files: the blocks that reach a host, where ssh reads them. Good until the next edit."""
 
     def __init__(self, doc: Document, path: str, sources: list[Source]) -> None:
         """doc is the config itself, and path what to call it. sources are load_includes()'s."""
         self.doc, self.pulled = doc, pulled_in(sources)
+        self.docs = list({id(d): d for d in [doc, *(s.doc for s in sources)]}.values())
         self.names = {id(s.doc): s.path for s in reversed(sources)}
         self.names[id(doc)] = path
+        self.through = {id(s.doc): s.line for s in reversed(sources) if s.line}  # the first Include that leads to each file
         self.known: dict[int, tuple[list[Block], Reach]] = {}  # by document
         self.plain: set[int] = set()  # see reads()
         args = [arg for d in [doc] + [s.doc for s in sources] for ln in d.lines if ln.key == "include" for arg in split_args(ln.value)]
@@ -224,9 +236,15 @@ class Order:
         # by the id() of an Include line, see behind(): files to always look in, the blocks of all, which file each is in,
         # and the files by id()
         self.behinds: dict[int, tuple[dict[int, Source], Reach, dict[int, tuple[int, Source]], dict[int, dict[int, Source]]]] = {}
+        self.always: dict[int, list[Block]] = {}  # by document, the ones for every host
+        self.vague: dict[int, bool] = {}  # by document, see is_vague()
+        self.called: dict[str, set[str] | None] = {}  # by alias, see names_of()
+        self.unsure: dict[tuple[int, int, str | None], list[Block]] = {}  # near() with what's unsure, by document and index
 
-    def behind(self, line: Line, home: Document, alias: str | None) -> list[Source]:
-        """The files an Include reads that can have something for alias, plus home. In order.
+    def behind(self, line: Line, home: Document, alias: str | None, unsure: bool = False,
+               wild: Iterable[str] = ()) -> list[Source]:
+        """The files an Include reads that can have something for alias, plus home. In order. unsure is as for near(),
+        and wild is what a wildcard is called, if that's what it's for.
 
         With a file per host, going into all of them for every host takes forever.
         """
@@ -245,7 +263,19 @@ class Order:
             self.behinds[id(line)] = always, Reach(blocks), homes, every
         always, reach, homes, every = self.behinds[id(line)]
         found = {**always, **dict(homes[id(b)] for b in reach.blocks(alias or "")), **every.get(id(home), {})}
+        found.update(homes[id(b)] for p in wild for b in reach.covering(p))
+        if unsure:
+            found.update((n, s) for n, s in enumerate(self.pulled.get(id(line), [])) if self.is_vague(s.doc))
         return [found[n] for n in sorted(found)]
+
+    def is_vague(self, doc: Document) -> bool:
+        """Whether a file, or one it includes, has something in it that only ssh can work out."""
+        if id(doc) not in self.vague:
+            self.vague[id(doc)] = False  # for one that leads back here
+            self.vague[id(doc)] = any(
+                ln.key == "match" or ln.key == "include" and (bool(set(ln.value) & ONLY_SSH) or any(
+                    self.is_vague(s.doc) for s in self.pulled.get(id(ln), []))) for ln in doc.lines)
+        return self.vague[id(doc)]
 
     def reach(self, doc: Document, alias: str | None) -> list[Block]:
         """The blocks in one file that apply to alias, without trying them all."""
@@ -253,52 +283,145 @@ class Order:
             blocks = doc.blocks()
             self.known[id(doc)] = blocks, Reach(blocks)
         blocks, reach = self.known[id(doc)]
-        return reach.blocks(alias) if alias else [b for b in blocks if applies(b, None)]
+        if alias:
+            return reach.blocks(alias)
+        if id(doc) not in self.always:
+            self.always[id(doc)] = [b for b in blocks if applies(b, None)]
+        return self.always[id(doc)]
 
-    def near(self, home: Document, block: Block, alias: str | None) -> list[Block] | None:
+    def near(self, home: Document, block: Block, alias: str | None, unsure: bool = False) -> list[Block] | None:
         """What find_shadow(), inherited() and origins() need for a block of home. None if ssh doesn't get there.
 
+        Without an alias it's about every name that block stands for, so what applies to all of those counts too.
         Blocks from home keep their index, the others are FarBlocks. One with an Include in it comes in pieces, with
-        what's included in between. Like everything here it doesn't look into Match, only block itself can be one.
+        what's included in between. It doesn't look into Match, only block itself can be one. With unsure it does: what
+        may count then comes as a FarBlock of kind match, and so does an Include that only ssh can follow.
         """
         out: list[Block] = []
-        seen: set[int] = set()
+        seen: set[tuple[int, bool]] = set()
         found = False
+        wild = [p for p in block.patterns if not p.startswith("!")] if not alias and block.kind == "host" and block.patterns != ["*"] else []
 
-        def walk(doc: Document) -> None:
-            """Go through one file, and into what it includes. The second time a file says nothing new."""
-            nonlocal found
-            if id(doc) in seen:
-                return
-            seen.add(id(doc))
+        def those(doc: Document) -> list[Block]:
+            """The blocks of a file that count, whatever name it turns out to be."""
             blocks = self.reach(doc, alias)
-            if doc is home:
+            if not wild:
+                return blocks
+            every, reach = self.known[id(doc)]
+            sure = [{id(b) for b in reach.covering(p)} for p in wild]
+            return [b if applies(b, None) or doc is home and b.index == block.index else surely(b)
+                    for b in every if all(id(b) in s for s in sure)]
+
+        def walk(doc: Document, maybe: bool = False) -> None:
+            """Go through one file, and into what it includes. The second time a file says nothing new.
+
+            maybe is for what's below a Match."""
+            nonlocal found
+            if (id(doc), maybe) in seen:
+                return
+            seen.add((id(doc), maybe))
+            blocks = those(doc)
+            if unsure and self.is_vague(doc):
+                blocks = sorted([*blocks, *(b for b in self.known[id(doc)][0] if b.kind == "match" and self.may_apply(b, alias, wild))],
+                                key=lambda b: b.index)
+            if doc is home and not maybe:
                 found = True
                 if all(b.index != block.index for b in blocks):
                     blocks = sorted([*blocks, block], key=lambda b: b.index if b.start is not None or b.index >= 0
                                     else sys.maxsize)
             for b in blocks:
+                ours = doc is home and b.index == block.index
+                may = maybe or b.kind == "match" and not ours
                 piece: list[Line] = []
                 for line in b.options:
                     if line.key != "include":
                         piece.append(line)
                         continue
+                    if leaves_out(b, alias):  # only block itself can
+                        continue
                     if piece:
-                        add(doc, b, piece)
+                        add(doc, b, piece, may)
                         piece = []
-                    for s in self.behind(line, home, alias):
-                        walk(s.doc)
-                add(doc, b, piece)
+                    if unsure and set(line.value) & ONLY_SSH:
+                        add(doc, b, [line], True)
+                    for s in self.behind(line, home, alias, unsure, wild):
+                        walk(s.doc, may)
+                add(doc, b, piece, may)
 
-        def add(doc: Document, b: Block, options: list[Line]) -> None:
+        def add(doc: Document, b: Block, options: list[Line], maybe: bool) -> None:
             """Add a block, or a piece of one."""
-            if doc is home:
-                out.append(b if len(options) == len(b.options) else replace(b, options=options))
+            if doc is home and not maybe:
+                part = b if len(options) == len(b.options) else replace(b, options=options)
+                part.sure = b.sure  # replace() leaves that behind
+                out.append(part)
             else:
-                out.append(FarBlock(-2 - len(out), b.kind, b.header, b.first, b.start, b.end, options,
-                                    tilde(self.names[id(doc)])))
+                far = FarBlock(-2 - len(out), "match" if maybe else b.kind, b.header, b.first, b.start, b.end, options,
+                               tilde(self.names[id(doc)]))
+                out.append(surely(far) if b.sure and not maybe else far)
         walk(self.doc)
         return out if found else None
+
+    def names_of(self, alias: str) -> set[str] | None:
+        """What a Match host can be up against for alias: that and any address it may get. None if there's no telling."""
+        if alias not in self.called:
+            set_there = any(ln.key == "hostname" for d in self.docs if self.is_vague(d) for b in d.blocks() if b.kind == "match" for ln in b.options)
+            found = [_decode(ln, "single") for b in self.all_for(alias) for ln in b.options if ln.key == "hostname"]
+            names = {alias, *(v.replace("%h", alias) for v in found)}
+            self.called[alias] = None if set_there or self.again or any("%" in n for n in names) else names
+        return self.called[alias]
+
+    def may_apply(self, block: Block, alias: str | None, wild: Iterable[str] = ()) -> bool:
+        """Whether a Match can apply to alias. False only if the names on it rule that out.
+
+        Without an alias, whether it can for a name these wildcards stand for, or for any host at all.
+        """
+        assert block.header
+        args = split_args(block.header.value)
+        while args:
+            word, given, value = args.pop(0).partition("=")
+            word = word.lower()
+            if not given and word.lstrip("!") not in ("all", "canonical", "final"):
+                value = args.pop(0) if args else ""
+            if word not in ("host", "originalhost"):
+                continue
+            if alias is None:
+                if not any(_common_name(p, q.lstrip("!")) is not None for p in wild for q in value.split(",")):
+                    return False  # it's about some hosts
+                continue
+            names = {alias} if word == "originalhost" else self.names_of(alias)
+            if names is not None and not any(host_matches(value.lower().split(","), n.lower()) for n in names):
+                return False
+        return True
+
+    @cached_property
+    def again(self) -> Line | None:
+        """The line that makes ssh go over the config a second time, if there's one."""
+        return next((ln for d in self.docs for ln in d.lines if ln.key == "match" and "final" in ln.value.lower() or
+                     ln.key == "canonicalizehostname" and ln.value.strip('"').lower() not in ("no", "false")), None)
+
+    def doubts(self, home: Document, block: Block, key: str, alias: str | None) -> list[Line]:
+        """The lines that can change what alias gets for an option when they connect, and only ssh knows if they will.
+
+        block is the one of home that the form is about. Empty if what we work out ourselves is sure to be right.
+        """
+        at = id(home), block.index, alias
+        if at not in self.unsure:
+            self.unsure[at] = self.near(home, block, alias, True) or []
+            if self.near(home, block, alias) is None:
+                self.unsure[at] = []
+        if not self.unsure[at]:
+            led = self.through.get(id(home))
+            return [led] if led else []  # ssh may not even get to this file
+        stops, found = settler(key), []
+        for b in self.unsure[at]:
+            ours = b.index == block.index and not isinstance(b, FarBlock)
+            if b.kind == "match" and not ours:
+                # a ProxyJump none settles nothing for a command, but can keep the jump from counting that would
+                found += [ln for ln in b.options if ln.key == "include" or ln.key in (key, RIVAL.get(key)) and beats(ln, ln)]
+            elif not adds_up(key) and (ours and not leaves_out(b, alias) or applies(b, alias)) and \
+                    any(stops(ln) and beats(ln, ln) for ln in b.options):
+                return found  # the first one counts, and nothing takes that away
+        return [*found, self.again] if self.again else found
 
     def reads(self, doc: Document) -> bool:
         """Whether ssh gets to a file without going through a Match block."""
