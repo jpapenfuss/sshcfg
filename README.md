@@ -37,7 +37,7 @@ curl -fsSLo ~/.local/bin/sshcfg https://github.com/jpapenfuss/sshcfg/releases/la
 chmod 755 ~/.local/bin/sshcfg
 ```
 
-That gets the latest release, and running it again updates. From a clone, `python3 build.py` makes the script. Then try it with `./sshcfg`, or run `install -m 755 sshcfg ~/.local/bin/sshcfg`.
+That gets the latest release, and running it again updates. From a clone, `make` puts the script together, or `python3 build.py` if you don't have make. Then try it with `./sshcfg`, or run `install -m 755 sshcfg ~/.local/bin/sshcfg`.
 
 If your shell then can't find `sshcfg`, that folder isn't on your `PATH`. Add this line to `~/.zshrc` or `~/.bashrc` and open a new terminal:
 
@@ -92,7 +92,7 @@ The rest is in [Keyboard and mouse](docs/keyboard.md). While the mouse is on, [s
 
 ## Working on it
 
-The source is in `src/sshcfg`, and `python3 build.py` puts it together into the one script. Don't change `sshcfg` itself: git ignores it, and the build stops if somebody did and shows what they changed. For a line number from a traceback, `python3 build.py --where 18433` says where that is in the source.
+The source is in `src/sshcfg`, and `make` puts it together into the one script. All that does is run `python3 build.py`. Don't change `sshcfg` itself: git ignores it, and the build stops if somebody did and shows what they changed. For a line number from a traceback, `python3 build.py --where 18433` says where that is in the source.
 
 - `text.py` has everything sshcfg says, and the tables of options. Reword things there
 - The other modules in `src/sshcfg` know about configs, keys and ssh, and don't draw anything. `cli.py` has `main()`

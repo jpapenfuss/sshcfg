@@ -59,7 +59,7 @@ That gets the latest release. Run it again to update.
 
 ### From a clone
 
-The script gets put together from the files in `src/`:
+The script gets put together from the files in `src/`, with `make` or without:
 
 ```sh
 python3 build.py
