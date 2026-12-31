@@ -16,7 +16,7 @@ from .groups import match_words
 from .hosts import (
     CURLY, RIVAL, _HOP, Forward, Reach, _decode, _indent, _insert, _label, _put_value, _rules, _setting, _spot, adds_up,
     alias_error, applies, beats, command_hop, count_hosts, delete_block, drop_line, few, get_values, hops, host_matches,
-    name_character, odd_character, read_forward, same_spot, set_patterns, set_values, unquoted,
+    name_character, odd_character, read_forward, same_spot, set_patterns, set_values, settles, unquoted,
 )
 from .includes import Source, _BadInclude, fills_includes, included_files, ssh_home
 from .keys import STANDARD_KEYS, _bad_env, key_damage, key_head
@@ -160,7 +160,14 @@ class Survey:
     def ignored(self) -> list[tuple[Line, Line]]:
         """Lines that do nothing for anyone, and what beats them. Not ones that say the same."""
         return [(line, first) for key, (line, first) in self.lost.items()
-                if key not in self.uses and not self.same(line, first)]
+                if key not in self.uses and not self.same(line, first) and not self.unsure(line, first)]
+
+    def unsure(self, line: Line, first: Line) -> bool:
+        """Whether some name may still get to use line, one that two wildcards have in common. A ProxyJump none higher up
+        can rule out first there, and lets a ProxyCommand by."""
+        return line.key == "proxycommand" and first.key == "proxyjump" and any(
+            ln.key == "proxyjump" and not settles(ln, "proxycommand")
+            for b in self.blocks if b.index < self.home[id(first)].index for ln in b.options)
 
     def active(self, *keys: str) -> list[Line]:
         """Lines for these options that work for somebody. Leaves out Match blocks."""

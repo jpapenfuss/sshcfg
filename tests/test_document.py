@@ -438,7 +438,7 @@ class Fuzz:
         murky = any(b.kind == "match" or any(ln.key == "include" for ln in b.options) for b in above + [block])
         beaten = {ln.key for b in above if m.applies(b, alias) for ln in b.options}
         for key, values in want.items():
-            said = [ln.split(" ", 1)[1] for ln in got if ln.startswith(key + " ")]
+            said = ["QUIET" if v == "SILENT" else v for v in (ln.split(" ", 1)[1] for ln in got if ln.startswith(key + " "))]
             if key in m.RIVAL:
                 said = said or ["none"]  # -G leaves that out
             if key not in IN_G or not values:

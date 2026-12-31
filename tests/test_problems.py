@@ -736,6 +736,13 @@ class NoneTests(Case):
                 self.assertEqual(len(out), 1 + by, "both have a say")
 
     @since(7, 8)
+    def test_a_name_two_wildcards_share(self) -> None:
+        d = doc("Host a*\n  ProxyJump none\nHost ?\n  ProxyJump b\nHost ? b\n  ProxyCommand x\n")
+        for by in True, False:  # for the host called a it counts, or it doesn't
+            with self.subTest(by), mock.patch.object(m, "none_lets_by", lambda by=by: by):
+                self.assertEqual([ln.keyword for ln, _ in m.Survey(d, []).ignored()], [] if by else ["ProxyCommand"])
+
+    @since(7, 8)
     def test_what_ssh_does(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             out = subprocess.run(["ssh", "-T", "-G", "-F", write(os.path.join(tmp, "c"), self.TEXT), "a"], stdin=subprocess.DEVNULL,
