@@ -197,7 +197,7 @@ at a time, and that goes for two windows of your own too.
 
 With your first unsaved edit sshcfg puts `.config.sshcfg.lock` next to the config, with your user name and the
 machine's, readable for everybody who can read that folder. It's gone as soon as you save, undo everything or quit. It
-also works on network drives that have no file locks.
+also works on network drives that have no file locks, or none that help here, like SMB shares on Linux.
 
 While it's there, others can look around and connect, and sshcfg tells them who is editing. It renews the file every 30
 seconds. After about two minutes without that, it asks the next one who wants to edit whether to take over. If your
