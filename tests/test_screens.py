@@ -39,6 +39,8 @@ class ScreenCase(unittest.TestCase):
             for line in run.stdout.splitlines():
                 key, _, value = line.partition(" ")
                 out.setdefault(key, []).append(value)
+            if out.get("compression") == ["UNKNOWN"]:  # what the one in macOS 15 says for yes
+                out["compression"] = ["yes"]
             self.asked[name, config] = out
         return self.asked[name, config]
 
@@ -272,8 +274,7 @@ class RowTests(ScreenCase):
         self.assertEqual(got["Port"], ("5", f"not certain, see line 5 of {self.top}/config".replace(self.top, "~")))
 
     def test_a_none_in_another_file_takes_the_jump_away(self) -> None:
-        text = f"Include {self.top}/more\n\nHost a\n  ProxyJump j1\n\nHost a*\n  ProxyCommand x1\n"
-        self.rows(text, "a", more="ProxyJump none\n")
+        self.rows(f"Include {self.top}/more\n\nHost a\n  ProxyJump j1\n  ProxyCommand x1\n", "a", more="ProxyJump none\n")
         self.t.send("\x1b", "q quit")
         self.t.send("p", "Problems")
         self.assertEqual("Proxy command x1 is ignored" in self.t.redraw(), not m.none_lets_by())
