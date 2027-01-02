@@ -116,7 +116,7 @@ Functions have docstrings and full type hints, and a test keeps it that way. To 
 GitHub runs both on every push to `main` and every pull request: the tests on macOS and on one Linux drawn at random from `.github/distros.json`, mypy and the logins once. The job is named after the Linux it got. `gh workflow run tests.yml` runs all of them, and `-f image=debian:12` just that one. Nothing gets uploaded or cached.
 
 Some tests make up configs, command lines and edits at random and ask ssh whether sshcfg got them right: `test_screens`,
-`test_trees`, `test_commands`, `test_orders`, `test_sharing_ssh`, `test_rename_ssh`, `test_spelling`, `test_fixes_ssh`, `test_forwards_ssh` and `test_lists_ssh`. `test_any_config` only makes sure that no odd config makes sshcfg crash. A normal run
+`test_trees`, `test_commands`, `test_orders`, `test_sharing_ssh`, `test_rename_ssh`, `test_spelling`, `test_fixes_ssh`, `test_forwards_ssh`, `test_lists_ssh` and `test_keyuse_ssh`. `test_any_config` only makes sure that no odd config makes sshcfg crash. A normal run
 tries a few. `SEEDS=5000` tries that many, and `FIRST` picks where to start, so several can go at once.
 
 `tests/logins` has a container with real ssh servers, and logs in there by password, by key and through a jump host. GitHub runs that too.
