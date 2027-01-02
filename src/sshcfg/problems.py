@@ -88,6 +88,8 @@ class Others:
         self.matches = [(d, b) for d, b in self.blocks if b.kind == "match"]
         self.match_keys = {ln.key for _, b in self.matches for ln in b.options}
         self.lets_by = {d for d, b in self.blocks for ln in b.options if ln.key == "proxyjump" and not settles(ln, "proxycommand")}
+        self.forwards_agent = any(ln.key == "forwardagent" and ln.value.strip('"').lower() in ("yes", "true")
+                                  for _, b in self.blocks for ln in b.options)
         self.final = any("final" in match_words(b.header) for _, b in self.matches if b.header)
         self.domains = [d for doc in docs for ln in doc.lines if ln.key == "canonicaldomains" for d in split_args(ln.value)]
         self.full = full_names(docs[0], [Source("", d, True) for d in docs[1:]]) if docs else False
@@ -120,6 +122,7 @@ class Survey:
         self.sources, self.included = sources, But(others, doc)
         self.let_by = bool(others.lets_by - {id(doc)})  # whether another file has a ProxyJump none that can, see unsure()
         self.matched = [b for b in self.blocks if b.kind == "match"] + [b for d, b in others.matches if d != id(doc)]
+        self.forwards_agent = others.forwards_agent
         self.domains = others.domains if others.full else []
         self.twice = others.full or others.final
         self.anywhere = others.match_keys | {
@@ -168,7 +171,13 @@ class Survey:
 
     def unsure(self, line: Line, first: Line) -> bool:
         """Whether some name may still get to use line, one that two wildcards have in common. A ProxyJump none higher up
-        can rule out first there, and lets a ProxyCommand by. One in another file may come before all of this."""
+        can rule out first there, and lets a ProxyCommand by. One in another file may come before all of this.
+
+        Same for the path of an agent behind a ForwardAgent no: a yes that comes before both makes the path count.
+        """
+        if line.key == "forwardagent" and self.forwards_agent and first.value.strip('"').lower() in ("no", "false") \
+                and line.value.strip('"').lower() not in ("yes", "true", "no", "false"):
+            return True
         return line.key == "proxycommand" and first.key == "proxyjump" and (self.let_by or any(
             ln.key == "proxyjump" and not settles(ln, "proxycommand")
             for b in self.blocks if b.index < self.home[id(first)].index for ln in b.options))
