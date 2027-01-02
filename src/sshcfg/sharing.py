@@ -139,8 +139,11 @@ class Ledger:
     def anywhere(self) -> dict[str, Line]:
         """The lines that count for every name, see ANYWHERE."""
         if self.everybodys is None:
+            # nearly no config has one, and then a look at the lines is enough
+            docs = [self.doc] + [s.doc for files in self.pulled.values() for s in files]
             self.everybodys = taken_anywhere(self.doc.blocks(), lambda line: [
-                b for s in self.pulled.get(id(line), []) for b in s.doc.blocks()])
+                b for s in self.pulled.get(id(line), []) for b in s.doc.blocks()]) if any(
+                    ln.key in ANYWHERE for d in docs for ln in d.lines) else {}
         return self.everybodys
 
     def gets(self, name: str) -> GETS:
@@ -250,15 +253,20 @@ class FarCheck:
         docs = {id(d): d for d in [root] + [s.doc for s in self.sources]}
         others = {p for d in docs.values() for b in d.blocks() if b.kind == "host" for p in b.patterns}
         # a wildcard with an Include below it narrows what's in there. A name can take that one, a second that has the
-        # same setting and the one that moves
-        guards = {p for d in docs.values() for b in d.blocks() if any(ln.key == "include" for ln in b.options)
-                  for p in b.patterns if not is_concrete(p) and not p.startswith("!")}
-        wild = [p for p in others if not is_concrete(p) and not p.startswith("!")]
-        for guard in guards:
-            for q in wild:
-                shared = None if q == guard else _common_name(guard, q)
-                if shared is not None and any(host_matches([p], shared) for b in moved for p in b.patterns):
-                    self.names.setdefault(shared, OTHER_NAMES_THAT_MATCH_PART + BOTH_AND.format(p=guard, q=q))
+        # same setting and the one that moves. Only a wildcard moving can get to a name nobody wrote down, and with
+        # thousands of files it's too much to try them all for any less
+        moving = [p for b in moved for p in b.patterns if not is_concrete(p)]
+        if moving:
+            keys = {share_key(ln) for b in moved for ln in b.options}
+            guards = {p for d in docs.values() for b in d.blocks() if any(ln.key == "include" for ln in b.options)
+                      for p in b.patterns if not is_concrete(p) and not p.startswith("!")}
+            same = {p for d in docs.values() for b in d.blocks() if b.kind == "host" and any(
+                share_key(ln) in keys for ln in b.options) for p in b.patterns if not is_concrete(p) and not p.startswith("!")}
+            for guard in guards:
+                for q in same:
+                    shared = None if q == guard else _common_name(guard, q)
+                    if shared is not None and any(host_matches([p], shared) for p in moving):
+                        self.names.setdefault(shared, OTHER_NAMES_THAT_MATCH_PART + BOTH_AND.format(p=guard, q=q))
         for p in dict.fromkeys(p for b in moved for p in b.patterns):
             # out from under a narrow Include it reaches names it never did, whether another wildcard has them or not
             alone = p[p.startswith("!"):]
