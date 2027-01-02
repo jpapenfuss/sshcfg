@@ -875,7 +875,7 @@ class LiveTests(IncludedCase):
         with open(os.path.join(self.home, "state", "sshcfg", "state.json")) as f:
             said = f.read()
         self.assertIn("main-db", said)
-        self.assertNotIn("db1", said)
+        self.assertNotIn('"db1"', said)  # the quotes matter, a random folder name can have db1 in it
 
 
 class GuardTests(IncludedCase):

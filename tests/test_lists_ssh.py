@@ -24,7 +24,7 @@ def ssh_says(d: str, key: str, value: str) -> str | None:
     return next((ln.partition(" ")[2] for ln in result.stdout.splitlines() if ln.startswith(key + " ")), "")
 
 
-def algorithms(d: str, seed: int, lists: dict[str, tuple[list[str], list[str]]]) -> str:
+def algorithms(d: str, seed: int, lists: dict[str, tuple[list[str], list[str]]], ordered: bool) -> str:
     """"" if a list comes to what we say, or what went wrong."""
     rng = random.Random(seed)
     key = rng.choice(KEYS)
@@ -48,7 +48,10 @@ def algorithms(d: str, seed: int, lists: dict[str, tuple[list[str], list[str]]])
     if theirs is None:
         return ""  # it says so when they save
     ours = m.algorithms_used(value, own, known)
-    return "" if ours == [n for n in theirs.split(",") if n] else f"{key} {value}: we say {ours}, ssh says {theirs}"
+    said = [n for n in theirs.split(",") if n]
+    if not ordered and key == "hostkeyalgorithms":
+        ours, said = sorted(ours), sorted(said)
+    return "" if ours == said else f"{key} {value}: we say {ours}, ssh says {theirs}"
 
 
 def times(d: str, seed: int, most: int) -> str:
@@ -74,8 +77,10 @@ class RandomTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             # RHEL 8's ssh counts what follows a unit in that unit, and takes 1m30s for 31 minutes
             most = 5 if ssh_says(d, "connecttimeout", "1m30s") == "90" else 1
+            # older ones can't list these by name, so we don't know the order a wildcard brings them in
+            ordered = not subprocess.run(["ssh", "-Q", "HostKeyAlgorithms"], capture_output=True).returncode
             bad = [f"seed {seed}: {result}" for seed in range(first, first + seeds)
-                   for result in (algorithms(d, seed, lists), times(d, seed, most)) if result]
+                   for result in (algorithms(d, seed, lists, ordered), times(d, seed, most)) if result]
         if os.environ.get("SHOW"):
             for one in sorted(bad, key=len)[:int(os.environ["SHOW"]) * 10]:
                 print(f"BAD {one}")
