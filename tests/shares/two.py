@@ -312,7 +312,7 @@ try:
         where = ""
     else:
         # a subnet of our own, or a container can't have its address back after being away
-        docker("network", "create", "--internal", "--subnet", "10.213.77.0/24", RUN)
+        docker("network", "create", "--internal", "--subnet", f"10.{int(RUN[-4:-2], 16)}.{int(RUN[-2:], 16)}.0/24", RUN)
         run(f"{RUN}-server", "server", IMAGE, KIND, "serve")
         ready(f"{RUN}-server", "pgrep -x smbd || pgrep -x ganesha.nfsd")
         where = address(f"{RUN}-server")

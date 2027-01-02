@@ -162,6 +162,8 @@ class Lease:
                 return cls(path, token)
             except FileExistsError:
                 who = cls.holder(path)
+            if not who:
+                time.sleep(0.4)  # an SMB share can go on saying there's one for a second after it was removed
             if who and who.state != "gone" and not (anyway and who.seen == anyway.seen):
                 break
             if who:
