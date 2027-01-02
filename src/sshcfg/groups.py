@@ -370,6 +370,33 @@ def share_value(line: Line) -> str | tuple[str, ...]:
     return value if seconds is None else str(seconds)
 
 
+# ssh takes these from any block, matching or not. The number says which line in the file wins
+ANYWHERE = {"streamlocalbindmask": -1, "syslogfacility": 0}
+
+
+def taken_anywhere(blocks: list[Block], behind: Callable[[Line], list[Block]]) -> dict[str, Line]:
+    """The lines that count for every host whatever block they're in. behind gives the blocks an Include reads."""
+    found: dict[str, list[Line]] = {}
+
+    def walk(block: Block) -> None:
+        """Add one block's lines, going into its includes where they stand."""
+        for line in block.options:
+            if line.key == "include":
+                for b in behind(line):
+                    walk(b)
+            elif line.key in ANYWHERE:
+                found.setdefault(line.key, []).append(line)
+    for block in blocks:
+        walk(block)
+    return {key: lines[ANYWHERE[key]] for key, lines in found.items()}
+
+
+def anywhere_changes(before: dict[str, Line], after: dict[str, Line]) -> dict[str, list[str]]:
+    """Like what OrderCheck.changes() finds, for two results of taken_anywhere(). Nothing gets or loses a line."""
+    return {NEW_HAS_WAS_OLD_HAD.format(new=_label(line), has=line.value, old="", had=before[key].value): [ANY_HOST_AT_ALL]
+            for key, line in after.items() if key in before and share_value(before[key]) != share_value(line)}
+
+
 class OrderCheck:
     """Tells what another order of the blocks means to ssh, which takes the first value it finds.
 
@@ -384,7 +411,10 @@ class OrderCheck:
         self.inside: dict[int, list[Block]] = {}  # an included document's blocks, by id()
         self.behinds: dict[int, Reach] = {}  # what's behind an Include line, by id()
         every = self.blocks + [b for s in sources for b in self.within(s.doc)]
-        self.names = list(dict.fromkeys(p for b in every for p in b.patterns if is_concrete(p)))
+        # one written only as !name is a name too: it gets what the rest of its line shuts it out of
+        self.names = list(dict.fromkeys(q for b in every for p in b.patterns for q in [p[p.startswith("!"):]] if is_concrete(q)))
+        # nearly no config has one of these, and then there's nothing to walk through on every key
+        self.anywhere = any(ln.key in ANYWHERE for d in [doc] + [s.doc for s in sources] for ln in d.lines)
         self.near: dict[str, list[Block]] = {}  # name to the blocks that apply to it
         self.all_said: dict[int, tuple[dict[str, set[Said]], dict[str, set[Said]]]] = {}  # says() by index
 
@@ -438,6 +468,12 @@ class OrderCheck:
             walk(block)
         return out
 
+    def every_host(self, blocks: list[Block]) -> dict[str, Line]:
+        """taken_anywhere() for the blocks in this order."""
+        if not self.anywhere:
+            return {}
+        return taken_anywhere(blocks, lambda line: [b for s in self.pulled.get(id(line), []) for b in self.within(s.doc)])
+
     def says(self, block: Block) -> tuple[dict[str, set[Said]], dict[str, set[Said]]]:
         """What a block may set: everything, and only what a Match decides on. "include" is one we can't follow."""
         if block.index in self.all_said:
@@ -461,13 +497,29 @@ class OrderCheck:
         self.all_said[block.index] = every, maybe
         return every, maybe
 
+    def asks(self, block: Block) -> set[str]:
+        """The options that decide whether a Match applies, here or in a file this block includes. As in slot()."""
+        out: set[str] = set()
+
+        def walk(b: Block) -> None:
+            """Collect one block, and the files it includes."""
+            if b.kind == "match" and b.header and b.options:
+                out.update(min(k, RIVAL.get(k, k)) for k in match_asks(b.header))
+            for line in b.options:
+                if line.key == "include":
+                    for s in self.pulled.get(id(line), []):
+                        for inner in self.within(s.doc):
+                            walk(inner)
+        walk(block)
+        return out
+
     def changes(self, order: list[Block], moving: set[int]) -> tuple[dict[str, list[str]], list[str]]:
         """What the order changes, with the names it's for, and what it may change, in whole sentences.
 
         moving are the indexes of the blocks that moved, all the others have to be in the order they were.
         """
         place = {b.index: n for n, b in enumerate(order)}
-        out: dict[str, list[str]] = {}
+        out = anywhere_changes(self.every_host(self.blocks), self.every_host(order))
 
         def compare(name: str, called: str) -> None:
             """See what name gets before and after. called is for the user."""
@@ -525,8 +577,10 @@ class OrderCheck:
                     behind.setdefault(INCLUDES_MATCH_THAT_SETS.format(block_label=block_label(m), labels=', '.join(labels)), []).append(where)
                 elif labels:
                     maybe[ALSO_SETS_ONLY_SSH_KNOWS.format(where=where, labels=', '.join(labels), block_label=block_label(m))] = None
-                asks = {min(k, RIVAL.get(k, k)) for k in match_asks(c.header)} if c.kind == "match" and c.header and c.options else set()
-                looks = [sorted(all_m[k])[0][0] for k in all_m if k in asks]
-                if looks:
-                    maybe[LOOKS_AT_SSH_ONLY_GOES.format(where=where, looks=', '.join(looks), block_label=block_label(m))] = None
+                mine = block_label(m) + (ON_LINE.format(block_label="", lineno=self.doc.lineno(m.header)) if m.header else "")
+                # a Match looks at what's above it, and either of the two can have one
+                for at, asks, sets in ((where, self.asks(c), all_m), (mine, self.asks(m), all_c)):
+                    looks = [sorted(sets[k])[0][0] for k in sets if k in asks]
+                    if looks:
+                        maybe[LOOKS_AT_SSH_ONLY_GOES.format(where=at, looks=', '.join(looks), block_label=block_label(m))] = None
         return out, list(maybe) + [f"{text} {few(who)} {GET if who[1:] else GETS_WORD}." for text, who in behind.items()]

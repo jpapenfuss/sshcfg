@@ -1,4 +1,4 @@
-"""Random trees of included files, to see if what we say about them is what ssh does. SEEDS=1000 for more of them."""
+"""Random trees of included files, to see if what we say about them is what ssh does. SEEDS=1000 for more of them, FIRST=5000 for others."""
 from __future__ import annotations
 
 import os
@@ -154,7 +154,8 @@ class TreeTests(unittest.TestCase):
 
     @since(7, 8)
     def test_random_trees(self) -> None:
-        for seed in range(int(os.environ.get("SEEDS", 40))):
+        first = int(os.environ.get("FIRST", 0))
+        for seed in range(first, first + int(os.environ.get("SEEDS", 40))):
             with self.subTest(seed):
                 self.compare(seed)
 

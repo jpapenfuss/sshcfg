@@ -12,8 +12,8 @@ from typing import Mapping, NamedTuple
 
 from .check import check_value
 from .hosts import (
-    PROGRAMS, RIVAL, _insert_header, _rules, _taken, add_host, adds_up, alias_error, get_values, host_matches,
-    inherited, insert_index, port_number, relevant, set_values,
+    NOT_YET, PROGRAMS, RIVAL, _insert_header, _rules, _taken, add_host, adds_up, alias_error, get_values, host_matches,
+    inherited, insert_index, none_lets_by, port_number, relevant, set_values,
 )
 from .includes import Row
 from .model import FIELD, _IPV6, _WS, Document, is_concrete, parse_line, quote_arg, split_args
@@ -173,6 +173,15 @@ def _read(program: str, text: str) -> Login:
             raise ValueError(HAS_SOMETHING_ONLY_YOUR_SHELL.format(text=word.text))
         return word.text
 
+    def taken(other: str | None, name: str) -> bool:
+        """Whether what's there for other keeps a later name from counting. A none doesn't always."""
+        if other not in options:
+            return False
+        if [v.lower() for v in options[other]] != ["none"]:
+            return True
+        passed_over = other.lower() in NOT_YET or (other, name) == ("proxyjump", "proxycommand") and none_lets_by()
+        return not passed_over
+
     def put(name: str, values: list[str], last: bool = False) -> None:
         """Set an option by ssh's rules: the first one wins, or they add up. last overrides what's there."""
         name = next((k for k in options if k.lower() == name.lower()), name)
@@ -182,7 +191,7 @@ def _read(program: str, text: str) -> Login:
             raise ValueError(IT_NAMES_TWO_PORTS.format(options=options[name][0], values=values[0]))
         if adds_up(name.lower()):
             values = options.get(name, []) + [v for v in values if v not in options.get(name, [])]
-        elif not last and (name in options or RIVAL.get(name) in options):
+        elif not last and (taken(name, name) or taken(RIVAL.get(name), name)):
             return  # ssh uses the first
         options[name] = values
 
@@ -244,8 +253,8 @@ def _read(program: str, text: str) -> Login:
             raise ValueError(WITH_SSH_DOESNT_LOG.format(flag=flag))
         if flag in _YES_FLAGS and (program == "ssh" or flag in "C46" or (flag == "A" and program != "ssh-copy-id")):
             for name, value in _YES_FLAGS[flag].items():
-                if flag == "t" and options.get(name) in (["yes"], ["force"]):
-                    value = "force"  # -tt
+                if flag == "t" and options.get(name) == ["yes"]:
+                    value = "force"  # -tt. A third one is back to yes, as for ssh
                 if flag == "M" and options.get(name) == ["yes"]:
                     value = "ask"  # and -MM
                 put(name, [value], last=True)

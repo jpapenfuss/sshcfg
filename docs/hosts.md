@@ -255,6 +255,9 @@ For ssh the first value it finds wins, so the order can matter. The bottom of th
 changes, like `web1: User www, was deploy`, and `Enter` asks before it makes a move like that. If a `Match` block sets
 the same thing, or looks at something the host sets, only ssh knows whether it applies, and sshcfg says that instead.
 
+ssh takes `StreamLocalBindMask` and `SyslogFacility` from any block, whether it matches or not. So a move that changes
+which line wins is a change for every host, and it says `every host`.
+
 `Match` blocks can't be moved.
 
 ## Work with included files
