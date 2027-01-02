@@ -51,7 +51,7 @@ def algorithms(d: str, seed: int, lists: dict[str, tuple[list[str], list[str]]])
     return "" if ours == [n for n in theirs.split(",") if n] else f"{key} {value}: we say {ours}, ssh says {theirs}"
 
 
-def times(d: str, seed: int) -> str:
+def times(d: str, seed: int, most: int) -> str:
     """"" if we read a time as ssh does, or what went wrong.
 
     Only the way people write one: a number, or units from big to small. Past that versions of ssh disagree, about
@@ -60,7 +60,7 @@ def times(d: str, seed: int) -> str:
     rng = random.Random(seed)
     value = rng.choice(["0", "90", "3600", "007"]) if rng.random() < 0.2 else "".join(
         rng.choice(["0", "1", "5", "90", "007"]) + rng.choice([unit, unit.upper()])
-        for unit in sorted(rng.sample("wdhms", rng.randint(1, 5)), key="wdhms".index))
+        for unit in sorted(rng.sample("wdhms", rng.randint(1, most)), key="wdhms".index))
     theirs = ssh_says(d, "connecttimeout", value)
     return "" if theirs == str(m.read_time(value)) else f"time {value}: we read {m.read_time(value)}, ssh says {theirs}"
 
@@ -72,8 +72,10 @@ class RandomTests(unittest.TestCase):
         lists = {key: m.ssh_algorithms(key) for key in KEYS}
         self.assertTrue(all(known and own for known, own in lists.values()))
         with tempfile.TemporaryDirectory() as d:
+            # RHEL 8's ssh counts what follows a unit in that unit, and takes 1m30s for 31 minutes
+            most = 5 if ssh_says(d, "connecttimeout", "1m30s") == "90" else 1
             bad = [f"seed {seed}: {result}" for seed in range(first, first + seeds)
-                   for result in (algorithms(d, seed, lists), times(d, seed)) if result]
+                   for result in (algorithms(d, seed, lists), times(d, seed, most)) if result]
         if os.environ.get("SHOW"):
             for one in sorted(bad, key=len)[:int(os.environ["SHOW"]) * 10]:
                 print(f"BAD {one}")
