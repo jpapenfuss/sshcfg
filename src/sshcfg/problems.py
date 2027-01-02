@@ -12,7 +12,7 @@ from typing import Callable, Hashable, Iterator, NamedTuple
 from .check import check_value
 from .commands import local_user, read_command
 from .effective import _next_stop
-from .groups import match_words
+from .groups import ANYWHERE, match_words
 from .hosts import (
     CURLY, RIVAL, _HOP, Forward, Reach, _decode, _indent, _insert, _label, _put_value, _rules, _setting, _spot, adds_up,
     alias_error, applies, beats, command_hop, count_hosts, delete_block, drop_line, few, get_values, hops, host_matches,
@@ -445,9 +445,10 @@ def _find_names(s: Survey) -> Iterator[Finding]:
                 """Put what the later ones add into the first, and drop them."""
                 merge_blocks(doc, indexes)
             same = False
-            # comments would get lost
+            # comments would get lost, and moving what ssh takes from any block can change it for everybody
             if not includes and tries < 25 and not any(
-                    ln.kind == "comment" or "#" in ln.trail for b in blocks[1:] for ln in s.doc.lines[b.first:b.end]):
+                    ln.kind == "comment" or "#" in ln.trail or ln.key in ANYWHERE
+                    for b in blocks[1:] for ln in s.doc.lines[b.first:b.end]):
                 if loose is None:
                     # a block of plain aliases without this one says nothing about it, unless ssh goes by the address
                     twice = Ledger(s.doc, []).twice
