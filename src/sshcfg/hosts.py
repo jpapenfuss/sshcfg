@@ -740,8 +740,8 @@ def find_shadow(doc: Document, block: Block, key: str, alias: str | None,
     stops = settler(key)
     for n, other in enumerate(blocks):
         if other.index == block.index:
-            # only a rival above our own line can beat it here
-            line = next((ln for ln in other.options if stops(ln)), None)
+            # only a rival above our own line can beat it here. A none that ssh passes over isn't our line yet
+            line = next((ln for ln in other.options if stops(ln) and beats(ln, ln)), None)
             if line or n == last:  # an Include cuts it in pieces, see Order
                 return line if line and line.key != key else None
             continue
