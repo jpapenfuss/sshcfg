@@ -13,7 +13,7 @@ from ..commands import literal_user, read_command, user_fills_in
 from ..effective import _next_stop, reach, system_config, with_system
 from ..groups import match_names
 from ..hosts import (
-    _NOT_YET, RIVAL, Edit, MarkedBlock, _decode, _spot, adds_up, beats, defaults_block, drop_line, few, find_shadow,
+    NOT_YET, RIVAL, Edit, MarkedBlock, _decode, _spot, adds_up, beats, defaults_block, drop_line, few, find_shadow,
     get_values, hops, host_matches, inherited, leaves_out, line_diff, loses_to, origins, point_jump, replace_value,
     set_patterns, set_values, typed_values,
 )
@@ -91,7 +91,7 @@ class FormPart(Core):
         ok = self.apply(change, alias, self.on(names, index, alias))
         if ok and options.get("proxyjump"):
             self.check_jump(options["proxyjump"][0])
-        for key in _NOT_YET & options.keys() if ok and not self.note else ():
+        for key in NOT_YET & options.keys() if ok and not self.note else ():
             block = self.block(self.doc, index)
             value, where = inherited(self.doc, block, key, alias, self.near(self.doc, block, alias))
             if [v.lower() for v in options[key]] == ["none"] and value:

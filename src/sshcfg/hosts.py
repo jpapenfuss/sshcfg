@@ -666,7 +666,7 @@ def adds_up(key: str) -> bool:
 
 
 # with these none is as good as not there, and ssh goes on looking
-_NOT_YET = {"connecttimeout", "serveraliveinterval", "forwardx11timeout"}
+NOT_YET = {"connecttimeout", "serveraliveinterval", "forwardx11timeout"}
 
 
 @lru_cache(maxsize=None)
@@ -709,7 +709,7 @@ def beats(first: Line, line: Line) -> bool:
     """
     key = first.key
     words = split_args(first.value)
-    if key in _NOT_YET:
+    if key in NOT_YET:
         return [w.lower() for w in words] != ["none"]
     if first is line:
         return True
@@ -804,7 +804,7 @@ def inherited(doc: Document, block: Block, key: str, alias: str | None,
             if next((ln.key for ln in other.options if stops(ln)), key) != key:
                 break  # nothing after this counts
         values = get_values(other, key) if other.index != block.index and applies(other, alias) else []
-        if values and key in _NOT_YET:  # ssh passes over a none, and the next line can be right below it
+        if values and key in NOT_YET:  # ssh passes over a none, and the next line can be right below it
             values = next(([_decode(ln, _rules(key)[0])] for ln in other.options if ln.key == key and beats(ln, ln)), [])
         if values:
             found += values
