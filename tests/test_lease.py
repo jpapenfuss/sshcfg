@@ -217,6 +217,22 @@ class LeaseTests(LeaseCase):
             t.join()
         self.assertEqual(len(got), 1)
 
+    def test_removed_but_the_drive_still_says_its_there(self):
+        """An SMB share does that for a second, if another machine removed it. Nobody is editing then."""
+        clock, link, sleep, main = [0.0], os.link, time.sleep, threading.current_thread()
+
+        def cached(*args: Any, **how: Any) -> None:
+            if clock[0] < 1:
+                raise FileExistsError(errno.EEXIST, "File exists")
+            link(*args, **how)
+
+        def nap(seconds: float) -> None:
+            if threading.current_thread() is not main:
+                return sleep(seconds)
+            clock[0] += seconds
+        with mock.patch.object(m.os, "link", cached), mock.patch.object(m.time, "sleep", nap):
+            m.Lease.take(self.lock).end()
+
     def test_died_here(self):
         """The process is gone, so there's no need to wait or to ask."""
         child = subprocess.Popen(["true"])
