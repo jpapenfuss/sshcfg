@@ -38,12 +38,24 @@ def claims(doc: Any, sources: list[Any]) -> list[tuple[str, Any, list[Any]]]:
     for f in m.find_beaten(doc, sources, lambda d: "a file"):
         gone = {p.line for p in f.places}
         out.append((f"drop what's called ignored: {f.what}", f.doc, [ln for n, ln in enumerate(f.doc.lines, 1) if n not in gone]))
+    others = m.Others([doc] + [s.doc for s in sources])  # as the screen does, or it can't know of the other files
     for d in [doc] + [s.doc for s in sources]:
-        for line, first in m.Survey(d, [s for s in sources if s.doc is not d]).ignored():
-            # a path after a ForwardAgent no counts if a yes comes first, in another file say. One file can't tell
-            if line.key == first.key and not (line.key == "forwardagent" and line.value.startswith("/")):
+        for line, first in m.Survey(d, [s for s in sources if s.doc is not d], others).ignored():
+            if line.key == first.key:
                 out.append((f"drop the ignored line {d.lineno(line)}", d, [ln for ln in d.lines if ln is not line]))
     return out
+
+
+class AgentTests(unittest.TestCase):
+    def test_an_agent_path_after_a_no_may_count(self) -> None:
+        # with a yes in front of both, ssh forwards that agent
+        with tempfile.TemporaryDirectory() as d:
+            write(f"{d}/inc", "Host a\n  ForwardAgent no\n  ForwardAgent /s/1\n")
+            main = m.Document.from_bytes(f"Host a\n  ForwardAgent yes\nHost *\n  Include {d}/inc\n".encode())
+            inc = m.load_includes(main, d)[0][0].doc
+            rest = [m.Source("", main, True)]
+            self.assertEqual(m.Survey(inc, rest).ignored(), [])
+            self.assertEqual(len(m.Survey(inc, []).ignored()), 1, "without the yes it does nothing")
 
 
 class MergeTests(unittest.TestCase):
