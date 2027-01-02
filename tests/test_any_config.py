@@ -1,4 +1,4 @@
-"""Random odd configs through everything that runs when one opens. Nothing may raise. SEEDS=20000 for more of them."""
+"""Random odd configs, pastes and histories through what reads them. Nothing may raise. SEEDS=20000 for more of them."""
 from __future__ import annotations
 
 import os
@@ -82,6 +82,41 @@ def open_it(d: str, seed: int) -> None:
             pass  # it says it can't go there
 
 
+WORDS = ["ssh", "scp", "sftp", "ssh-copy-id", "sshpass", "-p", "-o", "-i", "-J", "-L", "-R", "-D", "-l", "-F", "-w", "-t",
+         "--", "-", "-p22", "-oPort=", "=", "a@", "@b", "u@h", "h:", ":22", "[::1]", "ssh://", "sftp://u@[h]:1/p", "%", "%h",
+         "$X", "${", "$(", "`", "'", '"', "\\", "|", ";", "&&", ">", "2>", "<<", "#", "~", "*", "{a,b}", "\n", "\t", " ",
+         " ", " ", " ", "x", "1", "99999999999999999999", "-1", "\u4e16", "\x00", "\x1b[31m", "Host", "none", "yes", "include=x"]
+
+
+def junk(rng: random.Random) -> str:
+    """Something like a command, mostly not one."""
+    text = "".join(rng.choice(WORDS) + " " * rng.randint(0, 1) for _ in range(rng.randint(0, 12)))
+    return rng.choice(["ssh ", "ssh ", "scp ", "sftp ", "ssh-copy-id ", "$ ssh ", ""]) + text
+
+
+def paste_it(d: str, seed: int) -> None:
+    """What a paste and the shell history go through."""
+    rng = random.Random(seed)
+    text = junk(rng)
+    try:
+        login = m.read_command(text)
+    except ValueError:
+        login = None  # it says why
+    if login:
+        doc = m.Document([])
+        alias = m.suggest_alias(doc, login, set())
+        try:
+            m.add_login(doc, alias, login.options)
+        except ValueError:
+            pass
+        login.text
+    history = "\n".join(rng.choice(["", ": 1700000000:0;", "- cmd: ", "#1700000000\n", "  when: "]) + junk(rng) +
+                        "\\" * (rng.random() < 0.1) for _ in range(rng.randint(0, 8)))
+    name = rng.choice([".bash_history", ".zsh_history", "fish_history"])
+    write(f"{d}/{name}", history.encode("utf-8", "surrogateescape") + bytes([rng.randrange(256)]) * (rng.random() < 0.3))
+    m.read_history([f"{d}/{name}"])
+
+
 class CrashTests(unittest.TestCase):
     """What the random configs found, so that it stays found."""
 
@@ -97,13 +132,13 @@ class RandomTests(unittest.TestCase):
         seeds = int(os.environ.get("SEEDS", "300"))
         bad: dict[str, str] = {}  # by the last line of the traceback, one of each is enough
         with tempfile.TemporaryDirectory() as d:
-            for seed in range(first, first + seeds):
+            for seed, one in ((s, f) for s in range(first, first + seeds) for f in (open_it, paste_it)):
                 try:
-                    open_it(d, seed)
+                    one(d, seed)
                 except Exception:
                     trace = traceback.format_exc()
                     where = " ".join(trace.strip().splitlines()[-4:])
-                    bad.setdefault(where.rpartition('", ')[2], f"seed {seed}\n{trace}")
+                    bad.setdefault(where.rpartition('", ')[2], f"seed {seed}, {one.__name__}\n{trace}")
         if os.environ.get("SHOW"):
             for one in bad.values():
                 print(f"BAD {one}")
