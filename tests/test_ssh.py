@@ -87,6 +87,15 @@ class SshTests(unittest.TestCase):
         many = "".join(f"Host web{n}\n" for n in range(500))
         self.assertEqual(len(m.token_hosts([doc(many + "Host web*\n  HostName %h.x\nHost *\n  ControlPath %C\n")])), 3)
 
+    def test_tokens_in_a_wildcard_that_nobody_matches(self):
+        # two settings with a % and only a made-up name to ask about. It used to crash on starting
+        wild = "Host *.example.com\n  ControlPath ~/%h\n  ProxyCommand nc %h %p\n"
+        for text in (wild, "Host web1\n" + wild, "Host db.example.com\n  ControlPath none\n" + wild):
+            with self.subTest(text):
+                names = m.token_hosts([doc(text)])
+                self.assertTrue(names and all(n.endswith(".example.com") for n in names), names)
+                self.assertEqual(m.check_config(write(os.path.join(self.dir, "c"), text), doc(text)), [])
+
     def test_unsupported(self):
         fake = m.FIELD["port"]._replace(key="nonsense", name="Nonsense")
         self.assertEqual(m.unsupported([m.FIELD["port"], m.FIELD["identityfile"], fake]), {"nonsense"})
