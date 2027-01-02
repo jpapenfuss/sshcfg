@@ -12,7 +12,6 @@ from helpers import load, write
 m = load()
 
 KEYS = ["ciphers", "macs", "kexalgorithms", "hostkeyalgorithms"]
-UNITS = ["", "", "s", "m", "h", "d", "w", "S", "M", "H", "D", "W", "x", " ", "-", "."]
 
 
 def ssh_says(d: str, key: str, value: str) -> str | None:
@@ -53,18 +52,17 @@ def algorithms(d: str, seed: int, lists: dict[str, tuple[list[str], list[str]]])
 
 
 def times(d: str, seed: int) -> str:
-    """"" if we read a time as ssh does, or what went wrong."""
+    """"" if we read a time as ssh does, or what went wrong.
+
+    Only the way people write one: a number, or units from big to small. Past that versions of ssh disagree, about
+    decimals, a unit that comes twice, a number without one at the end, or too many seconds for them.
+    """
     rng = random.Random(seed)
-    value = "".join(rng.choice(["0", "1", "5", "90", "3600", "007", "99999999", ""]) + rng.choice(UNITS)
-                    for _ in range(rng.choice([1, 1, 2, 3]))).strip()
-    # ssh takes -0 for nought. Nobody writes that, and it can stay text
-    if not value or " " in value or "-0" in value:
-        return ""
+    value = rng.choice(["0", "90", "3600", "007"]) if rng.random() < 0.2 else "".join(
+        rng.choice(["0", "1", "5", "90", "007"]) + rng.choice([unit, unit.upper()])
+        for unit in sorted(rng.sample("wdhms", rng.randint(1, 5)), key="wdhms".index))
     theirs = ssh_says(d, "connecttimeout", value)
-    ours = m.read_time(value)
-    if theirs is None:
-        return "" if ours is None else f"time {value}: we read {ours}, ssh rejects it"
-    return "" if theirs == str(ours) else f"time {value}: we read {ours}, ssh says {theirs}"
+    return "" if theirs == str(m.read_time(value)) else f"time {value}: we read {m.read_time(value)}, ssh says {theirs}"
 
 
 class RandomTests(unittest.TestCase):
