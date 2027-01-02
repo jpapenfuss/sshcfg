@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import random
+import shutil
 import subprocess
 import tempfile
 import time
@@ -31,7 +32,7 @@ class Case(unittest.TestCase):
 
     def setUp(self):
         self.home = os.path.realpath(tempfile.mkdtemp())
-        self.addCleanup(subprocess.run, ["rm", "-rf", self.home])
+        self.addCleanup(shutil.rmtree, self.home, ignore_errors=True)
         os.mkdir(self.home + "/.ssh")
         patch = mock.patch.dict(os.environ, HOME=self.home)
         patch.start()

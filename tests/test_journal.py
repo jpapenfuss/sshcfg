@@ -70,33 +70,76 @@ class JournalCase(unittest.TestCase):
     def find(self) -> m.Journal | None:
         return m.Journal.find(f"{self.dir}/config")
 
-    def killed_at_every_line(self, work: Callable[[], object], before: Callable[[], object] = lambda: None) -> Any:
-        """Run work in a process that dies one line later each time, and yield after each. The last one gets through."""
-        for n in itertools.count(1):
+    def disk(self) -> list[tuple[str, int, int, int, int, int, bytes]]:
+        """Everything in the folder, as someone coming after a dead process would find it."""
+        out = []
+        for folder, folders, files in os.walk(self.dir):
+            for name in folders + files:
+                path = os.path.join(folder, name)
+                s, data = os.lstat(path), b""
+                if stat.S_ISLNK(s.st_mode):
+                    data = os.fsencode(os.readlink(path))
+                elif stat.S_ISREG(s.st_mode):
+                    with open(path, "rb") as f:
+                        data = f.read()
+                out.append((path, s.st_ino, s.st_mode, s.st_nlink, s.st_mtime_ns, s.st_ctime_ns, data))
+        return sorted(out)
+
+    def traced(self, work: Callable[[], object], line: Callable[[int], None]) -> int:
+        """Run work in a child that calls line() before each line of sshcfg, with its number. Returns the status."""
+        pid = os.fork()
+        if not pid:
+            status, count = 1, 0
+
+            def trace(frame: FrameType, event: str, _arg: Any) -> Any:
+                nonlocal count
+                if event == "line" and frame.f_code.co_filename == m.__file__:
+                    count += 1
+                    line(count)
+                return trace
+            try:
+                ready = work()
+                sys.settrace(trace)
+                ready()
+                sys.settrace(None)
+                status = 0
+            finally:
+                os._exit(status)
+        return os.waitpid(pid, 0)[1]
+
+    def lines_after_a_change(self, work: Callable[[], object], before: Callable[[], object]) -> list[int]:
+        """The numbers of the lines of work that find something new on disk.
+
+        A process that dies at any other line leaves what it would at the one of these before it.
+        """
+        self.fresh()
+        before()
+        numbers = f"{self.dir}.lines"
+        self.addCleanup(os.unlink, numbers)
+        last: list[Any] = []
+
+        def look(n: int) -> None:
+            nonlocal last
+            now = self.disk()
+            if now != last:
+                last = now
+                with open(numbers, "a") as f:
+                    print(n, file=f)
+        self.assertEqual(self.traced(work, look), 0)
+        with open(numbers) as f:
+            return [int(n) for n in f]
+
+    def killed_after_every_change(self, work: Callable[[], object], before: Callable[[], object] = lambda: None) -> Any:
+        """Run work in processes that die further and further along, and yield after each. The last one gets through."""
+        for n in [*self.lines_after_a_change(work, before), 0]:  # there's no line 0
             self.fresh()
             before()
-            pid = os.fork()
-            if not pid:
-                count = 0
 
-                def trace(frame: FrameType, event: str, _arg: Any) -> Any:
-                    nonlocal count
-                    if event == "line" and frame.f_code.co_filename == m.__file__:
-                        count += 1
-                        if count == n:
-                            os.kill(os.getpid(), signal.SIGKILL)
-                    return trace
-                try:
-                    ready = work()
-                    sys.settrace(trace)
-                    ready()
-                    sys.settrace(None)
-                finally:
-                    os._exit(0)
-            status = os.waitpid(pid, 0)[1]
+            def die(at: int) -> None:
+                if at == n:
+                    os.kill(os.getpid(), signal.SIGKILL)
+            self.assertEqual(self.traced(work, die), signal.SIGKILL if n else 0, n)
             yield n
-            if not status:
-                return
 
     def whole(self) -> None:
         """Every file is one version or the other, and no host is missing."""
@@ -260,7 +303,7 @@ class KilledTests(JournalCase):
             def work() -> Callable[[], object]:
                 stores = self.stores()
                 return lambda: m.save_together(stores[-1][0], stores)
-            for n in self.killed_at_every_line(work):
+            for n in self.killed_after_every_change(work):
                 self.whole()
                 was, journal = self.now(), self.find()
                 seen.add(tuple(was[k] == NEW[k] for k in ORDER))
@@ -294,7 +337,7 @@ class KilledTests(JournalCase):
                 def work() -> Callable[[], object]:
                     journal = self.find()
                     return lambda: journal.settle(finish)
-                for n in self.killed_at_every_line(work, self.cut):
+                for n in self.killed_after_every_change(work, self.cut):
                     self.whole()
                     journal = self.find()
                     if journal:

@@ -112,23 +112,35 @@ def utf8_locale() -> str:
 UTF8 = utf8_locale()
 
 
+def once(question: str, ask: Callable[[], str]) -> str:
+    """ask() about this machine's ssh, once. The answer goes in the environment, where the processes we start find it.
+
+    tests/run.py imports every test before it starts them, so they don't all launch ssh to ask the same.
+    """
+    key = "SSHCFG_TESTS_" + question.replace("=", ":")  # no = in a name
+    if key not in os.environ:
+        os.environ[key] = ask()
+    return os.environ[key]
+
+
 def takes_trailing_comments() -> bool:
     """Whether this ssh does. 8.5 and older call a # after an option garbage."""
-    return subprocess.run(["ssh", "-T", "-G", "-F", "/dev/null", "-o", "Port=1 # x", "h"],
-                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+    return ssh_has("Port=1 # x")
 
 
 def since(*version: int) -> Callable[[Any], Any]:
     """Skip a test that's about something ssh does only since that version."""
-    text = subprocess.run(["ssh", "-V"], stdin=subprocess.DEVNULL, capture_output=True, text=True).stderr
+    text = once("VERSION", lambda: subprocess.run(["ssh", "-V"], stdin=subprocess.DEVNULL, capture_output=True,
+                                                  text=True).stderr)
     m = re.search(r"OpenSSH_(\d+)\.(\d+)", text)
     return unittest.skipIf(bool(m) and tuple(map(int, m.groups())) < version, f"needs OpenSSH {version[0]}.{version[1]}")
 
 
 def ssh_has(*options: str) -> bool:
     """Whether this ssh takes these options, like Tag=x."""
-    return subprocess.run(["ssh", "-T", "-G", "-F", "/dev/null", *(a for o in options for a in ("-o", o)), "h"],
-                          stdin=subprocess.DEVNULL, capture_output=True).returncode == 0
+    args = ["ssh", "-T", "-G", "-F", "/dev/null", *(a for o in options for a in ("-o", o)), "h"]
+    return once("HAS " + " ".join(options), lambda: "yes" if subprocess.run(
+        args, stdin=subprocess.DEVNULL, capture_output=True).returncode == 0 else "") == "yes"
 
 
 def write(path: str, text: str | bytes, mode: int = 0o600) -> str:
