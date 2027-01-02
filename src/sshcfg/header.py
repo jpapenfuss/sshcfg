@@ -43,4 +43,4 @@ from functools import cached_property, lru_cache, partial
 from itertools import chain, count, permutations, takewhile
 from typing import Any, Callable, Container, Dict, Hashable, Iterable, Iterator, List, Literal, Mapping, NamedTuple, Optional, Sequence, Tuple, Union
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
