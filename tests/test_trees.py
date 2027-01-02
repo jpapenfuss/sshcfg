@@ -152,6 +152,17 @@ class TreeTests(unittest.TestCase):
                 write(path, new[id(d)].to_bytes())
         self.assertEqual(self.every(), real, "a move that changes nothing")
 
+    def test_a_none_above_an_include_in_the_same_block(self) -> None:
+        """ssh passes over the none, takes what's included, and the line below never counts."""
+        write(f"{self.top}/more", "ConnectTimeout 136\n")
+        root = m.Document.from_bytes(f"Host a\n  ConnectTimeout none\n  Include {self.top}/more\n  ConnectTimeout 106\n".encode())
+        sources = m.load_includes(root, self.top)[0]
+        block = root.blocks()[1]
+        near = m.Order(root, f"{self.top}/config", sources).near(root, block, "a")
+        for line in (block.options[0], block.options[-1]):
+            winner = m.loses_to(root, block, line, "a", near)
+            self.assertEqual(winner and winner.value, "136", line.value)
+
     @since(7, 8)
     def test_random_trees(self) -> None:
         first = int(os.environ.get("FIRST", 0))
