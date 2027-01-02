@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 
-from helpers import load, write
+from helpers import load, since, write
 
 m = load()
 
@@ -36,6 +36,9 @@ def word(rng: random.Random, tabs: bool) -> str:
 
 def same(key: str, ours: list[str], theirs: list[str]) -> bool:
     """Whether both come to the same."""
+    # macOS's ssh lowercases a name byte by byte, and makes a mess of an é
+    if key in ("HostName", "HostKeyAlias") and not all(v.isascii() for v in ours):
+        return True
     field = m.FIELD.get(key.lower())
     if key == "SendEnv" or not field and key not in ("RemoteCommand", "ProxyCommand"):  # shown as written, quotes and all
         ours = m.split_args(" ".join(ours))
@@ -95,6 +98,7 @@ def written(d: str, rng: random.Random) -> str:
     return "" if same(key, values, theirs) else f"typed {typed!r} for {key}: wrote {text!r}, ssh says {theirs}"
 
 
+@since(8, 7)  # older ones split a line differently, without single quotes or comments at the end
 class LineTests(unittest.TestCase):
     """What the random lines found, so that it stays found."""
 
@@ -114,6 +118,7 @@ class LineTests(unittest.TestCase):
                     self.assertEqual(doc.to_bytes().decode(), text)
 
 
+@since(8, 7)  # older ones split a line differently, without single quotes or comments at the end
 class RandomTests(unittest.TestCase):
     def test_we_read_and_write_what_ssh_reads(self) -> None:
         first = int(os.environ.get("FIRST", "0"))

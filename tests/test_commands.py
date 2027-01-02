@@ -106,8 +106,10 @@ def compare(argv: list[str], d: str) -> tuple[str, str]:
     try:
         login = m.read_command("ssh " + shlex.join(argv))
         assert login, argv
+        # the screen drops what this ssh doesn't have, before 8.7 that's SessionType
+        options = {k: v for k, v in login.options.items() if k != "SessionType" or not m.option_hint(k)}
         doc = m.Document([])
-        m.add_login(doc, "made", login.options)
+        m.add_login(doc, "made", options)
     except ValueError as e:
         return "refused", str(e)
     text = doc.to_bytes().decode()
