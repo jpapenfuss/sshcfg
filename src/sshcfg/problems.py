@@ -931,7 +931,8 @@ def _find_copies(s: Survey) -> Iterator[Finding]:
         return  # it could tell them apart
     alike: dict[Hashable, list[Block]] = {}  # by their own options and the other blocks that apply
     for b in s.blocks:
-        address = get_values(b, "hostname") if b.kind == "host" and all(map(is_concrete, b.patterns)) else []
+        # Host #web1 has no patterns at all, ssh takes that for nobody's block
+        address = get_values(b, "hostname") if b.kind == "host" and b.patterns and all(map(is_concrete, b.patterns)) else []
         if address and "%" not in address[0]:
             others = s.reach.blocks(b.patterns[0]), s.included.blocks(b.patterns[0])
             if by_name(b) or any(map(by_name, others[0] + others[1])):
