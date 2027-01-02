@@ -124,12 +124,19 @@ def parse_line(raw: str) -> Line:
         return Line(raw, "comment" if stripped.startswith("#") else "option", indent, eol=eol)
     indent, keyword, sep, rest = match.groups()
     key = keyword.replace('"', "").lower()
+    quoted = '"' in keyword
+    # behind a quote ssh only skips space, an = there is the start of the value
+    if quoted and "=" in sep and key not in EQUALS_KEYS:
+        at = sep.index("=")
+        sep, rest = sep[:at], sep[at:] + rest
     if key in EQUALS_KEYS:
         more = len(rest) - len(rest.lstrip(_WS + "="))
         sep, rest = sep + rest[:more], rest[more:]
     tail = rest
     rest = rest.rstrip(_TAIL)  # first, a backslash at the end doesn't save the space behind it
     end = len(rest) if key in RAW_KEYS else _scan(rest)[1]
+    if key == "proxyjump" and "#" in rest[:end]:  # ssh cuts it there, space or not
+        end = len(rest[:rest.index("#")].rstrip(_TAIL))
     kind = "header" if key in ("host", "match") else "option"
     return Line(raw, kind, indent, keyword, sep, rest[:end], tail[end:], eol)
 
