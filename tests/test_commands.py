@@ -118,8 +118,8 @@ def compare(argv: list[str], d: str) -> tuple[str, str]:
     if got is None:
         return "differs", f"ssh rejects\n{text}"
     may = set().union(*(LEFT_OUT.get(what.split()[0], set()) for what in login.dropped))
-    if got.get("sessiontype") == ["none"]:
-        may = may | {"requesttty"}  # no session, so no terminal either way
+    if got.get("sessiontype") == ["none"] or len(options) < len(login.options):
+        may = may | {"requesttty"}  # no session, or an ssh that can't be told so in a config
     for key in ("identityfile", "sendenv"):  # ssh lists one twice if it's named twice
         if key in want:
             want[key] = list(dict.fromkeys(want[key]))
