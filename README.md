@@ -109,7 +109,7 @@ python3 tests/run.py
 
 They drive the real program in a pseudo-terminal, with a fake `ssh` for connecting and the real one for checking configs. Your own `~/.ssh` isn't touched. They test the built script, and build it first if they have to.
 
-`run.py` runs several at a time and takes a few minutes: three to seven on GitHub's machines, one and a half on one with 48 cores. `python3 -B -m unittest discover -s tests` does the same one by one and takes longer than that. For a single class: `cd tests && python3 -B -m unittest test_edit.KeyTests`. `-B` keeps Python from leaving `__pycache__` folders behind.
+`run.py` runs several at a time (on a Mac at most four, unless you say how many) and takes a few minutes: three to seven on GitHub's machines, one and a half on one with 48 cores. `python3 -B -m unittest discover -s tests` does the same one by one and takes longer than that. For a single class: `cd tests && python3 -B -m unittest test_edit.KeyTests`. `-B` keeps Python from leaving `__pycache__` folders behind.
 
 Functions have docstrings and full type hints, and a test keeps it that way. To check the hints: `pipx run mypy==2.5.0`, after a build. The settings are in `mypy.ini`. GitHub also checks the modules one by one, see `types` in `.github/workflows/tests.yml`.
 
