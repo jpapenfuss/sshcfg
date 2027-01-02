@@ -191,7 +191,7 @@ def token_hosts(docs: Iterable[Document], most: int = sys.maxsize) -> list[str]:
                         break  # no need to look at thousands more
             picked = sorted(covered, key=lambda n: len(keys & own[n]))[:3]
             for key in keys:
-                if all(key in own[n] for n in picked):
+                if all(key in own.get(n, ()) for n in picked):  # a made-up one sets nothing of its own
                     # nobody we took reads that line. A made-up name does, if no host of theirs
                     picked += [n for n in covered if key not in own[n]][:1] or [n for n in some if host_matches(b.patterns, n)][:1]
             out.update((n, None) for n in picked)
