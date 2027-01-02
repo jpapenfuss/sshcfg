@@ -5,10 +5,10 @@ import re
 from collections import Counter
 from typing import Callable, Dict, Iterable, Iterator, List, Mapping, NamedTuple, Tuple, Union
 
-from .groups import OrderCheck, Said, match_asks, share_value
+from .groups import ANYWHERE, OrderCheck, Said, anywhere_changes, match_asks, share_value, taken_anywhere
 from .hosts import (
     RIVAL, Reach, _common_name, _decode, _indent, _insert, _insert_header, _label, _rules, _setting, _spot, adds_up,
-    alias_error, applies, beats, delete_block, hops,
+    alias_error, applies, beats, delete_block, hops, host_matches,
 )
 from .includes import ONLY_SSH, Source, load_includes, name_lists, pulled_in
 from .model import RENAMED, _WS, Block, Document, Line, is_concrete, parse_line, quote_arg, split_args
@@ -54,6 +54,7 @@ class Ledger:
         # by the id() of an Include line, see behind(): its files, the ones to always look in, and where the blocks are
         self.behinds: dict[int, tuple[list[Source], set[int], Reach, dict[int, set[int]]]] = {}
         self.belows: dict[int, list[Block]] = {}  # by document, for below()
+        self.everybodys: dict[str, Line] | None = None  # taken_anywhere()'s
         self.canonical = full_names(doc, sources)
         self.twice = self.canonical or any(ln.key == "match" and "final" in ln.value.lower()
                                            for d in [doc] + [s.doc for s in sources] for ln in d.lines)
@@ -135,6 +136,13 @@ class Ledger:
                         open_end = open_end or end
         return out, open_end
 
+    def anywhere(self) -> dict[str, Line]:
+        """The lines that count for every name, see ANYWHERE."""
+        if self.everybodys is None:
+            self.everybodys = taken_anywhere(self.doc.blocks(), lambda line: [
+                b for s in self.pulled.get(id(line), []) for b in s.doc.blocks()])
+        return self.everybodys
+
     def gets(self, name: str) -> GETS:
         """What counts for name. Two configs where this is the same do the same for it."""
         out: dict[str, list[Got]] = {}
@@ -155,6 +163,11 @@ class Ledger:
             out.setdefault(key, []).append(entry)
             if not when and not adds_up(line.key):
                 done.setdefault(key, line)
+        for key in ANYWHERE:  # whatever applies to the name, it's this line
+            last = self.anywhere().get(key)
+            out.pop(key, None)
+            if last:
+                out[key] = [((), key, share_value(last))]
         return {k: tuple(v) for k, v in out.items()}
 
     def winner(self, name: str, key: str) -> tuple[Block, Line] | None:
@@ -190,6 +203,9 @@ def every_name(doc: Document, sources: list[Source]) -> list[str]:
 
 def why_changed(before: Ledger, after: Ledger, name: str, key: str) -> str:
     """In a sentence, what a move would do to one option of one host."""
+    if key in ANYWHERE:
+        counts = after.anywhere().get(key) or before.anywhere()[key]
+        return TAKEN_FROM_ANY_BLOCK.format(label=_label(counts))
     old, new = before.winner(name, key), after.winner(name, key)
     if not old or not new:
         block, line = old or new or (None, None)
@@ -233,14 +249,34 @@ class FarCheck:
         self.names = {n: n for n in known if self.before.twice or any(applies(b, n) for b in moved)}
         docs = {id(d): d for d in [root] + [s.doc for s in self.sources]}
         others = {p for d in docs.values() for b in d.blocks() if b.kind == "host" for p in b.patterns}
+        # a wildcard with an Include below it narrows what's in there. A name can take that one, a second that has the
+        # same setting and the one that moves
+        guards = {p for d in docs.values() for b in d.blocks() if any(ln.key == "include" for ln in b.options)
+                  for p in b.patterns if not is_concrete(p) and not p.startswith("!")}
+        wild = [p for p in others if not is_concrete(p) and not p.startswith("!")]
+        for guard in guards:
+            for q in wild:
+                shared = None if q == guard else _common_name(guard, q)
+                if shared is not None and any(host_matches([p], shared) for b in moved for p in b.patterns):
+                    self.names.setdefault(shared, OTHER_NAMES_THAT_MATCH_PART + BOTH_AND.format(p=guard, q=q))
         for p in dict.fromkeys(p for b in moved for p in b.patterns):
-            for q in others:  # names nobody wrote down
-                if is_concrete(p) or is_concrete(q) or "!" in (p[0], q[0]):
+            # out from under a narrow Include it reaches names it never did, whether another wildcard has them or not
+            alone = p[p.startswith("!"):]
+            shared = None if is_concrete(alone) else _common_name(alone, "*")
+            for name in [] if shared is None else [shared, shared.replace("\ue000", ""), shared.replace("\ue000", "\ue000" * 8)]:
+                if host_matches([alone], name):
+                    self.names.setdefault(name, OTHER_NAMES_THAT_MATCH_PART + alone)
+            for q in others:  # names nobody wrote down, or only to shut them out
+                a, b = p[p.startswith("!"):], q[q.startswith("!"):]
+                if is_concrete(a) or is_concrete(b):
+                    for name, written in ((a, p), (b, q)):
+                        if written.startswith("!") and is_concrete(name):
+                            self.names.setdefault(name, name)
                     continue
-                shared = _common_name(p, q)
+                shared = _common_name(a, b)
                 if shared is not None:
                     self.names.setdefault(shared, OTHER_NAMES_THAT_MATCH_PART + (
-                        p if q in ("*", p) else q if p == "*" else BOTH_AND.format(p=p, q=q)))
+                        a if b in ("*", a) else b if a == "*" else BOTH_AND.format(p=a, q=b)))
 
     def changes(self, new: Mapping[int, Document]) -> tuple[dict[str, list[str]], list[str]]:
         """Like OrderCheck.changes(). new has the documents to use in place of others, by id()."""
@@ -251,12 +287,18 @@ class FarCheck:
             doc = self.files(path)
             return new.get(id(doc), doc)
         after = Ledger(root, load_includes(root, self.ssh_dir, read)[0])
-        out: dict[str, list[str]] = {}
+        out = anywhere_changes(self.before.anywhere(), after.anywhere())
         maybe: dict[str, None] = {}
+        def conditional(ledger: Ledger, name: str) -> list[Got]:
+            """What could give name a proxy, without the nones that are there whatever happens."""
+            return [got for got in ledger.gets(name).get("proxyjump", ()) if got[0] or got[2] not in ("none", ("none",))]
         for name, keys in compare_gets(self.before, after, self.names).items():
             for key in keys:
+                if key in ANYWHERE:
+                    continue  # anywhere_changes() has said so
                 was, now = (self.said(ledger, name, key) for ledger in (self.before, after))
-                if key == "proxyjump" and all(said is None or said[1] == ("none",) for said in (was, now)):
+                if key == "proxyjump" and all(said is None or said[1] == ("none",) for said in (was, now)) \
+                        and conditional(self.before, name) == conditional(after, name):
                     continue  # no proxy either way
                 if was == now:
                     maybe[MATCH_BLOCK_OR_INCLUDE_COULD.format(names=self.names[name])] = None

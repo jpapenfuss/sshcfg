@@ -91,6 +91,7 @@ def meaning(args: list[str]) -> dict[str, list[str]] | None:
     out: dict[str, list[str]] = {}
     for line in result.stdout.splitlines():
         key, _, value = line.partition(" ")
+        value = "yes" if (key, value) == ("compression", "UNKNOWN") else value  # how some builds print yes
         if key not in IGNORE:
             out.setdefault(key, []).append(value)
     return out
