@@ -178,6 +178,35 @@ class Move:
         return "\n".join(changed) + "\n" + told if changed else ""
 
 
+def add_to_a_group(d: str, rng: random.Random) -> str:
+    """Add a host the way the screen does, into one of the groups. Nobody else may notice, and then neither may it when
+    it goes there. "" if all is well, "skip" if there's nothing to see."""
+    content = text(rng, [option(rng)] if rng.random() < 0.1 else [], blocks(rng, rng.choice([0, 0, 0.2])))
+    doc = m.Document.from_bytes(content.encode())
+    titles = m.group_titles(doc)
+    write(f"{d}/config", content)
+    before = gets(f"{d}/config")
+    if before is None or not titles:
+        return "skip"
+    name = rng.choice(["nn", "q", "q.x", "aa"])  # some that a wildcard has
+    m.add_host(doc, name)
+    block = next(b for b in doc.blocks() if name in b.patterns)
+    m.set_values(doc, block, "user", ["new"])
+    added = doc.to_bytes().decode()
+    write(f"{d}/config", added)
+    between = gets(f"{d}/config")
+    group, closed = rng.randrange(len(titles)), False
+    m.join_group(doc, [name], group, closed)
+    write(f"{d}/config", doc.to_bytes().decode())
+    after = gets(f"{d}/config")
+    told = f"{name} into group {group}\n--- before\n{content}--- added\n{added}--- after\n{doc.to_bytes().decode()}"
+    if between is None or after is None:
+        return "ssh rejects it\n" + told
+    changed = differences({**before, name: between[name]} if name in before else before, between)
+    changed = [c for c in changed if c.split(":")[0] != name] + differences(between, after)
+    return "\n".join(changed) + "\n" + told if changed else ""
+
+
 class MoveTests(unittest.TestCase):
     """What the random moves found, so that it stays found."""
 
@@ -260,6 +289,22 @@ class RandomTests(unittest.TestCase):
                     bad.append(f"seed {seed}\n{result.replace(d, '')}")
         if os.environ.get("SHOW"):
             print(f"{skipped} skipped")
+            for one in sorted(bad, key=len)[:int(os.environ["SHOW"])]:
+                print(f"BAD {one}\n")
+        self.assertFalse(bad, f"{len(bad)} of {seeds}\n\n" + "\n\n".join(sorted(bad, key=len)[:3]))
+
+
+class GroupTests(unittest.TestCase):
+    def test_a_new_host_joins_a_group_without_a_change(self) -> None:
+        first = int(os.environ.get("FIRST", "0"))
+        seeds = int(os.environ.get("SEEDS", "60"))
+        bad: list[str] = []
+        for seed in range(first, first + seeds):
+            with tempfile.TemporaryDirectory() as d:
+                result = add_to_a_group(d, random.Random(seed))
+                if result not in ("", "skip"):
+                    bad.append(f"seed {seed}\n{result}")
+        if os.environ.get("SHOW"):
             for one in sorted(bad, key=len)[:int(os.environ["SHOW"])]:
                 print(f"BAD {one}\n")
         self.assertFalse(bad, f"{len(bad)} of {seeds}\n\n" + "\n\n".join(sorted(bad, key=len)[:3]))
